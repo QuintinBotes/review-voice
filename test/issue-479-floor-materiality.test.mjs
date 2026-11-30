@@ -348,7 +348,7 @@ test('the schema and the CLI checks accept the new fields and refuse the wrong s
   );
   assert.match(verificationProblem([{ ...base, material: 'no' }]), /material must be true or false/);
   assert.match(verificationProblem([{ ...base, severity_fit: 'low' }]), /severity_fit must be one of right, too_high/);
-  assert.match(verificationProblem([{ ...base, material_reason: 'x'.repeat(301) }]), /material_reason must be a string of at most 300/);
+  assert.match(verificationProblem([{ ...base, material_reason: 7 }]), /material_reason must be a string/);
 });
 
 function withDir(fn) {

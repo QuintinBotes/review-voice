@@ -27174,8 +27174,15 @@ function verificationProblem(list3) {
       return `${who}: material must be true or false.`;
     }
     const materialReason = entry["material_reason"] ?? entry["materialReason"];
-    if (materialReason !== void 0 && (typeof materialReason !== "string" || materialReason.length > 300)) {
-      return `${who}: material_reason must be a string of at most 300 characters.`;
+    if (materialReason !== void 0 && typeof materialReason !== "string") {
+      return `${who}: material_reason must be a string.`;
+    }
+    if (typeof materialReason === "string" && materialReason.length > 300) {
+      const cut4 = materialReason.slice(0, 300);
+      const key2 = "material_reason" in entry ? "material_reason" : "materialReason";
+      const atWord = /\s/.test(cut4) && !/\s/.test(materialReason.charAt(300));
+      entry[key2] = (atWord ? cut4.replace(/\s+\S*$/, "") : cut4).trimEnd();
+      console.error(`Warning: ${who}: material_reason was ${materialReason.length} characters; truncated to at most 300.`);
     }
     const severityFit = entry["severity_fit"] ?? entry["severityFit"];
     if (severityFit !== void 0 && !isSeverityFit(severityFit)) {
