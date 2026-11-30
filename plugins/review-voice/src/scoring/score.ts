@@ -569,10 +569,15 @@ function applyMaterialityVerdict(
 ): { severity: DerivedSeverity; hold: string | null } {
   const unchanged = { severity: derived, hold: null };
   // Materiality is judged after truth, so only an explicit `verified: true` carries it.
-  if (verification?.verified !== true || derived.severity === 'question') return unchanged;
+  if (verification?.verified !== true) return unchanged;
   const notMaterial = verification.material === false;
   const tooHigh = verification.severityFit === 'too_high';
   if (!notMaterial && !tooHigh) return unchanged;
+  // A question has no tier to lower, so only the hold applies to it (#582).
+  if (derived.severity === 'question') {
+    const why = verification.materialReason?.replace(/\s+/g, ' ').replaceAll(' Also: ', ' also: ').trim() ?? '';
+    return notMaterial && !isSuppressionExempt(candidate.category) ? { severity: derived, hold: materialityHold(why) } : unchanged;
+  }
   const at = TIER_ORDER.indexOf(derived.severity as (typeof TIER_ORDER)[number]);
   if (at === -1) return unchanged;
   // Verifier text must not read as the " Also: " join of a compound reason, or gateOf drops the hold.
@@ -581,7 +586,12 @@ function applyMaterialityVerdict(
     return { severity: derived, hold: materialityHold(reason) };
   }
   // too_high alone lowers only important or blocking; a nit has no lower tier.
-  if (at === 0 || (!notMaterial && at <= TIER_ORDER.indexOf('minor'))) return unchanged;
+  if (at === 0 || (!notMaterial && at <= TIER_ORDER.indexOf('minor'))) {
+    // Another rule (the reach cap) may already have landed on this tier; the reason still says the verifier agreed (#581).
+    return tooHigh && TIER_ORDER.indexOf(candidate.severity as (typeof TIER_ORDER)[number]) > at
+      ? { severity: { ...derived, reason: `${derived.reason}; the verifier also judged the severity too high (severity_fit: too_high)` }, hold: null }
+      : unchanged;
+  }
   const lowered = TIER_ORDER[at - 1] as DerivedSeverity['severity'];
   const why = [
     ...(notMaterial ? [`the verifier judged this not material${reason === '' ? '' : `: ${reason}`}`] : []),
@@ -748,6 +758,8 @@ export interface ScoreBreakdown {
   verified?: boolean | null;
   /** The verifier's `premises_verified`, copied; null likewise. */
   premisesVerified?: boolean | null;
+  /** Only present as `false`: the verifier judged a verified claim not material, whichever gate held it (#582). */
+  material?: false;
   /**
    * Set by `score --promote`: the owner posted it past the gate that held it.
    * `unverifiable` needs `--allow-unverifiable` and carries the owner's note.
@@ -2158,6 +2170,9 @@ export function scoreCandidate(
       rejectedBecause =
         `owner precedent is against asking this (${ownerAlignment.toFixed(2)} alignment), ` +
         'and a question the owner has dismissed the like of before is noise the second time';
+    } else if (materiality.hold !== null) {
+      gate = 'materiality';
+      rejectedBecause = materiality.hold;
     }
   } else if (confidenceSource === 'unverifiable-cap') {
     // Stated as its own rejection rather than left to the numeric comparison.
@@ -2285,6 +2300,8 @@ export function scoreCandidate(
     gate,
     verified: verification?.verified ?? null,
     premisesVerified: verification?.premisesVerified ?? null,
+    // Kept beside whichever gate held it, so calibration and promotion see the verdict too (#582).
+    ...(verification?.verified === true && verification.material === false ? { material: false as const } : {}),
     duplicateOfPrecedent: alreadySaid?.eventId ?? null,
     precedentIds: precedents.map((p) => p.eventId),
     ...(staleConsumer ? { anchor: STALE_CONSUMER, causedBy: candidate.causedBy ?? null } : {}),

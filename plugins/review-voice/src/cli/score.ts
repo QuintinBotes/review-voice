@@ -874,6 +874,7 @@ export function scoreCommand(argv: string[]): number {
           claim: candidates.find((c) => c.candidateId === r.candidateId)?.claim ?? '',
           confidenceSource: r.confidenceSource,
           gate,
+          ...(r.material === false ? { material: false } : {}),
           ...(gate === 'score'
             ? { finalScore: r.finalScore, threshold: thresholds.finalScore }
             : gate === 'materiality' || gate === 'owner-precedent'

@@ -55,8 +55,9 @@ question of worth is a separate verdict the verifier returns beside it.**
   `material_reason` (at most 300 characters) and `severity_fit` (`right` or
   `too_high`), answered after `verified` and never by lowering confidence;
   absent fields mean material at a fitting tier. On a verified claim,
-  `material: false` at minor or nit holds the finding in `belowGate`,
-  promotable by the owner as the other entries are. At important or
+  `material: false` at minor, nit or question holds the finding in `belowGate`,
+  promotable by the owner as the other entries are; when another gate holds
+  it first, the entry still carries `material: false` (#582). At important or
   blocking, `material: false` or `severity_fit: too_high` lowers the reported
   tier exactly one and never holds; `too_high` alone leaves a minor or nit as
   it is. A suppression-exempt category is never held for materiality
