@@ -56,7 +56,9 @@ Each statement has one `kind`:
 `statement` restates it in one short sentence, using the quote's own key
 words. `quote` is **the whole sentence (or full list item) that states it,
 verbatim**, copied character for character, at least four words and at most
-600 characters; a list marker may be left off. A quote must not drop a
+600 characters; a list marker may be left off. A task-list item (`- [ ]` or
+`- [x]`) is quotable like any list item: quote the text after the marker; the
+checked state is not part of the statement. A quote must not drop a
 negation, condition or qualifier, so never start or stop it mid-sentence. The
 CLI refuses a quote that is not a whole sentence or list item of the
 description, so do not paraphrase, fix typos, or join sentences that are

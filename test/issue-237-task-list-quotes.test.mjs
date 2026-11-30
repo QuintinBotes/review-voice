@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,4 +74,10 @@ test('a marker alone does not make a quote that is not in the description match'
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).statements.map((statement) => statement.id), ['int_001']);
   assert.match(result.stderr, /Dropped statement int_002 \(statements\[1\]\.quote does not occur in the pull request description/);
+});
+
+// #574: the extractor skipped task-list QA items because its agent file did not say how to quote them.
+test('the intent extractor is told to quote a task-list item by the text after its marker', () => {
+  const agent = readFileSync(join(root, 'plugins/review-voice/agents/intent-extractor.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(agent, /task-list item .* quote the text after the marker/);
 });
