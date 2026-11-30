@@ -19617,7 +19617,11 @@ async function queueCommand(argv, deps) {
       db2.close();
     }
   }
-  if (config2 === null || config2.allowlist.length === 0) {
+  if (config2 === null) {
+    deps.err("Run this inside a git repository, or set REVIEW_VOICE_CONFIG to the absolute path of a config file.");
+    return 2;
+  }
+  if (config2.allowlist.length === 0) {
     deps.err("No repositories are allowlisted. Run /review-voice:init first.");
     return 2;
   }
@@ -19672,7 +19676,11 @@ async function relevanceCommand(argv, deps) {
   }
   const config2 = deps.config;
   for (const warning of config2?.warnings ?? []) deps.err(`Warning: ${warning}`);
-  if (config2 === null || config2.allowlist.length === 0) {
+  if (config2 === null) {
+    deps.err("Run this inside a git repository, or set REVIEW_VOICE_CONFIG to the absolute path of a config file.");
+    return 2;
+  }
+  if (config2.allowlist.length === 0) {
     deps.err("No repositories are allowlisted. Run /review-voice:init first.");
     return 2;
   }
@@ -26915,7 +26923,7 @@ function reportText(report) {
 
 // plugins/review-voice/src/cli/shared.ts
 import { readSync as readSync2, mkdirSync as mkdirSync7, statSync as statSync4, existsSync as existsSync13, realpathSync as realpathSync4 } from "node:fs";
-import { basename as basename6, dirname as dirname11, join as join21 } from "node:path";
+import { basename as basename6, dirname as dirname11, isAbsolute as isAbsolute8, join as join21 } from "node:path";
 import { execFileSync as execFileSync9 } from "node:child_process";
 var STDIN_INPUT = {
   "check-candidates": "candidates JSON",
@@ -27052,6 +27060,12 @@ function repositoryConfig(db) {
   } catch {
     return null;
   }
+}
+function githubOnlyConfig() {
+  const config2 = repositoryConfig();
+  if (config2 !== null) return config2;
+  const override = process.env["REVIEW_VOICE_CONFIG"] ?? "";
+  return isAbsolute8(override) ? loadConfig(process.cwd()) : null;
 }
 var LIST_CAP = 20;
 var EXCERPT_CAP = 300;
@@ -31061,7 +31075,7 @@ function checkIntentCommand(argv) {
 
 // plugins/review-voice/src/cli/recall.ts
 import { writeFileSync as writeFileSync12, mkdirSync as mkdirSync11, statSync as statSync9, lstatSync as lstatSync5, renameSync as renameSync3, rmSync as rmSync11, existsSync as existsSync19 } from "node:fs";
-import { dirname as dirname17, isAbsolute as isAbsolute8, relative as relative5, resolve as resolve11, sep as sep6 } from "node:path";
+import { dirname as dirname17, isAbsolute as isAbsolute9, relative as relative5, resolve as resolve11, sep as sep6 } from "node:path";
 
 // plugins/review-voice/src/evaluate/recall.ts
 import { execFileSync as execFileSync12 } from "node:child_process";
@@ -31821,7 +31835,7 @@ async function recallCommand(argv, runInProcess2) {
     return 2;
   }
   const inside2 = relative5(realExistingPath(resolve11(fixtures)), realExistingPath(out));
-  const outside = inside2 === ".." || inside2.startsWith(`..${sep6}`) || isAbsolute8(inside2);
+  const outside = inside2 === ".." || inside2.startsWith(`..${sep6}`) || isAbsolute9(inside2);
   if (!outside) {
     console.error(`--out ${out} is inside the fixtures; recall never writes there.`);
     return 2;
@@ -32365,7 +32379,7 @@ function worktreeCommand(argv) {
 // plugins/review-voice/src/cli/config.ts
 import { createHash as createHash8 } from "node:crypto";
 import { existsSync as existsSync21, lstatSync as lstatSync9, mkdirSync as mkdirSync14, readFileSync as readFileSync30, realpathSync as realpathSync5, rmSync as rmSync15, statSync as statSync12, writeFileSync as writeFileSync14 } from "node:fs";
-import { dirname as dirname19, isAbsolute as isAbsolute9, join as join32, resolve as resolve14 } from "node:path";
+import { dirname as dirname19, isAbsolute as isAbsolute10, join as join32, resolve as resolve14 } from "node:path";
 async function configCommand(argv) {
   const dir = flag2(argv, "--dir");
   if (argv[0] !== "resolve" || dir === null) {
@@ -32445,7 +32459,7 @@ function withTrustedConfig(argv) {
   }
   const known = CONFIG_SOURCES.find((kind) => kind === source);
   if (known === void 0) return `--trusted-config: ${file2} names the source ${source}, which is not one of ${CONFIG_SOURCES.join(", ")}.`;
-  if (!isAbsolute9(path)) return `--trusted-config: ${file2} names the path ${path}, which is not absolute.`;
+  if (!isAbsolute10(path)) return `--trusted-config: ${file2} names the path ${path}, which is not absolute.`;
   const entry = lstatSync9(path, { throwIfNoEntry: false });
   if (entry?.isSymbolicLink() === true || realDirectory(dirname19(path)) !== dirname19(path)) {
     return `--trusted-config: ${file2} names the path ${path}, which is a symbolic link, runs through one, or lies in no directory.`;
@@ -33965,7 +33979,7 @@ async function coChanges(cwd, base, changed, firstPartyPaths, deadline) {
 
 // plugins/review-voice/src/diff/scip.ts
 import { closeSync as closeSync3, constants as constants5, fstatSync as fstatSync2, openSync as openSync3, readSync as readSync3 } from "node:fs";
-import { isAbsolute as isAbsolute10, posix as posix6 } from "node:path";
+import { isAbsolute as isAbsolute11, posix as posix6 } from "node:path";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 function object(v) {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("Malformed index.");
@@ -33976,7 +33990,7 @@ function collection(v) {
   return v;
 }
 function load(path) {
-  if (!isAbsolute10(path)) throw new Error("The index envelope must have an absolute path.");
+  if (!isAbsolute11(path)) throw new Error("The index envelope must have an absolute path.");
   const fd = openSync3(path, constants5.O_RDONLY | constants5.O_NOFOLLOW | constants5.O_NONBLOCK);
   try {
     const stat = fstatSync2(fd);
@@ -36832,7 +36846,7 @@ import { join as join35, posix as posix8 } from "node:path";
 
 // plugins/review-voice/src/cli/check-candidates.ts
 import { readFileSync as readFileSync42 } from "node:fs";
-import { isAbsolute as isAbsolute11, posix as posix7, relative as relative6 } from "node:path";
+import { isAbsolute as isAbsolute12, posix as posix7, relative as relative6 } from "node:path";
 
 // plugins/review-voice/src/cli/score.ts
 import { readFileSync as readFileSync41 } from "node:fs";
@@ -37700,8 +37714,8 @@ function readSignals(file2, root) {
     const s = entry;
     if (typeof s !== "object" || s === null || typeof s.path !== "string" || typeof s.line !== "number" || typeof s.claim !== "string") return [];
     const spelled = s.path.split("\\").join("/");
-    const path = isAbsolute11(spelled) ? relative6(realExistingPath(signalRoot), realExistingPath(spelled)) : posix7.normalize(spelled).replace(/^\.\//, "");
-    if (path === "" || path === "." || path.startsWith("..") || isAbsolute11(path)) return [];
+    const path = isAbsolute12(spelled) ? relative6(realExistingPath(signalRoot), realExistingPath(spelled)) : posix7.normalize(spelled).replace(/^\.\//, "");
+    if (path === "" || path === "." || path.startsWith("..") || isAbsolute12(path)) return [];
     return [
       {
         kind: typeof s.kind === "string" ? s.kind : "",
@@ -38719,7 +38733,7 @@ ${topLevelHelp()}`);
       return postCheckCommand();
     case "queue":
       return await queueCommand(argv.slice(1), {
-        config: repositoryConfig(),
+        config: githubOnlyConfig(),
         client: (allowlist) => new GitHubClient({ allowlist, allowGlobs: true }),
         openDb: () => openDatabase(),
         now: /* @__PURE__ */ new Date(),
@@ -38728,7 +38742,7 @@ ${topLevelHelp()}`);
       });
     case "relevance":
       return await relevanceCommand(argv.slice(1), {
-        config: repositoryConfig(),
+        config: githubOnlyConfig(),
         client: (allowlist) => new GitHubClient({ allowlist, allowGlobs: true }),
         inferRepository: () => inferRepository(process.cwd()),
         out: (text5) => console.log(text5),

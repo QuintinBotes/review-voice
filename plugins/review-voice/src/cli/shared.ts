@@ -1,5 +1,5 @@
 import { readSync, mkdirSync, statSync, existsSync, realpathSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DEFAULT_LIMITS } from '../contract/limits.ts';
 import type { Database } from '../store/db.ts';
@@ -191,6 +191,18 @@ export function repositoryConfig(db?: Database): ReturnType<typeof loadConfig> |
   } catch {
     return null;
   }
+}
+
+/**
+ * For a command that reads only GitHub (`queue`, `relevance`): outside a git
+ * repository an absolute REVIEW_VOICE_CONFIG still loads (issue 573). Null
+ * when there is neither a repository nor such a file to read.
+ */
+export function githubOnlyConfig(): ReturnType<typeof loadConfig> | null {
+  const config = repositoryConfig();
+  if (config !== null) return config;
+  const override = process.env['REVIEW_VOICE_CONFIG'] ?? '';
+  return isAbsolute(override) ? loadConfig(process.cwd()) : null;
 }
 
 /** The most entries a serialised path list carries; counts keep the rest honest. */
