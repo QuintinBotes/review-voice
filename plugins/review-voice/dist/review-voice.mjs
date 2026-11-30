@@ -9961,17 +9961,23 @@ function applyLaneSeverity(derived, candidate, lane, verification2) {
 var materialityHold = (reason2) => reason2 === "" ? NOT_MATERIAL_PREFIX : `${NOT_MATERIAL_PREFIX} ${reason2}`;
 function applyMaterialityVerdict(derived, candidate, verification2) {
   const unchanged = { severity: derived, hold: null };
-  if (verification2?.verified !== true || derived.severity === "question") return unchanged;
+  if (verification2?.verified !== true) return unchanged;
   const notMaterial = verification2.material === false;
   const tooHigh = verification2.severityFit === "too_high";
   if (!notMaterial && !tooHigh) return unchanged;
+  if (derived.severity === "question") {
+    const why2 = verification2.materialReason?.replace(/\s+/g, " ").replaceAll(" Also: ", " also: ").trim() ?? "";
+    return notMaterial && !isSuppressionExempt(candidate.category) ? { severity: derived, hold: materialityHold(why2) } : unchanged;
+  }
   const at2 = TIER_ORDER.indexOf(derived.severity);
   if (at2 === -1) return unchanged;
   const reason2 = verification2.materialReason?.replace(/\s+/g, " ").replaceAll(" Also: ", " also: ").trim() ?? "";
   if (notMaterial && at2 <= TIER_ORDER.indexOf("minor") && !isSuppressionExempt(candidate.category)) {
     return { severity: derived, hold: materialityHold(reason2) };
   }
-  if (at2 === 0 || !notMaterial && at2 <= TIER_ORDER.indexOf("minor")) return unchanged;
+  if (at2 === 0 || !notMaterial && at2 <= TIER_ORDER.indexOf("minor")) {
+    return tooHigh && TIER_ORDER.indexOf(candidate.severity) > at2 ? { severity: { ...derived, reason: `${derived.reason}; the verifier also judged the severity too high (severity_fit: too_high)` }, hold: null } : unchanged;
+  }
   const lowered = TIER_ORDER[at2 - 1];
   const why = [
     ...notMaterial ? [`the verifier judged this not material${reason2 === "" ? "" : `: ${reason2}`}`] : [],
@@ -10589,6 +10595,9 @@ function scoreCandidate(candidate, precedents, kept, thresholds = DEFAULT_THRESH
     if (ownerAlignment < NEUTRAL_ALIGNMENT) {
       gate = "owner-precedent-question";
       rejectedBecause = `owner precedent is against asking this (${ownerAlignment.toFixed(2)} alignment), and a question the owner has dismissed the like of before is noise the second time`;
+    } else if (materiality.hold !== null) {
+      gate = "materiality";
+      rejectedBecause = materiality.hold;
     }
   } else if (confidenceSource === "unverifiable-cap") {
     gate = "unverifiable";
@@ -10659,6 +10668,8 @@ function scoreCandidate(candidate, precedents, kept, thresholds = DEFAULT_THRESH
     gate,
     verified: verification2?.verified ?? null,
     premisesVerified: verification2?.premisesVerified ?? null,
+    // Kept beside whichever gate held it, so calibration and promotion see the verdict too (#582).
+    ...verification2?.verified === true && verification2.material === false ? { material: false } : {},
     duplicateOfPrecedent: alreadySaid?.eventId ?? null,
     precedentIds: precedents.map((p2) => p2.eventId),
     ...staleConsumer ? { anchor: STALE_CONSUMER, causedBy: candidate.causedBy ?? null } : {}
@@ -37459,6 +37470,7 @@ function scoreCommand(argv) {
         claim: candidates.find((c) => c.candidateId === r.candidateId)?.claim ?? "",
         confidenceSource: r.confidenceSource,
         gate,
+        ...r.material === false ? { material: false } : {},
         ...gate === "score" ? { finalScore: r.finalScore, threshold: thresholds.finalScore } : gate === "materiality" || gate === "owner-precedent" ? { rejectedBecause: r.rejectedBecause } : {
           technicalConfidence: r.technicalConfidence,
           threshold: r.confidenceFloor

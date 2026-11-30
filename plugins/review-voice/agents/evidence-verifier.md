@@ -555,9 +555,16 @@ answer `verified: true` with `material: false`, and `severity_fit: "too_high"`
 where it applies. `verified: false` is reserved for claims whose facts or
 failure mode do not hold.
 
+Example: "this helper should live in its own module". The helper does mix two
+concerns, so the claim is true, but nothing breaks and no one is harmed.
+Answer `verified: true, material: false, material_reason: "no behaviour
+differs; a preference about file layout"`. Not `verified: false, reason: "the
+facts hold, but it is a structural preference"`: that lands in `rejected` and
+is counted as a false claim, not as a true one not worth acting on.
+
 Leave all three fields out when you are unsure; absent means material, at a
-fitting severity. Scoring reads them only on a verified claim: a minor or
-nit judged not material is held below the gate (never a security,
+fitting severity. Scoring reads them only on a verified claim: a minor,
+nit or question judged not material is held below the gate (never a security,
 authorization, authentication, data integrity or trust boundary finding),
 and an important or blocking judged not material, or `too_high`, is lowered
 exactly one tier.
