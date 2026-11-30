@@ -322,6 +322,27 @@ test('(e) an analyst that fails twice stops the run with exit 7 and records noth
   assertWorktreeGone(repo, report);
 });
 
+// #577, #578: an account the provider refuses is not retried, and the report names it.
+test('#578: a credit-balance error makes one call, not two, and fails as provider_unavailable', async (t) => {
+  const repo = repository(t, { 'src/app.ts': APP_HEAD });
+  const fakeDir = fakes(t, { 'diff-analyst': [new Error('Credit balance is too low'), new Error('Credit balance is too low')] });
+  const { report } = await review(t, repo, fakeDir, fakeGitHub(repo));
+  assert.equal(report.exitCode, 7);
+  assert.equal(callsOf(fakeDir, 'diff-analyst').length, 1);
+  assert.equal(report.failure.kind, 'provider_unavailable');
+  assert.match(report.error, /^No review ran: the model provider account cannot serve requests \(Credit balance is too low\)/);
+});
+
+test('#578: a transient error is still retried once and fails as review_failed', async (t) => {
+  const repo = repository(t, { 'src/app.ts': APP_HEAD });
+  const fakeDir = fakes(t, { 'diff-analyst': [new Error('Overloaded'), new Error('Overloaded')] });
+  const { report } = await review(t, repo, fakeDir, fakeGitHub(repo));
+  assert.equal(report.exitCode, 7);
+  assert.equal(callsOf(fakeDir, 'diff-analyst').length, 2);
+  assert.equal(report.failure.kind, 'review_failed');
+  assert.match(report.error, /failed twice: the call failed: Overloaded/);
+});
+
 test('(f) an unchanged scope carries the earlier run without calling an agent', async (t) => {
   const repo = repository(t, { 'src/app.ts': APP_HEAD });
   const github = fakeGitHub(repo);
