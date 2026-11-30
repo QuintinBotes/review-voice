@@ -25796,9 +25796,14 @@ async function agent(run, stage, name, model, schema4, prompt, check, runner) {
     const problem = result.ok ? await check(result.output) : `the call failed: ${result.error ?? "no output"}`;
     if (problem === null) return { ok: true, output: result.output };
     refusal2 = problem;
+    if (!result.ok && providerUnavailable(result.error ?? "")) break;
     current = retryPrompt(prompt, refusal2);
   }
   return { ok: false, error: refusal2 };
+}
+var PROVIDER_UNAVAILABLE = /credit balance is too low|insufficient[ _]?(?:credit|funds|balance)|billing|invalid[ _-]?(?:x-)?api[ _-]?key|authentication_error|permission_error|api key (?:has been |was )?(?:revoked|disabled)/iu;
+function providerUnavailable(error) {
+  return PROVIDER_UNAVAILABLE.test(error);
 }
 var files = (run) => ({ dir: run.dir, intent: run.intent, followUps: run.followUps, reproductionRunners: null });
 function reproductionRunners(run) {
@@ -26723,7 +26728,7 @@ function priorRisk(run) {
     return "unknown";
   }
 }
-function failureOf(run, code3) {
+function failureOf(run, code3, kind) {
   const assessed = run.summary["complexity"];
   const complexity = isRecord5(assessed) && (assessed["level"] === "high" || assessed["level"] === "normal") ? assessed : null;
   const assessedRisk = complexity === null ? "unknown" : complexity.level;
@@ -26742,6 +26747,7 @@ function failureOf(run, code3) {
     code: code3,
     stage: run.stage,
     mode: risk === "normal" ? "failed_open" : "failed_closed",
+    kind,
     risk,
     reasons,
     humanReviewNote: typeof note === "string" ? note : null,
@@ -26854,8 +26860,13 @@ async function runReview(options, deps) {
   } catch (caught) {
     run.exitCode = caught instanceof Stop ? caught.code : 1;
     error = caught instanceof Error ? caught.message : String(caught);
+    const provider = caught instanceof Stop && providerUnavailable(error);
+    if (provider) {
+      const cause = error.split("the call failed: ").pop().split("\n")[0];
+      error = `No review ran: the model provider account cannot serve requests (${cause}). Fix the account or the provider input; a retry cannot succeed.`;
+    }
     if (run.exitCode !== 3 && run.runId === null) {
-      failure = failureOf(run, run.exitCode);
+      failure = failureOf(run, run.exitCode, provider ? "provider_unavailable" : "review_failed");
       auditFailure(run, failure);
     }
   } finally {
