@@ -36,7 +36,7 @@ import {
   githubClient,
   inferRepository,
   flag,
-  repositoryConfig,
+  githubOnlyConfig,
 } from './cli/shared.ts';
 import { redactCommand } from './cli/redact.ts';
 import { draftCommand } from './cli/draft.ts';
@@ -244,7 +244,7 @@ async function dispatch(argv: string[]): Promise<number> {
 
     case 'queue':
       return await queueCommand(argv.slice(1), {
-        config: repositoryConfig(),
+        config: githubOnlyConfig(),
         client: (allowlist) => new GitHubClient({ allowlist, allowGlobs: true }),
         openDb: () => openDatabase(),
         now: new Date(),
@@ -254,7 +254,7 @@ async function dispatch(argv: string[]): Promise<number> {
 
     case 'relevance':
       return await relevanceCommand(argv.slice(1), {
-        config: repositoryConfig(),
+        config: githubOnlyConfig(),
         client: (allowlist) => new GitHubClient({ allowlist, allowGlobs: true }),
         inferRepository: () => inferRepository(process.cwd()),
         out: (text) => console.log(text),
