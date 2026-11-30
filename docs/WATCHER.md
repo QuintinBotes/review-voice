@@ -255,8 +255,9 @@ review-voice review --pr <n> [--repository owner/repo] [--mode M] [--post]
 - Prints one JSON document: `{ runId, head, scope, plan, findings, held,
   verdict, posted, reviewUrl, costUsd, seconds, stages[], failure }`; `failure` is
   null unless the review could not complete, and then holds `{ code, stage,
-  mode, risk, reasons, humanReviewNote, facts }` with `mode` `failed_open` or
-  `failed_closed`. Under `verdict.held_queue` it also carries `heldQueue`,
+  mode, kind, risk, reasons, humanReviewNote, facts }` with `mode` `failed_open` or
+  `failed_closed`, and `kind` `provider_unavailable` when the model provider
+  refused the account, else `review_failed`. Under `verdict.held_queue` it also carries `heldQueue`,
   one entry per `held` entry; inside GitHub Actions the same list is appended
   to the job summary.
 - Exit codes follow `verdict` and `post`: 0 done, 2 refused or bad invocation,

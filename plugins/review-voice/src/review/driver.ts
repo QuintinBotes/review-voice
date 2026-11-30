@@ -99,6 +99,8 @@ export interface ReviewFailure {
   /** `unknown` when the failure came before the stage loop (head lookup, expected head, run directory). */
   stage: StageId | 'unknown';
   mode: 'failed_open' | 'failed_closed';
+  /** `provider_unavailable` when the model provider refused the account (no credit, a bad key), which no retry or code change fixes (#577, #578). */
+  kind: 'provider_unavailable' | 'review_failed';
   /** The complexity level when `prep` got that far. */
   risk: 'high' | 'normal' | 'unknown';
   /** The complexity reasons when high; `risk not assessed` when unknown. */
@@ -378,9 +380,17 @@ async function agent(
     const problem = result.ok ? await check(result.output) : `the call failed: ${result.error ?? 'no output'}`;
     if (problem === null) return { ok: true, output: result.output };
     refusal = problem;
+    if (!result.ok && providerUnavailable(result.error ?? '')) break;
     current = prompts.retryPrompt(prompt, refusal);
   }
   return { ok: false, error: refusal };
+}
+
+// The provider refused the account itself: a second call cannot succeed. Overload, rate limits and timeouts stay retried.
+const PROVIDER_UNAVAILABLE = /credit balance is too low|insufficient[ _]?(?:credit|funds|balance)|billing|invalid[ _-]?(?:x-)?api[ _-]?key|authentication_error|permission_error|api key (?:has been |was )?(?:revoked|disabled)/iu;
+
+export function providerUnavailable(error: string): boolean {
+  return PROVIDER_UNAVAILABLE.test(error);
 }
 
 const files = (run: Run): prompts.RunFiles => ({ dir: run.dir, intent: run.intent, followUps: run.followUps, reproductionRunners: null });
@@ -1497,7 +1507,7 @@ function priorRisk(run: Run): Risk {
   }
 }
 
-function failureOf(run: Run, code: number): ReviewFailure {
+function failureOf(run: Run, code: number, kind: ReviewFailure['kind']): ReviewFailure {
   const assessed = run.summary['complexity'];
   const complexity = isRecord(assessed) && (assessed['level'] === 'high' || assessed['level'] === 'normal') ? (assessed as unknown as ComplexityAssessment) : null;
   const assessedRisk: Risk = complexity === null ? 'unknown' : complexity.level;
@@ -1531,6 +1541,7 @@ function failureOf(run: Run, code: number): ReviewFailure {
     code,
     stage: run.stage,
     mode: risk === 'normal' ? 'failed_open' : 'failed_closed',
+    kind,
     risk,
     reasons,
     humanReviewNote: typeof note === 'string' ? note : null,
@@ -1653,11 +1664,16 @@ export async function runReview(options: ReviewOptions, deps: ReviewDeps): Promi
   } catch (caught) {
     run.exitCode = caught instanceof Stop ? caught.code : 1;
     error = caught instanceof Error ? caught.message : String(caught);
+    const provider = caught instanceof Stop && providerUnavailable(error);
+    if (provider) {
+      const cause = error.split('the call failed: ').pop()!.split('\n')[0];
+      error = `No review ran: the model provider account cannot serve requests (${cause}). Fix the account or the provider input; a retry cannot succeed.`;
+    }
     // A head that moved is not a failure: the next pass reviews the new head.
     // Nor is an error after the run was recorded: the review exists, and what
     // broke is the bookkeeping after it, which the error text still reports.
     if (run.exitCode !== 3 && run.runId === null) {
-      failure = failureOf(run, run.exitCode);
+      failure = failureOf(run, run.exitCode, provider ? 'provider_unavailable' : 'review_failed');
       auditFailure(run, failure);
     }
   } finally {

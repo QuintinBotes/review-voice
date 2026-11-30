@@ -293,7 +293,11 @@ and pending or rerun-needed CI (4, 6) exit 0 with a line in the log and the summ
 
 ## When the review is unavailable
 
-Exit 7 means an agent failed twice, so no review exists. The report's
+Exit 7 means an agent failed twice, so no review exists. When the model
+provider refused the account itself (no credit, an invalid or revoked key),
+the call is not retried, the report's `failure.kind` is `provider_unavailable`
+rather than `review_failed`, and the error line says to fix the account or
+the `provider` input. The report's
 `failure.mode` says whether that matters: `failed_open` for a change assessed
 as normal risk (such as documentation only), `failed_closed` for a high-risk
 change, one whose risk was never assessed, or a follow-up to a pull request an
