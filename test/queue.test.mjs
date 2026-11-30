@@ -667,10 +667,22 @@ test('the built CLI has queue help and refuses bad invocations with exit 2', () 
     assert.equal(help.status, 0);
     for (const name of ['--source', '--max', '--json', 'Exit codes:']) assert.ok(help.stdout.includes(name), name);
     assert.equal(run(['queue', '--source', 'bogus']).status, 2);
-    // Outside a configured repository there is no allowlist, so nothing is read.
+    // Outside a git repository with no config to read, it says so, not that the allowlist is empty (#573).
     const bare = run(['queue']);
     assert.equal(bare.status, 2);
-    assert.match(bare.stderr, /No repositories are allowlisted/);
+    assert.match(bare.stderr, /Run this inside a git repository/);
+    // An absolute REVIEW_VOICE_CONFIG loads outside a repository: this one's empty allowlist is reported.
+    const file = join(cwd, 'config.yaml');
+    writeFileSync(file, 'repositories:\n  include: []\n');
+    for (const command of [['queue'], ['relevance', '--pr', '1', '--repository', 'o/r']]) {
+      const configured = spawnSync(process.execPath, [bundle, ...command], {
+        encoding: 'utf8',
+        cwd,
+        env: { ...process.env, REVIEW_VOICE_DATA_DIR: data, REVIEW_VOICE_CONFIG: file },
+      });
+      assert.equal(configured.status, 2, command[0]);
+      assert.match(configured.stderr, /No repositories are allowlisted/, command[0]);
+    }
   } finally {
     rmSync(data, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });

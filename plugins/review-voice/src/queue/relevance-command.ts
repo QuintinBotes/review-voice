@@ -52,7 +52,11 @@ export async function relevanceCommand(argv: string[], deps: RelevanceCommandDep
   }
   const config = deps.config;
   for (const warning of config?.warnings ?? []) deps.err(`Warning: ${warning}`);
-  if (config === null || config.allowlist.length === 0) {
+  if (config === null) {
+    deps.err('Run this inside a git repository, or set REVIEW_VOICE_CONFIG to the absolute path of a config file.');
+    return 2;
+  }
+  if (config.allowlist.length === 0) {
     deps.err('No repositories are allowlisted. Run /review-voice:init first.');
     return 2;
   }
