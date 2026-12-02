@@ -97,6 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A verified security, authorization or authentication finding the verifier
+  judged `severity_fit: right` is held at the analyst's requested tier instead
+  of being raised to blocking (#588).
 - A candidate whose anchor was still refused after its lane re-anchored it
   stopped the whole review with exit 7, so one model mistake failed the job
   (QuintinBotes/memory#149). The candidate is now dropped and held as
