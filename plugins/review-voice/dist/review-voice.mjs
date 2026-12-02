@@ -9886,6 +9886,16 @@ function boundSeverityByEvidence(derived, candidate, verification2) {
       reason: `${derived.reason}, held at ${candidate.severity} because the verifier did not verify the claim`
     };
   }
+  if (FIXED_BOUNDARY_CATEGORIES.has(candidate.category) && verification2?.verified === true && verification2.severityFit === "right") {
+    const asked2 = TIER_ORDER.indexOf(candidate.severity);
+    const got2 = TIER_ORDER.indexOf(derived.severity);
+    if (asked2 === -1 || got2 === -1 || asked2 >= got2) return derived;
+    return {
+      ...derived,
+      severity: TIER_ORDER[asked2],
+      reason: `${derived.reason}, held at ${candidate.severity} because the verifier judged the requested severity right (severity_fit: right)`
+    };
+  }
   if (FIXED_BOUNDARY_CATEGORIES.has(candidate.category)) {
     return raisedBecause(
       derived,
