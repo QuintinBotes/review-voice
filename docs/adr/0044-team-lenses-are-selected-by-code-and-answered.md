@@ -77,3 +77,21 @@ its findings are measured by lens.** The format is in docs/LENSES.md.
   passed. A grep precheck runs no program, so it runs either way.
 - A team with many lenses will hit the cap on wide changes. That is the
   signal to narrow triggers, not to trim.
+
+## Addendum: configured folders and a second format
+
+A team that keeps its lenses where another reviewer reads them should not have
+to copy them. `lenses.directories` in trusted configuration lists the folders
+to read, in order, default `['.review-voice/lenses']`. It is read from the base
+commit with the rest of the configuration, so a pull request cannot point the
+review at a folder it adds. Each folder must lie inside the repository; on an
+id two folders use, the first wins, as the repository's own lens wins over the
+policy repository's (ADR 0049).
+
+A lens may also be written in the description and when format: a one-line
+`description`, `when.paths` and `when.labels`, and the body as the checklist.
+It carries no version, owners or category, so it is read as version 1, owned
+by nobody, a `correctness` checklist; keys that tune another reviewer (`pass`,
+`model`, `tools`, `effort`) are accepted and ignored, and any other key is
+refused as a misspelt native key is. Its labels match literally, so a glob
+label only matches a label spelt the same way; that is the known limit.

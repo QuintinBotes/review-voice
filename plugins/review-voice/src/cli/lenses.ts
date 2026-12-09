@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { repositoryRoot } from '../diff/acquire.ts';
 import { filesystemReader, gitTreeReader, type TreeReader } from '../conventions/tree.ts';
 import { EXPORT_FORMATS, exportLenses } from '../lenses/export.ts';
-import { lensReport, loadLenses } from '../lenses/lenses.ts';
+import { lensReport, loadLensDirectories } from '../lenses/lenses.ts';
 import { loadConfig } from '../policy/load.ts';
 import { readSnapshot } from '../policy/source.ts';
 import { flag, refExists } from './shared.ts';
@@ -43,7 +43,7 @@ export async function lensesCommand(argv: string[]): Promise<number> {
       console.error(`Usage: review-voice lenses export --format <${EXPORT_FORMATS.join('|')}> --out <dir> [--ref <ref>]`);
       return 2;
     }
-    const { lenses, skipped } = await loadLenses(reader);
+    const { lenses, skipped } = await loadLensDirectories(reader, loadConfig(root).lenses.directories);
     for (const entry of skipped) console.error(`Lens ${entry.path} skipped: ${entry.reason}`);
     const files = exportLenses(lenses, format).map((file) => ({ ...file, target: join(resolve(out), file.path) }));
     // An export never replaces a file a person keeps by hand.

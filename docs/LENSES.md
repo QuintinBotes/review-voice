@@ -119,6 +119,39 @@ rule files other reviewers read, the formats `conventions` reads back:
 A trigger the format cannot express is written into the text. An existing file
 is never replaced; the export writes nothing and exits 2.
 
+### Reading another tool's lens folder
+
+`lenses.directories` in the trusted configuration names the folders lenses are
+read from, in order (default `['.review-voice/lenses']`). Each is a folder
+inside the repository; an absolute path or one with `..` warns and keeps the
+default. When two folders hold a lens with the same id, the first folder's lens
+wins and the other is listed under `skipped`.
+
+```yaml
+lenses:
+  directories: ['.review-voice/lenses', 'tools/shared/lenses']
+```
+
+A folder may also hold lenses in the description and when format, so one set
+of files can serve another reviewer and Review Voice:
+
+```markdown
+---
+description: Queries in a loop over data access code
+when:
+  paths: ['src/**/data/**']
+  labels: ['scope: billing']
+---
+## Rule
+Flag a query that runs once per item of a loop.
+```
+
+Such a lens takes its id from the file name, is version 1 with no owners, is a
+`correctness` checklist, and its description leads the checklist. `pass`,
+`model`, `tools` and `effort` are accepted and ignored. A label there matches
+only when spelt exactly (ignoring case): a glob such as `scope: *` does not
+expand. A semgrep precheck must still live under `.review-voice/lenses/`.
+
 ## Trust
 
 A change to `.review-voice/lenses/` is always sensitive (it changes the review

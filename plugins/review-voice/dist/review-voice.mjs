@@ -10610,6 +10610,7 @@ function parseLens(path, text5) {
     return `frontmatter is not YAML (${(error instanceof Error ? error.message : String(error)).split("\n")[0]})`;
   }
   if (!isRecord(front)) return "frontmatter is not a mapping";
+  if ("when" in front && !("triggers" in front)) return parseWhenLens(path, front, text5.slice(match[0].length).trim());
   const unknown = Object.keys(front).filter((key2) => !KEYS.includes(key2));
   if (unknown.length > 0) return `${unknown.join(", ")} ${unknown.length === 1 ? "is not a lens key" : "are not lens keys"} (${KEYS.join(", ")})`;
   const stem = posix2.basename(path, ".md");
@@ -10685,6 +10686,38 @@ function parseLens(path, text5) {
     checklist
   };
 }
+var WHEN_KEYS = ["description", "when", "pass", "model", "tools", "effort"];
+function parseWhenLens(path, front, body) {
+  const unknown = Object.keys(front).filter((key2) => !WHEN_KEYS.includes(key2));
+  if (unknown.length > 0) return `${unknown.join(", ")} ${unknown.length === 1 ? "is not a lens key" : "are not lens keys"} (${WHEN_KEYS.join(", ")})`;
+  const id = posix2.basename(path, ".md");
+  if (!LENS_ID.test(id)) return "the file name must be lower-case letters, digits and dashes";
+  const description = front["description"];
+  if (typeof description !== "string" || description.trim() === "" || /[\r\n]/.test(description.trim())) return "description must be one non-empty line";
+  const when = front["when"];
+  if (!isRecord(when)) return "when must be a mapping with paths, labels or both";
+  const extra = Object.keys(when).find((key2) => key2 !== "paths" && key2 !== "labels");
+  if (extra !== void 0) return `when.${extra} is not a trigger (paths, labels)`;
+  const paths = strings(when["paths"], "when.paths");
+  if (typeof paths === "string") return paths;
+  const labels = strings(when["labels"], "when.labels");
+  if (typeof labels === "string") return labels;
+  if (paths.length === 0 && labels.length === 0) return "when names no paths or labels, so the lens could never fire";
+  if (body === "") return "the checklist body is empty";
+  return {
+    id,
+    version: 1,
+    owners: [],
+    category: "correctness",
+    minTier: null,
+    path,
+    triggers: { paths, addedLinePatterns: [], labels, owners: [], signals: [] },
+    precheck: null,
+    checklist: `${description.trim()}
+
+${body}`
+  };
+}
 async function loadLenses(reader, directory = LENS_DIRECTORY) {
   const lenses = [];
   const skipped = [];
@@ -10701,6 +10734,20 @@ async function loadLenses(reader, directory = LENS_DIRECTORY) {
     else if (lens.precheck !== null && "semgrep" in lens.precheck && !reader.isFile(lens.precheck.semgrep)) {
       skipped.push({ path, reason: `precheck.semgrep ${lens.precheck.semgrep} is not a file` });
     } else lenses.push(lens);
+  }
+  return { lenses, skipped };
+}
+async function loadLensDirectories(reader, directories = [LENS_DIRECTORY]) {
+  const lenses = [];
+  const skipped = [];
+  for (const directory of directories) {
+    const loaded = await loadLenses(reader, directory);
+    skipped.push(...loaded.skipped);
+    for (const lens of loaded.lenses) {
+      const first = lenses.find((kept) => kept.id === lens.id);
+      if (first === void 0) lenses.push(lens);
+      else skipped.push({ path: lens.path, reason: `${first.path} has the same id and comes from an earlier folder in lenses.directories, so it wins` });
+    }
   }
   return { lenses, skipped };
 }
@@ -10784,7 +10831,7 @@ async function readCodeowners2(reader) {
   return parseCodeowners((await reader.read(path)).toString("utf8"));
 }
 async function lensReport(reader, manifest, diff, limits, team) {
-  const loaded = await loadLenses(reader);
+  const loaded = await loadLensDirectories(reader, limits.directories);
   const readers = new Map(loaded.lenses.map((lens) => [lens.id, reader]));
   if (team !== void 0) {
     const shared = await loadLenses(team.reader, "lenses");
@@ -18840,7 +18887,7 @@ var CONFIG_KEYS = {
   retention: ["runs_days", "audit_days"],
   outcomes: ["approval_window_days", "approval_escape_warn", "recover_from"],
   evaluate: ["stability_max_calls"],
-  lenses: ["max_selected", "max_bytes"],
+  lenses: ["max_selected", "max_bytes", "directories"],
   writes: ["github_posting_enabled", "labels_enabled", "request_reviewers_enabled"]
 };
 function section(value, path, warnings) {
@@ -19806,6 +19853,14 @@ function readLenses(block, result) {
     if (typeof value === "number" && Number.isInteger(value) && value > 0) result.lenses[field2] = value;
     else result.warnings.push(`lenses.${key2} must be a whole number above zero; using ${fallback}.`);
   }
+  const directories = block["directories"];
+  if (directories === void 0) return;
+  const inside2 = (value) => typeof value === "string" && /^[\w.@-]+(\/[\w.@-]+)*\/?$/.test(value) && !value.split("/").some((part) => part === ".." || part === ".");
+  if (Array.isArray(directories) && directories.length > 0 && directories.every(inside2)) {
+    result.lenses.directories = [...new Set(directories.map((folder) => folder.replace(/\/$/, "")))];
+  } else {
+    result.warnings.push(`lenses.directories must be a non-empty list of folders inside the repository, such as ${LENS_DIRECTORY}; using ${LENS_DIRECTORY}.`);
+  }
 }
 function contentHash(text5) {
   return createHash5("sha256").update(text5).digest("hex").slice(0, 16);
@@ -20250,7 +20305,7 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     retention: { ...DEFAULT_RETENTION },
     outcomes: { ...DEFAULT_OUTCOMES, recoverFrom: [...DEFAULT_OUTCOMES.recoverFrom] },
     evaluate: { stabilityMaxCalls: DEFAULT_STABILITY_MAX_CALLS },
-    lenses: { maxLenses: DEFAULT_MAX_LENSES, maxBytes: DEFAULT_MAX_LENS_BYTES },
+    lenses: { maxLenses: DEFAULT_MAX_LENSES, maxBytes: DEFAULT_MAX_LENS_BYTES, directories: [LENS_DIRECTORY] },
     staticEvidence: { enabled: false, commands: [], envPassthrough: [] },
     reproduction: defaultReproduction(),
     runners: { external: {}, use: { challenge: "claude", agentAuthoredChallenge: null } },
@@ -23725,7 +23780,11 @@ var COMMAND_HELP = {
       "  --format <name>        export: review (REVIEW.md), copilot (.github/instructions/<id>.instructions.md),",
       "                         cursor (.cursor/rules/<id>.mdc) or bugbot (.cursor/BUGBOT.md)",
       "  --out <dir>            export: where to write; an existing file is never replaced",
-      "Reads: lenses.max_selected (8) and lenses.max_bytes (12000) from the configuration.",
+      "Reads: lenses.max_selected (8), lenses.max_bytes (12000) and lenses.directories",
+      "  ([.review-voice/lenses]) from the configuration. Every folder in lenses.directories is read in",
+      "  order, and on an id two folders use the first wins. A lens there may also be in the description",
+      "  and when format (description, when.paths, when.labels): its id is the file name, it is version 1",
+      "  and a correctness checklist, and pass, model, tools and effort are ignored.",
       "Writes: JSON on stdout: lenses (id, version, triggers that fired, files, checklist, precheck),",
       "  signals (lens_signal evidence from grep prechecks) and skipped. An invalid lens is skipped",
       "  with its reason on stderr.",
@@ -33640,7 +33699,7 @@ async function lensesCommand(argv) {
       console.error(`Usage: review-voice lenses export --format <${EXPORT_FORMATS.join("|")}> --out <dir> [--ref <ref>]`);
       return 2;
     }
-    const { lenses, skipped } = await loadLenses(reader);
+    const { lenses, skipped } = await loadLensDirectories(reader, loadConfig(root).lenses.directories);
     for (const entry of skipped) console.error(`Lens ${entry.path} skipped: ${entry.reason}`);
     const files2 = exportLenses(lenses, format2).map((file2) => ({ ...file2, target: join29(resolve9(out), file2.path) }));
     const taken = files2.find((file2) => existsSync19(file2.target));
