@@ -44,7 +44,8 @@ generated output fires nothing):
 
 - `paths`: globs, as in `review.lanes[].when.paths`.
 - `added_line_patterns`: regular expressions, case-sensitive, tested on each added line.
-- `labels`: pull request labels, matched exactly and ignoring case. `diff --pr`
+- `labels`: pull request labels, ignoring case. A label with `*`, `?`, `[` or `{`
+  is a glob (`scope: *`, `area.*`); any other is matched exactly. `diff --pr`
   keeps the pull request's labels in `files.json`; a local diff has none, so a
   label trigger fires only on a pull request review.
 - `owners`: teams, `org/team` with or without the `@`. Fires when CODEOWNERS

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A lens label trigger holding a glob character (`*`, `?`, `[`, `{`) is matched
+  as a glob, ignoring case, so `scope: *` fires on any scope label; any other
+  label is still matched exactly.
 - `lenses.directories` in trusted configuration names the folders team
   lenses are read from, in order (default `['.review-voice/lenses']`), so a
   repository can share one lens folder with another reviewer. On an id two

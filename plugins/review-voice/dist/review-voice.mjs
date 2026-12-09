@@ -10773,7 +10773,8 @@ function selectLenses(lenses, manifest, diff, codeowners = []) {
       if (files2.length > 0) fired.push({ kind: "added_line_patterns", value: source, files: files2 });
     }
     for (const label3 of lens.triggers.labels) {
-      if (hasLabel(view.labels, label3)) fired.push({ kind: "labels", value: label3, files: [...view.files] });
+      const matched = /[*?[{]/.test(label3) ? governsAny([label3.toLowerCase()], view.labels.map((name) => name.toLowerCase())) : hasLabel(view.labels, label3);
+      if (matched) fired.push({ kind: "labels", value: label3, files: [...view.files] });
     }
     for (const team of lens.triggers.owners) {
       const wanted = `@${team.replace(/^@/, "")}`.toLowerCase();

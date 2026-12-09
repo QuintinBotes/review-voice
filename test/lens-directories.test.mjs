@@ -139,3 +139,15 @@ test('lenses read every configured folder from the base commit, and the first fo
   assert.deepEqual(report.skipped.map((entry) => entry.path), ['shared/lenses/queries-in-loops.md']);
   assert.match(run.stderr, /Lens shared\/lenses\/queries-in-loops\.md skipped: \.review-voice\/lenses\/queries-in-loops\.md has the same id/);
 });
+
+test('a label trigger with a glob character matches as a glob, ignoring case; a plain label still matches exactly', async () => {
+  const { selectLenses } = await import('../plugins/review-voice/src/lenses/lenses.ts');
+  const lens = parseLens('.moxly/lenses/area.md', ['---', 'description: Area lens', 'when:', "  labels: ['area.*', 'scope: billing']", '---', '## Rule', 'Check it.', ''].join('\n'));
+  assert.equal(typeof lens, 'object');
+  const fires = (labels) => selectLenses([lens], { files: [{ path: 'a.ts' }], labels }, '').length === 1;
+  assert.equal(fires(['Area.Billing']), true);
+  assert.equal(fires(['area']), false);
+  assert.equal(fires(['scope: billing']), true);
+  assert.equal(fires(['scope: billing-extra']), false);
+  assert.equal(fires([]), false);
+});
