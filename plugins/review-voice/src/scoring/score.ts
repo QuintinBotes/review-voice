@@ -438,6 +438,22 @@ export function boundSeverityByEvidence(
       reason: `${derived.reason}, held at ${candidate.severity} because the verifier did not verify the claim`,
     };
   }
+  // The verifier established the claim and judged the requested tier right, so
+  // the analyst's tier stands over the table's (#588).
+  if (
+    FIXED_BOUNDARY_CATEGORIES.has(candidate.category) &&
+    verification?.verified === true &&
+    verification.severityFit === 'right'
+  ) {
+    const asked = TIER_ORDER.indexOf(candidate.severity as (typeof TIER_ORDER)[number]);
+    const got = TIER_ORDER.indexOf(derived.severity as (typeof TIER_ORDER)[number]);
+    if (asked === -1 || got === -1 || asked >= got) return derived;
+    return {
+      ...derived,
+      severity: TIER_ORDER[asked] as DerivedSeverity['severity'],
+      reason: `${derived.reason}, held at ${candidate.severity} because the verifier judged the requested severity right (severity_fit: right)`,
+    };
+  }
   if (FIXED_BOUNDARY_CATEGORIES.has(candidate.category)) {
     return raisedBecause(
       derived,

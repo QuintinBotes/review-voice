@@ -562,6 +562,9 @@ differs; a preference about file layout"`. Not `verified: false, reason: "the
 facts hold, but it is a structural preference"`: that lands in `rejected` and
 is counted as a false claim, not as a true one not worth acting on.
 
+For security, authorization and authentication claims, `right` keeps the
+analyst's tier, so answer it only when that tier fits.
+
 Leave all three fields out when you are unsure; absent means material, at a
 fitting severity. Scoring reads them only on a verified claim: a minor,
 nit or question judged not material is held below the gate (never a security,
