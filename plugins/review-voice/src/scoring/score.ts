@@ -107,6 +107,8 @@ export interface Candidate {
    * to. Only that kind is kept: it is the one a follow-up may be posted for.
    */
   ownComment?: PriorComment | undefined;
+  /** Another reviewer's comment `check-candidates --thread` linked it to (`kind: thread`), for `is_repeat` (#586). */
+  threadComment?: { author: string; path: string | null; line: number | null } | undefined;
   /** The configured lane that produced it; absent means `diff` (docs/adr/0023). */
   lane?: string | undefined;
   /** The concrete blocker a lane analyst claims, for the verifier to confirm. */
@@ -250,6 +252,8 @@ export interface Verification {
   materialReason?: string | undefined;
   /** Whether the tier the claim carries fits, or is too high (#479). */
   severityFit?: SeverityFit | undefined;
+  /** The candidate makes the same point as its `kind: thread` comment; read only with `Candidate.threadComment` (#586). */
+  isRepeat?: boolean | undefined;
 }
 
 /** Longest verifier reason quoted in a rejection. */
@@ -706,6 +710,7 @@ export const HOLD_GATES = [
   'echo',
   'anchor',
   'citation',
+  'repeat',
   'challenge-partly',
   'challenge-refuted',
 ] as const;
@@ -783,7 +788,7 @@ export interface ScoreBreakdown {
    * (docs/adr/0032).
    */
   ownerPromotion?: {
-    gate: 'score' | 'confidence' | 'unverifiable' | 'policy' | 'materiality' | 'owner-precedent';
+    gate: 'score' | 'confidence' | 'unverifiable' | 'policy' | 'materiality' | 'owner-precedent' | 'repeat';
     heldBecause: string;
     ownerNote?: string;
     ruleId?: string;
@@ -1451,6 +1456,7 @@ export function normaliseCandidate(raw: RawCandidate, index: number): Candidate 
     }
   }
   const ownComment = ownCommentOf(raw.possibleRepeatOf);
+  const threadComment = threadCommentOf(raw.possibleRepeatOf);
   const impactDisputed = raw.impact_disputed !== undefined ? raw.impact_disputed : raw.impactDisputed;
   if (impactDisputed !== undefined && typeof impactDisputed !== 'boolean') {
     problems.push(`${candidateId}: impact_disputed must be true or false when supplied`);
@@ -1492,6 +1498,7 @@ export function normaliseCandidate(raw: RawCandidate, index: number): Candidate 
     ...(impactDisputed === true ? { impactDisputed: true as const } : {}),
     ...(intentRef === undefined ? {} : { intentRef: intentRef as string }),
     ...(ownComment === null ? {} : { ownComment }),
+    ...(threadComment === null ? {} : { threadComment }),
     ...(raw.lane === undefined ? {} : { lane: raw.lane as string }),
     ...(blockerClass === undefined ? {} : { blockerClass: blockerClass as string | null }),
   };
@@ -1514,6 +1521,18 @@ function ownCommentOf(value: unknown): PriorComment | null {
     path: v['path'],
     line: v['line'] as number,
     ...(Number.isInteger(v['commentId']) ? { commentId: v['commentId'] as number } : {}),
+  };
+}
+
+/** Another reviewer's comment a candidate was linked to (`kind: thread`), or null; a review body has no location. */
+function threadCommentOf(value: unknown): NonNullable<Candidate['threadComment']> | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (v['kind'] !== 'thread' || typeof v['author'] !== 'string' || v['author'].length === 0) return null;
+  return {
+    author: v['author'],
+    path: typeof v['path'] === 'string' && v['path'].length > 0 ? v['path'] : null,
+    line: Number.isInteger(v['line']) && (v['line'] as number) > 0 ? (v['line'] as number) : null,
   };
 }
 

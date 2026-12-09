@@ -267,6 +267,13 @@ test('a repeat of the thread records echo, alone and after another gate', () =>
     assert.deepEqual(both.belowGate, []);
   }));
 
+test('a thread repeat the verifier marked records repeat (#586)', () =>
+  withRepo((dir) => {
+    const linked = { ...RAW, possibleRepeatOf: { kind: 'thread', author: 'acme-reviewer', path: 'src/queue.ts', line: 12, excerpt: 'x' } };
+    const out = cliScore(dir, linked, { ...VERIFIED, is_repeat: true });
+    expectGate(out.scores[0], 'repeat');
+  }));
+
 test('a refused anchor records anchor', () =>
   withRepo((dir) => {
     const patch = join(dir, 'diff.patch');

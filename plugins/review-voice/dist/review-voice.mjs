@@ -10266,6 +10266,7 @@ function normaliseCandidate(raw, index) {
     }
   }
   const ownComment = ownCommentOf(raw.possibleRepeatOf);
+  const threadComment = threadCommentOf(raw.possibleRepeatOf);
   const impactDisputed = raw.impact_disputed !== void 0 ? raw.impact_disputed : raw.impactDisputed;
   if (impactDisputed !== void 0 && typeof impactDisputed !== "boolean") {
     problems.push(`${candidateId}: impact_disputed must be true or false when supplied`);
@@ -10306,6 +10307,7 @@ function normaliseCandidate(raw, index) {
     ...impactDisputed === true ? { impactDisputed: true } : {},
     ...intentRef === void 0 ? {} : { intentRef },
     ...ownComment === null ? {} : { ownComment },
+    ...threadComment === null ? {} : { threadComment },
     ...raw.lane === void 0 ? {} : { lane: raw.lane },
     ...blockerClass === void 0 ? {} : { blockerClass }
   };
@@ -10322,6 +10324,16 @@ function ownCommentOf(value) {
     path: v["path"],
     line: v["line"],
     ...Number.isInteger(v["commentId"]) ? { commentId: v["commentId"] } : {}
+  };
+}
+function threadCommentOf(value) {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value;
+  if (v["kind"] !== "thread" || typeof v["author"] !== "string" || v["author"].length === 0) return null;
+  return {
+    author: v["author"],
+    path: typeof v["path"] === "string" && v["path"].length > 0 ? v["path"] : null,
+    line: Number.isInteger(v["line"]) && v["line"] > 0 ? v["line"] : null
   };
 }
 function partlyAddressedProblem(value) {
@@ -13631,7 +13643,7 @@ function normaliseHeld(entry) {
   const str2 = (v) => typeof v === "string" && v.trim().length > 0 ? v : null;
   let mapped = null;
   if ("commentPath" in e && (e["commentPath"] === null || typeof e["commentPath"] === "string") && typeof e["author"] === "string") {
-    mapped = { verdict: "repeat", source: "check-candidates", reason: str2(e["reason"]) };
+    mapped = { verdict: "repeat", source: e["gate"] === "repeat" ? "verifier" : "check-candidates", reason: str2(e["reason"]) };
   } else if (typeof e["gate"] === "string" && e["eligible"] === void 0) {
     const score2 = e["finalScore"] ?? e["technicalConfidence"];
     const label3 = e["finalScore"] !== void 0 ? "final score" : "technical confidence";
@@ -22129,7 +22141,7 @@ var COMMAND_HELP = {
       "                            (default 0.68); a verified verifier-sourced claim reports its",
       "                            score without gating on it",
       "  --severity <id>=<tier>    Owner downgrade, or a raise up to the requested tier when reach is unknown (repeatable)",
-      "  --promote <id>            Owner posts a belowGate or suppressed[] finding past its gate (repeatable)",
+      "  --promote <id>            Owner posts a belowGate, suppressed[] or repeats[] finding past its gate (repeatable)",
       "  --as-question <id>        Owner posts a verified minor or nit as a question, past its gate as --promote",
       "                            would (repeatable); refuses blocking, important, a question, or verified not true",
       "  --allow-unverifiable      With --promote or --as-question: also lift the unverifiable cap; needs --owner-note",
@@ -22143,7 +22155,7 @@ var COMMAND_HELP = {
       "  --promote posts it past that policy. --as-question sets the tier to question with",
       "  ownerQuestion: true, which record stores and explain shows, and ownerQuestionFrom, the",
       "  tier verdict.min_posted_tier still ranks it by. A candidate that is not eligible is in exactly",
-      "  one of belowGate[], suppressed[], unverified[], absenceContradicted[] and rejected[]; rejected[]",
+      "  one of belowGate[], suppressed[], unverified[], absenceContradicted[], repeats[] and rejected[]; rejected[]",
       "  holds every other one, with its rejectedBecause. Every entry names its candidate as candidate_id,",
       "  like candidates and verification; candidateId is still written beside it",
       "  but is deprecated.",
@@ -22698,7 +22710,7 @@ var COMMAND_HELP = {
       '  --held <path>          Candidates held back, as [{"path","line","verdict","source","reason"}]',
       `                         or {"held": [...]}; verdict one of ${HELD_VERDICTS.join(", ")}`,
       "                         restates-tool names the tool in source and its signal line and message in reason",
-      "                         Raw entries of check-candidates droppedAsRepeat and score belowGate or rejected are accepted too",
+      "                         Raw entries of check-candidates droppedAsRepeat and score belowGate, repeats or rejected are accepted too",
       "                         Warns on stderr, and still records, when a path is in neither --files nor --candidates",
       "  --body-findings <path> One verified simplification from check-simplification; requires --diff-file",
       "  --carried-from <run>   Validate findings carried by `carry` (needs --head; run in its clone)",
@@ -26421,6 +26433,9 @@ async function score(run) {
       `held by approved policy${typeof version === "number" ? ` version ${version}` : ""} (rule ${String(entry["ruleId"] ?? "")})`
     );
   }
+  for (const entry of list2(scores["repeats"])) {
+    hold(entry, "repeat", "verifier", typeof entry["reason"] === "string" ? entry["reason"] : "the verifier judged this a repeat of the thread");
+  }
   for (const entry of list2(scores["unverified"])) {
     const missing = Array.isArray(entry["requiredContextMissing"]) ? entry["requiredContextMissing"].join("; ") : "context";
     hold(entry, "unverified", "verifier", `could not check: ${missing}`);
@@ -27216,6 +27231,10 @@ function verificationProblem(list3) {
       const atWord = /\s/.test(cut4) && !/\s/.test(materialReason.charAt(300));
       entry[key2] = (atWord ? cut4.replace(/\s+\S*$/, "") : cut4).trimEnd();
       console.error(`Warning: ${who}: material_reason was ${materialReason.length} characters; truncated to at most 300.`);
+    }
+    const isRepeat = entry["is_repeat"] ?? entry["isRepeat"];
+    if (isRepeat !== void 0 && typeof isRepeat !== "boolean") {
+      return `${who}: is_repeat must be true or false.`;
     }
     const severityFit = entry["severity_fit"] ?? entry["severityFit"];
     if (severityFit !== void 0 && !isSeverityFit(severityFit)) {
@@ -37066,6 +37085,13 @@ function applyOwnerPromotion(breakdown, ownerNote, option = "--promote") {
     breakdown.rejectedBecause = null;
     return null;
   }
+  if (breakdown.gate === "repeat") {
+    breakdown.ownerPromotion = { gate: "repeat", heldBecause: breakdown.rejectedBecause };
+    breakdown.eligible = true;
+    breakdown.gate = null;
+    breakdown.rejectedBecause = null;
+    return null;
+  }
   if (breakdown.confidenceSource !== "verifier" && gate !== "materiality" || !Number.isFinite(breakdown.finalScore) || gate === null) {
     return `${option} ${breakdown.candidateId}: only a verified finding held by the score, confidence, materiality or owner-precedent gate alone can be promoted, and this one was rejected because ${breakdown.rejectedBecause}.`;
   }
@@ -37175,6 +37201,7 @@ function scoreCommand(argv) {
         const material = raw["material"];
         const materialReason = raw["material_reason"] ?? raw["materialReason"];
         const severityFit = raw["severity_fit"] ?? raw["severityFit"];
+        const isRepeat = raw["is_repeat"] ?? raw["isRepeat"];
         verifications.set(id, {
           candidateId: id,
           evidenceQuality: raw["evidence_quality"] ?? raw["evidenceQuality"],
@@ -37196,6 +37223,7 @@ function scoreCommand(argv) {
           material: typeof material === "boolean" ? material : void 0,
           materialReason: typeof materialReason === "string" ? materialReason : void 0,
           severityFit: isSeverityFit(severityFit) ? severityFit : void 0,
+          isRepeat: typeof isRepeat === "boolean" ? isRepeat : void 0,
           reason: typeof reason2 === "string" ? reason2 : void 0,
           // Already checked by `verificationProblem`.
           alsoAt: raw["also_at"] ?? raw["alsoAt"],
@@ -37422,6 +37450,12 @@ function scoreCommand(argv) {
           alsoRejected(because, "echo");
         }
       }
+      const repeatOf = candidate.threadComment;
+      if (breakdown.eligible && repeatOf !== void 0 && verification2?.isRepeat === true && !isSuppressionExempt(candidate.category)) {
+        breakdown.eligible = false;
+        breakdown.gate = "repeat";
+        breakdown.rejectedBecause = `the verifier judged this the same point as ${repeatOf.author}'s comment` + (repeatOf.path === null ? "" : ` at ${repeatOf.path}:${repeatOf.line ?? "?"}`) + " (is_repeat: true)";
+      }
       const anchorCheck = anchorHunks === null ? null : anchorFor(anchorHunks, candidate);
       if (anchorCheck !== null && !anchorCheck.ok && !onDeletedFile(candidate, anchorCheck)) {
         const earlier = breakdown.rejectedBecause;
@@ -37526,8 +37560,23 @@ function scoreCommand(argv) {
         rejectedBecause: r.rejectedBecause
       })
     );
+    const repeats = results.filter((r) => !r.eligible && r.gate === "repeat").map((r) => {
+      const candidate = candidates.find((c) => c.candidateId === r.candidateId);
+      return boundLists({
+        candidateId: r.candidateId,
+        path: r.path,
+        line: r.line,
+        severity: r.severity.severity,
+        claim: candidate?.claim ?? "",
+        gate: "repeat",
+        author: candidate?.threadComment?.author ?? "",
+        commentPath: candidate?.threadComment?.path ?? null,
+        commentLine: candidate?.threadComment?.line ?? null,
+        reason: r.rejectedBecause
+      });
+    });
     const listed = new Set(
-      [...belowGate, ...suppressed, ...unverified, ...absenceContradicted].map((entry) => entry.candidateId)
+      [...belowGate, ...suppressed, ...unverified, ...absenceContradicted, ...repeats].map((entry) => entry.candidateId)
     );
     const rejected = results.filter((r) => !r.eligible && !listed.has(r.candidateId)).map(
       (r) => boundLists({
@@ -37642,6 +37691,7 @@ function scoreCommand(argv) {
           suppressed: suppressed.map(withSnakeCaseId),
           unverified: unverified.map(withSnakeCaseId),
           absenceContradicted: absenceContradicted.map(withSnakeCaseId),
+          repeats: repeats.map(withSnakeCaseId),
           rejected: rejected.map(withSnakeCaseId),
           policyVersions
         },
