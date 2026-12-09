@@ -31,10 +31,13 @@ review:
   linked_issues: false
   # Pass another bot reviewer's open inline comments on changed lines to the
   # verifier as untrusted candidates, never as findings (#598). Each is
-  # verified, challenged and scored like any candidate; while the bot's comment
-  # is on the thread a confirmed one is held as a repeat, not posted again.
-  # The owner and outcomes.recover_from are never the baseline.
+  # verified, challenged and scored like any candidate, and a confirmed one
+  # posts as Review Voice's own unless someone else on the thread said it too.
+  # Needs baseline_login; without it nothing is added and a warning says so.
   baseline_as_evidence: false
+  # The bot whose comments baseline_as_evidence adds, e.g. coderabbitai[bot]
+  # ([bot] optional).
+  # baseline_login: coderabbitai[bot]
   # Paths that are this repository's own code although a directory in them
   # has a name that dependency directories use (vendor, third_party,
   # node_modules). Globs, as for sensitive_paths, e.g. "packages/vendor/**".

@@ -49,6 +49,9 @@ export interface RawCandidate {
   lane?: unknown;
   blocker_class?: unknown;
   blockerClass?: unknown;
+  /** Set by `check-candidates --thread` alone; see `Candidate.baselineCommentId`. */
+  source?: unknown;
+  baseline_comment?: unknown;
 }
 
 /** The one anchor a candidate may declare; see `classifyStaleConsumer`. */
@@ -113,6 +116,12 @@ export interface Candidate {
   lane?: string | undefined;
   /** The concrete blocker a lane analyst claims, for the verifier to confirm. */
   blockerClass?: string | null | undefined;
+  /**
+   * The baseline bot's comment this candidate was made from (#598). The thread
+   * checks in `score` and `post` skip exactly that comment, so a confirmed claim
+   * can post; every other comment still counts.
+   */
+  baselineCommentId?: number | undefined;
 }
 
 /** Where an earlier comment on the pull request sits, and who wrote it. */
@@ -1476,6 +1485,8 @@ export function normaliseCandidate(raw: RawCandidate, index: number): Candidate 
     problems.push(`${candidateId}: severity must be one of ${SEVERITIES.join(', ')}, not ${JSON.stringify(raw.severity)}`);
   }
   if (problems.length > 0) throw new MalformedCandidate(problems.join('\n'));
+  const sourceId = raw.source === 'baseline' ? (raw.baseline_comment as { id?: unknown } | null | undefined)?.id : undefined;
+  const baselineCommentId = Number.isSafeInteger(sourceId) ? (sourceId as number) : undefined;
 
   return {
     candidateId,
@@ -1501,6 +1512,7 @@ export function normaliseCandidate(raw: RawCandidate, index: number): Candidate 
     ...(threadComment === null ? {} : { threadComment }),
     ...(raw.lane === undefined ? {} : { lane: raw.lane as string }),
     ...(blockerClass === undefined ? {} : { blockerClass: blockerClass as string | null }),
+    ...(baselineCommentId === undefined ? {} : { baselineCommentId }),
   };
 }
 

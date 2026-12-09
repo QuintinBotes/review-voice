@@ -759,10 +759,12 @@ export function scoreCommand(argv: string[]): number {
       // own included, still rejects a candidate that repeats it.
       // A citation in the follow-up author's own review body is set aside with
       // it: it is the same owner pointing at the same place.
+      // A baseline claim (#598) is not a repeat of the one comment it was made from.
+      const cited = citedLocations(thread).filter((comment) => candidate.baselineCommentId === undefined || comment.id !== candidate.baselineCommentId);
       const echoThread =
         followUp === null
-          ? citedLocations(thread)
-          : citedLocations(thread).filter(
+          ? cited
+          : cited.filter(
               (comment) =>
                 !(comment.author === followUp.author && comment.path === followUp.path && comment.line === followUp.line) &&
                 !(comment.cited === true && comment.author === followUp.author),

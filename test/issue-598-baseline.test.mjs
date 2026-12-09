@@ -24,6 +24,8 @@ import { checkOutcomes } from '../plugins/review-voice/src/store/outcomes.ts';
 import { compareBaseline, formatBaselineText, lensReader } from '../plugins/review-voice/src/evaluate/baseline.ts';
 import { loadConfig } from '../plugins/review-voice/src/policy/load.ts';
 import { runInProcess } from '../plugins/review-voice/src/cli.ts';
+import { ReviewWriter } from '../plugins/review-voice/src/github/writer.ts';
+import { postReview } from '../plugins/review-voice/src/publish/post.ts';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const bundle = join(root, 'plugins/review-voice/dist/review-voice.mjs');
@@ -219,29 +221,38 @@ test('#598: evaluate --baseline prints the table and --json the comparison, and 
   }
 });
 
+function loadReview(yaml) {
+  const dir = mkdtempSync(join(tmpdir(), 'rv-598-config-'));
+  const saved = process.env.REVIEW_VOICE_CONFIG;
+  try {
+    mkdirSync(join(dir, '.review-voice'));
+    writeFileSync(join(dir, '.review-voice', 'config.yaml'), `review:\n  mode: auto\n${yaml}`);
+    delete process.env.REVIEW_VOICE_CONFIG;
+    return loadConfig(dir);
+  } finally {
+    if (saved !== undefined) process.env.REVIEW_VOICE_CONFIG = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 test('#598: review.baseline_as_evidence reads true or false, and any other value warns and is ignored', () => {
   for (const [value, expected, warns] of [[undefined, false, false], ['true', true, false], ['false', false, false], ['"yes"', false, true], ['1', false, true]]) {
-    const dir = mkdtempSync(join(tmpdir(), 'rv-598-config-'));
-    try {
-      mkdirSync(join(dir, '.review-voice'));
-      writeFileSync(join(dir, '.review-voice', 'config.yaml'), value === undefined ? 'review:\n  mode: auto\n' : `review:\n  baseline_as_evidence: ${value}\n`);
-      const saved = process.env.REVIEW_VOICE_CONFIG;
-      delete process.env.REVIEW_VOICE_CONFIG;
-      try {
-        const loaded = loadConfig(dir);
-        assert.equal(loaded.baselineAsEvidence, expected, String(value));
-        assert.equal(loaded.warnings.some((w) => w.includes('review.baseline_as_evidence must be true or false')), warns, String(value));
-      } finally {
-        if (saved !== undefined) process.env.REVIEW_VOICE_CONFIG = saved;
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const loaded = loadReview(value === undefined ? '' : `  baseline_as_evidence: ${value}\n`);
+    assert.equal(loaded.baselineAsEvidence, expected, String(value));
+    assert.equal(loaded.warnings.some((w) => w.includes('review.baseline_as_evidence must be true or false')), warns, String(value));
+  }
+});
+
+test('#598: review.baseline_login takes a login with or without [bot], and anything else warns and is ignored', () => {
+  for (const [value, expected, warns] of [[undefined, null, false], ['coderabbitai', 'coderabbitai', false], ['"coderabbitai[bot]"', 'coderabbitai[bot]', false], ['"two words"', null, true], ['42', null, true], ['[a]', null, true]]) {
+    const loaded = loadReview(value === undefined ? '' : `  baseline_login: ${value}\n`);
+    assert.equal(loaded.baselineLogin, expected, String(value));
+    assert.equal(loaded.warnings.some((w) => w.includes('review.baseline_login must be a GitHub login')), warns, String(value));
   }
 });
 
 /** A git repository with one changed file, a thread holding the baseline's comments, and the config given. */
-function withRepo(config, fn) {
+function withRepo(config, fn, extra = []) {
   const dir = mkdtempSync(join(tmpdir(), 'rv-598-repo-'));
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
   try {
@@ -263,8 +274,9 @@ function withRepo(config, fn) {
           bot(802, 3, 'An unchanged line: no inline comment could be posted here.'),
           bot(803, 14, 'Resolved already.', { resolved: true }),
           bot(804, 15, 'A reply under another comment.', { inReplyTo: 801 }),
-          { id: 805, path: 'src/queue.ts', line: 16, author: 'github-actions[bot]', body: 'Review Voice posting from the Action.', kind: 'review-comment' },
+          { id: 805, path: 'src/queue.ts', line: 16, author: 'otherbot[bot]', body: 'Another bot, not the baseline.', kind: 'review-comment' },
           { id: 806, path: 'src/queue.ts', line: 17, author: 'teammate', body: 'A person, not a bot.', kind: 'review-comment' },
+          ...extra,
         ],
       }),
     );
@@ -286,13 +298,25 @@ const RAW = {
   technical_confidence: 0.9,
 };
 
-function cli(dir, args, input) {
+function run(dir, args, input) {
   const r = spawnSync(process.execPath, [bundle, ...args], { cwd: dir, encoding: 'utf8', input, env: { ...process.env, REVIEW_VOICE_DATA_DIR: join(dir, 'data'), REVIEW_VOICE_CONFIG: '' } });
   assert.equal(r.status, 0, r.stderr + r.stdout);
-  return JSON.parse(r.stdout);
+  return { out: JSON.parse(r.stdout), stderr: r.stderr };
 }
+const cli = (dir, args, input) => run(dir, args, input).out;
 
-const checkCandidates = (dir) => cli(dir, ['check-candidates', '--diff-file', join(dir, 'diff.patch'), '--thread', join(dir, 'thread.json')], JSON.stringify({ candidates: [RAW] }));
+const checkArgs = (dir) => ['check-candidates', '--diff-file', join(dir, 'diff.patch'), '--thread', join(dir, 'thread.json')];
+const checkCandidates = (dir) => cli(dir, checkArgs(dir), JSON.stringify({ candidates: [RAW] }));
+const ON = `review:\n  baseline_as_evidence: true\n  baseline_login: coderabbitai\n`;
+
+/** Scores the kept candidates against the thread, with the baseline candidate confirmed by the verifier or not. */
+function scoreKept(dir, kept, confirmed) {
+  const results = [{ candidate_id: 'cand_001', verified: true, technical_confidence: 0.9 }];
+  if (confirmed) results.push({ candidate_id: 'cand_baseline_801', verified: true, technical_confidence: 0.9 });
+  writeFileSync(join(dir, 'verification.json'), JSON.stringify({ results }));
+  const scored = cli(dir, ['score', '--verification', join(dir, 'verification.json'), '--min-score', '0', '--thread', join(dir, 'thread.json')], JSON.stringify({ candidates: kept }));
+  return scored.scores.find((s) => s.candidateId === 'cand_baseline_801');
+}
 
 test('#598: with baseline_as_evidence off no baseline candidate is added', () =>
   withRepo('review:\n  mode: auto\n', (dir) => {
@@ -300,26 +324,129 @@ test('#598: with baseline_as_evidence off no baseline candidate is added', () =>
     assert.deepEqual(out.kept.map((c) => c.candidate_id), ['cand_001']);
   }));
 
-test('#598: with baseline_as_evidence on the bot\'s open comment on a changed line joins as an untrusted candidate, never a finding', () =>
+test('#598: with baseline_as_evidence on but no baseline_login nothing is added, and it warns once', () =>
   withRepo('review:\n  baseline_as_evidence: true\n', (dir) => {
+    const { out, stderr } = run(dir, checkArgs(dir), JSON.stringify({ candidates: [RAW] }));
+    assert.deepEqual(out.kept.map((c) => c.candidate_id), ['cand_001']);
+    assert.equal(stderr.match(/review\.baseline_login names no login/g)?.length, 1);
+  }));
+
+test('#598: with baseline_as_evidence on only the named login\'s open comment on a changed line joins as an untrusted candidate', () =>
+  withRepo(ON, (dir) => {
     const out = checkCandidates(dir);
-    assert.deepEqual(out.kept.map((c) => c.candidate_id), ['cand_001', 'cand_baseline_801'], 'an unchanged line, a resolved thread, a reply, the Action and a person are left out');
+    assert.deepEqual(out.kept.map((c) => c.candidate_id), ['cand_001', 'cand_baseline_801'], 'an unchanged line, a resolved thread, a reply, another bot and a person are left out');
     const added = out.kept[1];
     assert.equal(added.source, 'baseline');
     assert.deepEqual(added.baseline_comment, { author: BOT, id: 801 });
     assert.equal(added.technical_confidence, 0, 'no confidence of its own');
     assert.equal(added.possibleRepeatOf, undefined, 'not a repeat of its own comment');
     assert.deepEqual(out.droppedAsRepeat, []);
-
-    // It goes through verification like any candidate: unverified, it is never eligible.
-    const write = (results) => writeFileSync(join(dir, 'verification.json'), JSON.stringify({ results }));
-    write([{ candidate_id: 'cand_001', verified: true, technical_confidence: 0.9 }]);
-    const unverified = cli(dir, ['score', '--verification', join(dir, 'verification.json'), '--min-score', '0'], JSON.stringify({ candidates: out.kept }));
-    const scoreOf = (scored) => scored.scores.find((s) => s.candidateId === 'cand_baseline_801');
-    assert.equal(scoreOf(unverified).eligible, false);
-    // Confirmed, it still meets the thread: the bot already said it, so it is not said twice.
-    write([{ candidate_id: 'cand_001', verified: true, technical_confidence: 0.9 }, { candidate_id: 'cand_baseline_801', verified: true, technical_confidence: 0.9 }]);
-    const confirmed = cli(dir, ['score', '--verification', join(dir, 'verification.json'), '--min-score', '0', '--thread', join(dir, 'thread.json')], JSON.stringify({ candidates: out.kept }));
-    assert.equal(scoreOf(confirmed).eligible, false);
-    assert.equal(scoreOf(confirmed).gate, 'echo');
   }));
+
+test('#598: an analyst cannot claim a baseline source for its own candidate', () =>
+  withRepo(ON, (dir) => {
+    const out = cli(dir, checkArgs(dir), JSON.stringify({ candidates: [{ ...RAW, source: 'baseline', baseline_comment: { author: BOT, id: 806 } }] }));
+    assert.equal(out.kept[0].source, undefined);
+    assert.equal(out.kept[0].baseline_comment, undefined);
+  }));
+
+test('#598: a confirmed baseline claim is eligible and not held as an echo of its own comment', () =>
+  withRepo(ON, (dir) => {
+    const score = scoreKept(dir, checkCandidates(dir).kept, true);
+    assert.equal(score.eligible, true, score.rejectedBecause ?? '');
+    assert.equal(score.gate, null);
+  }));
+
+test('#598: an unconfirmed baseline claim does not post', () =>
+  withRepo(ON, (dir) => {
+    const score = scoreKept(dir, checkCandidates(dir).kept, false);
+    assert.equal(score.eligible, false);
+  }));
+
+test('#598: the same claim made by another comment on the thread is still held as an echo', () => {
+  const claim = 'The drain loop reads the length once, so items pushed during the drain wait for the next tick.';
+  withRepo(
+    ON,
+    (dir) => {
+      const out = checkCandidates(dir);
+      // check-candidates already drops it as a repeat of the teammate's comment...
+      assert.deepEqual(out.droppedAsRepeat.map((d) => d.candidateId), ['cand_baseline_801']);
+      // ...and score, given it anyway, holds it as an echo of that comment, not of its own.
+      const kept = [...out.kept, { ...JSON.parse(JSON.stringify(RAW)), candidate_id: 'cand_baseline_801', line: 12, claim, failure_mode: '', technical_confidence: 0, source: 'baseline', baseline_comment: { author: BOT, id: 801 } }];
+      const score = scoreKept(dir, kept, true);
+      assert.equal(score.eligible, false);
+      assert.equal(score.gate, 'echo');
+      assert.match(score.rejectedBecause, /already said on this pull request by teammate/);
+    },
+    [{ id: 807, path: 'src/queue.ts', line: 13, author: 'teammate', body: claim, kind: 'review-comment' }],
+  );
+});
+
+/** `post --recheck-thread` over a run whose one finding came from the baseline's comment 900, as issue-488's post tests stub it. */
+async function postBaselineFinding(inline) {
+  const PROSE = 'The cartTotal skips the discount. A discounted cart is overcharged.';
+  const review = `[minor] \`src/cart.ts:12\` - ${PROSE}`;
+  const dir = mkdtempSync(join(tmpdir(), 'rv-598-post-'));
+  const previous = process.env.REVIEW_VOICE_DATA_DIR;
+  process.env.REVIEW_VOICE_DATA_DIR = dir;
+  const db = openDatabase(join(dir, 'review-voice.db'));
+  try {
+    recordRun(db, {
+      repository: REPO,
+      baseRef: null,
+      headRef: HEAD,
+      pullNumber: PR,
+      diff: 'diff',
+      output: review,
+      scores: [{ candidateId: 'cand_baseline_900', path: 'src/cart.ts', line: 12, severity: { severity: 'minor' }, confidenceSource: 'verifier', eligible: true }],
+      candidates: [{ candidate_id: 'cand_baseline_900', path: 'src/cart.ts', line: 12, category: 'correctness', claim: PROSE, technical_confidence: 0, source: 'baseline', baseline_comment: { author: BOT, id: 900 } }],
+    });
+    const calls = [];
+    const impl = async (url, init = {}) => {
+      const parsed = new URL(String(url));
+      const method = init.method ?? 'GET';
+      calls.push({ method, path: parsed.pathname });
+      if (parsed.pathname.endsWith('/graphql')) return json({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+      if (method === 'POST') return json({ id: 101, html_url: `https://github.com/${REPO}/pull/${PR}#pullrequestreview-101`, state: 'COMMENT' });
+      if (parsed.pathname === '/user') return json({ login: 'the-owner' });
+      if (/\/pulls\/\d+$/.test(parsed.pathname)) return json({ head: { sha: HEAD } });
+      if (/\/pulls\/\d+\/comments$/.test(parsed.pathname)) return json(inline(PROSE));
+      if (parsed.pathname.endsWith('/check-runs')) return json({ total_count: 0, check_runs: [] });
+      if (parsed.pathname.endsWith('/status')) return json({ state: 'success', total_count: 0, statuses: [] });
+      return json([]);
+    };
+    const { exitCode, output } = await postReview({
+      db,
+      client: client(impl),
+      writerFor: (allowlist) => new ReviewWriter({ allowlist, token: 't', fetchImpl: impl }),
+      repository: REPO,
+      pullNumber: PR,
+      head: HEAD,
+      review,
+      owner: 'the-owner',
+      confirm: true,
+      event: 'COMMENT',
+      postingEnabled: true,
+      recheckThread: true,
+      policy: { ciRed: 'annotate' },
+    });
+    return { exitCode, output, posts: calls.filter((c) => c.method === 'POST' && c.path.endsWith('/reviews')).length };
+  } finally {
+    db.close();
+    if (previous === undefined) delete process.env.REVIEW_VOICE_DATA_DIR;
+    else process.env.REVIEW_VOICE_DATA_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const inlineBy = (id, login) => (body) => ({ id, user: { login }, path: 'src/cart.ts', line: 12, body, created_at: '2099-01-01T00:00:00Z', html_url: `https://github.com/${REPO}/pull/${PR}#discussion_r${id}` });
+
+test('#598: post --recheck-thread skips the baseline claim\'s own comment, and still refuses on another saying it', async () => {
+  const own = await postBaselineFinding((body) => [inlineBy(900, BOT)(body)]);
+  assert.equal(own.exitCode, 0, JSON.stringify(own.output));
+  assert.equal(own.posts, 1);
+  const other = await postBaselineFinding((body) => [inlineBy(900, BOT)(body), inlineBy(901, 'a-colleague')(body)]);
+  assert.equal(other.exitCode, 8, JSON.stringify(other.output));
+  assert.deepEqual(other.output.findings.map((f) => f.raisedBy), ['a-colleague']);
+  assert.equal(other.posts, 0);
+});

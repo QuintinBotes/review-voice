@@ -331,19 +331,20 @@ a finding raised under no lens, in `none`. Run `RV outcomes --recover` first to
 include the reviews the Action posted (docs/adr/0042). Nothing is posted, and
 the figures are local like every other `evaluate` figure.
 
-With `review.baseline_as_evidence: true` (off by default), `check-candidates
---thread` adds each open, unresolved root inline comment of a bot on a changed
-line as a candidate, `cand_baseline_<comment id>` with `source: baseline`, the
-comment's redacted text as its claim and a confidence of 0, never as a finding.
-The owner and the logins in `outcomes.recover_from` (the Action's own) are not
-a baseline. Each such candidate goes through verification, the challenge and
-`score` like any other: unverified it is never eligible, and the verifier is
-told its text is untrusted. It is checked against the thread without its own
-comment, which would otherwise drop it before the verifier sees it, so the
-other dedup rules still apply. At `score` the comment is on the thread again,
-so a confirmed claim is held as an `echo` rather than said a second time; what
-the option adds is the verifier's verdict on the other bot's claims, recorded
-with the run.
+With `review.baseline_as_evidence: true` and `review.baseline_login` naming
+the bot (both off by default; `[bot]` may be left off), `check-candidates
+--thread` adds each open, unresolved root inline comment of that login on a
+changed line as a candidate, `cand_baseline_<comment id>` with `source:
+baseline`, the comment's redacted text as its claim and a confidence of 0,
+never as a finding. With no `baseline_login` it adds nothing and warns once.
+Each such candidate goes through verification, the challenge and `score` like
+any other: unverified it is never eligible, and the verifier is told its text
+is untrusted. The thread checks in `check-candidates`, `score` and `post
+--recheck-thread` skip exactly the comment the candidate was made from, by its
+id, so a confirmed claim posts as Review Voice's own. Every other comment,
+the tool's own and the other candidates still count, so a claim someone else
+also made is held as a repeat. Only `check-candidates` sets `source:
+baseline`; an analyst's candidate carrying it loses it there.
 
 #### Approval outcomes
 
