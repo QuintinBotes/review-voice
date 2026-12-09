@@ -185,3 +185,13 @@ test('#598 --unposted needs --baseline', async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#598 --unposted: a never-posted run with no findings is still local, so its baseline-only pairs say local', async () => {
+  await withDb(async (db) => {
+    const quiet = recordRun(db, { repository: REPO, baseRef: null, headRef: HEAD, pullNumber: PR, diff: 'd', output: 'No findings.' }).reviewRunId;
+    const { comparison } = await compare(db, fakeGitHub());
+    const ours = comparison.pairs.filter((p) => p.run === quiet);
+    assert.ok(ours.length > 0, 'the baseline comments at that head are paired with the quiet run');
+    assert.ok(ours.every((p) => p.kind !== 'only_review_voice' && p.origin === 'local'), JSON.stringify(ours.map((p) => [p.kind, p.origin])));
+  });
+});

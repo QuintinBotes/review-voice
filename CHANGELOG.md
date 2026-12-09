@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `evaluate --baseline --unposted` marks a never-posted run with no findings as
+  local, so the baseline's comments at its head no longer read as compared with
+  a posted review.
+
 ### Changed
 
 - The default `lenses.max_bytes` is 40000 bytes of checklist, up from 12000.

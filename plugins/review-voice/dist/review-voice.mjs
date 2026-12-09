@@ -18060,7 +18060,7 @@ function sameHead(a, b) {
 }
 async function checkOutcomes(options) {
   const allowed = new Set(options.allowlist.map((name) => name.toLowerCase()));
-  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], notComparable: [] };
+  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], localRuns: [], notComparable: [] };
   const byPull = /* @__PURE__ */ new Map();
   const unposted = options.unposted === true && (options.baseline ?? "") !== "";
   for (const run of sentRuns(options.db, { since: options.since, repository: options.repository, unposted })) {
@@ -18102,6 +18102,7 @@ async function checkOutcomes(options) {
             result.notComparable.push({ repository, pullNumber, reviewRunId: run.runId, head: run.headRef });
             continue;
           }
+          result.localRuns.push(run.runId);
           for (const finding of runDetail(options.db, run.runId)?.findings ?? []) {
             result.localFindings.push({ reviewRunId: run.runId, findingId: finding.findingId, repository, pullNumber, path: finding.path, line: finding.line, label: newestLabel(options.db, run.runId, finding.findingId) });
           }
@@ -31357,7 +31358,7 @@ function lensReader(db) {
 function compareBaseline(input) {
   const pairs2 = [];
   const skipped = new Set((input.notComparable ?? []).map((entry) => entry.reviewRunId));
-  const local = new Set((input.localFindings ?? []).map((l) => l.reviewRunId));
+  const local = /* @__PURE__ */ new Set([...input.localRuns ?? [], ...(input.localFindings ?? []).map((l) => l.reviewRunId)]);
   const all = [
     ...input.outcomes.map((o) => ({ ...o, origin: "posted" })),
     ...(input.localFindings ?? []).map((l) => ({ ...l, origin: "local" }))

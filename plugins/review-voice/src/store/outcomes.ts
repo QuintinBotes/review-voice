@@ -426,6 +426,8 @@ export interface CheckResult {
   baselineFindings: ReviewerFinding[];
   /** Findings of never-posted runs the baseline also reviewed; empty without `unposted`. */
   localFindings: LocalFinding[];
+  /** Every never-posted run compared, with or without findings, so a clean one still reads as local. */
+  localRuns: string[];
   /** Never-posted runs at a head the baseline left no review or inline comment on. */
   notComparable: { repository: string; pullNumber: number; reviewRunId: string; head: string }[];
 }
@@ -447,7 +449,7 @@ interface PullContext {
  */
 export async function checkOutcomes(options: CheckOptions): Promise<CheckResult> {
   const allowed = new Set(options.allowlist.map((name) => name.toLowerCase()));
-  const result: CheckResult = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], notComparable: [] };
+  const result: CheckResult = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], localRuns: [], notComparable: [] };
   const byPull = new Map<string, SentRun[]>();
   const unposted = options.unposted === true && (options.baseline ?? '') !== '';
   for (const run of sentRuns(options.db, { since: options.since, repository: options.repository, unposted })) {
@@ -499,6 +501,7 @@ export async function checkOutcomes(options: CheckOptions): Promise<CheckResult>
             result.notComparable.push({ repository, pullNumber, reviewRunId: run.runId, head: run.headRef! });
             continue;
           }
+          result.localRuns.push(run.runId);
           for (const finding of runDetail(options.db, run.runId)?.findings ?? []) {
             result.localFindings.push({ reviewRunId: run.runId, findingId: finding.findingId, repository, pullNumber, path: finding.path, line: finding.line, label: newestLabel(options.db, run.runId, finding.findingId) });
           }

@@ -80,12 +80,14 @@ export function compareBaseline(input: {
   baselineFindings: ReviewerFinding[];
   reviewerFindings: ReviewerFinding[];
   localFindings?: LocalFinding[];
+  localRuns?: string[];
   notComparable?: CheckResult['notComparable'];
   lensOf: (run: string, finding: string) => string;
 }): BaselineComparison {
   const pairs: BaselinePair[] = [];
   const skipped = new Set((input.notComparable ?? []).map((entry) => entry.reviewRunId));
-  const local = new Set((input.localFindings ?? []).map((l) => l.reviewRunId));
+  // A never-posted run with no findings is still local: its baseline-only pairs must not read as posted.
+  const local = new Set([...(input.localRuns ?? []), ...(input.localFindings ?? []).map((l) => l.reviewRunId)]);
   const all: ((FindingOutcome | LocalFinding) & { origin: 'posted' | 'local' })[] = [
     ...input.outcomes.map((o) => ({ ...o, origin: 'posted' as const })),
     ...(input.localFindings ?? []).map((l) => ({ ...l, origin: 'local' as const })),
