@@ -948,12 +948,12 @@ interface Located {
   line: number | null;
 }
 
-/** Pairs each location in `a` with at most one within tolerance in `b`. */
-function sharedLocations(a: Located[], b: Located[]): number {
+/** Pairs each location in `a` with at most one within tolerance in `b`, as `[index in a, index in b]`. */
+export function pairLocations(a: readonly Located[], b: readonly Located[]): [number, number][] {
   const taken = new Set<number>();
-  let shared = 0;
+  const pairs: [number, number][] = [];
 
-  for (const left of a) {
+  a.forEach((left, j) => {
     for (let i = 0; i < b.length; i += 1) {
       if (taken.has(i)) continue;
       const right = b[i] as Located;
@@ -964,13 +964,15 @@ function sharedLocations(a: Located[], b: Located[]): number {
           : Math.abs(left.line - right.line) <= AGREEMENT_LINE_TOLERANCE;
       if (!near) continue;
       taken.add(i);
-      shared += 1;
+      pairs.push([j, i]);
       break;
     }
-  }
+  });
 
-  return shared;
+  return pairs;
 }
+
+const sharedLocations = (a: Located[], b: Located[]): number => pairLocations(a, b).length;
 
 /**
  * How much two reviews of the same diff agree on which findings exist.
