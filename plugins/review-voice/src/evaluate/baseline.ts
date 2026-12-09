@@ -1,6 +1,6 @@
 import type { Database } from '../store/db.ts';
 import { runDetail } from '../store/runs.ts';
-import type { CheckResult, FindingOutcome, LocalFinding, Outcome, ReviewerFinding, Strength } from '../store/outcomes.ts';
+import type { CheckResult, FindingOutcome, HeldRepeat, LocalFinding, Outcome, ReviewerFinding, Strength } from '../store/outcomes.ts';
 import { pairLocations } from './metrics.ts';
 
 /**
@@ -10,7 +10,8 @@ import { pairLocations } from './metrics.ts';
  * reviewer's strong fix that neither raised is the fourth kind. With
  * `--unposted`, findings of runs that were never posted are paired the same way
  * at heads the baseline reviewed; they have no GitHub outcome, only the owner's
- * label. Local only: nothing here is posted.
+ * label. A candidate held back as a repeat of a baseline comment pairs with that
+ * comment as `both`, marked held. Local only: nothing here is posted.
  */
 export const BASELINE_KINDS = ['only_review_voice', 'only_baseline', 'both', 'neither_but_fixed'] as const;
 export type BaselineKind = (typeof BASELINE_KINDS)[number];
@@ -33,7 +34,8 @@ export interface BaselinePair {
   /** The Review Voice finding's `lensId` (or `lens_id`); `none` without one, and for every row with no Review Voice finding. */
   lens: string;
   /** A local finding's outcome is `unknown` and weak; `label` is the owner's newest feedback on it, never a strong outcome. */
-  review_voice: ({ finding: string; label?: string | null } & Followed) | null;
+  /** `held` marks a candidate held back as a repeat of the baseline's comment: raised, never said twice. */
+  review_voice: ({ finding: string; label?: string | null; held?: true } & Followed) | null;
   baseline: ({ comment: number; class: string; stage: string | null } & Followed) | null;
   reviewer: ({ author: string; comment: number } & Followed) | null;
   /** The strong outcome (docs/adr/0029): Review Voice's finding first, then the baseline's or the reviewer's comment; null when none is strong. */
@@ -81,6 +83,7 @@ export function compareBaseline(input: {
   reviewerFindings: ReviewerFinding[];
   localFindings?: LocalFinding[];
   localRuns?: string[];
+  heldRepeats?: HeldRepeat[];
   notComparable?: CheckResult['notComparable'];
   lensOf: (run: string, finding: string) => string;
 }): BaselineComparison {
@@ -88,9 +91,12 @@ export function compareBaseline(input: {
   const skipped = new Set((input.notComparable ?? []).map((entry) => entry.reviewRunId));
   // A never-posted run with no findings is still local: its baseline-only pairs must not read as posted.
   const local = new Set([...(input.localRuns ?? []), ...(input.localFindings ?? []).map((l) => l.reviewRunId)]);
-  const all: ((FindingOutcome | LocalFinding) & { origin: 'posted' | 'local' })[] = [
+  type Ours = (FindingOutcome | LocalFinding | HeldRepeat) & { origin: 'posted' | 'local' };
+  // Held repeats come last, so a reported finding pairs with a baseline comment first.
+  const all: Ours[] = [
     ...input.outcomes.map((o) => ({ ...o, origin: 'posted' as const })),
     ...(input.localFindings ?? []).map((l) => ({ ...l, origin: 'local' as const })),
+    ...(input.heldRepeats ?? []).map((h) => ({ ...h, origin: local.has(h.reviewRunId) ? ('local' as const) : ('posted' as const) })),
   ];
   const runs = new Set([...all.map((o) => o.reviewRunId), ...input.baselineFindings.map((b) => b.reviewRunId), ...input.reviewerFindings.map((r) => r.reviewRunId)]);
   for (const run of runs) {
@@ -103,6 +109,13 @@ export function compareBaseline(input: {
     ours.forEach((o, index) => {
       const other = matched.find(([mine]) => mine === index);
       const b = other === undefined ? null : theirs[other[1]]!;
+      if ('candidateId' in o) {
+        // A held repeat whose comment is not compared here says nothing on its own.
+        if (b === null) return;
+        const held = { finding: o.candidateId, label: null, held: true as const, outcome: 'unknown' as const, strength: 'weak' as const };
+        pairs.push({ kind: 'both', origin: o.origin, repository: o.repository, pull: o.pullNumber, run, path: o.path, line: o.line, lens: 'none', review_voice: held, baseline: asBaseline(b), reviewer: null, outcome: strong(b) });
+        return;
+      }
       const rv = 'label' in o ? { finding: o.findingId, label: o.label, outcome: 'unknown' as const, strength: 'weak' as const } : { finding: o.findingId, ...followed(o) };
       pairs.push({
         kind: b === null ? 'only_review_voice' : 'both',
@@ -183,7 +196,7 @@ export function formatBaselineText(comparison: BaselineComparison): string[] {
       const outcome = pair.outcome === null ? 'no strong outcome' : pair.outcome;
       const label = pair.review_voice?.label === undefined ? '' : ` label ${pair.review_voice.label ?? 'none'}`;
       // Posted is the default and keeps its line; a never-posted run's pair says so.
-      return `${pair.repository}#${pair.pull} ${pair.kind}${pair.origin === 'local' ? ' local' : ''} ${pair.path}:${pair.line} ${outcome}${label}`;
+      return `${pair.repository}#${pair.pull} ${pair.kind}${pair.origin === 'local' ? ' local' : ''}${pair.review_voice?.held === true ? ' held' : ''} ${pair.path}:${pair.line} ${outcome}${label}`;
     }),
     ...comparison.not_comparable.map((entry) => `${entry.repository}#${entry.pull} not comparable: the baseline did not review ${entry.head.slice(0, 12)} (run ${entry.run})`),
   ];

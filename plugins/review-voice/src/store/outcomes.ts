@@ -3,7 +3,7 @@ import { GitHubClient, REVIEW_THREADS_QUERY } from '../github/client.ts';
 import { overlap, significantWords, suggestedPatchOf } from '../scoring/score.ts';
 import { fileAtRef, suggestionApplied } from '../publish/suggestion.ts';
 import { ruleIdFor } from '../policy/rules.ts';
-import { runDetail, type RunDetail, type StoredFinding } from './runs.ts';
+import { runDetail, type HeldFinding, type RunDetail, type StoredFinding } from './runs.ts';
 import { AGREEMENT_LINE_TOLERANCE } from '../evaluate/metrics.ts';
 import type { ScoreBreakdown } from '../scoring/score.ts';
 import { stripEvidenceBlock } from '../publish/evidence-block.ts';
@@ -414,6 +414,32 @@ export interface LocalFinding {
   label: string | null;
 }
 
+/**
+ * A candidate a run held back as a repeat of the baseline's own comment: Review
+ * Voice raised the point and did not say it twice. `path` and `line` are the
+ * repeated comment's, so it pairs with that comment.
+ */
+export interface HeldRepeat {
+  reviewRunId: string;
+  candidateId: string;
+  repository: string;
+  pullNumber: number;
+  path: string;
+  line: number;
+}
+
+// Runs recorded before repeatOf was kept say where only in the verifier's reason.
+const REPEAT_REASON = /the same point as (.+)'s comment at (.+):(\d+) \(is_repeat: true\)$/;
+
+/** The baseline comment a held repeat names, or null when it names another author or no line. */
+export function repeatedBaselineComment(held: HeldFinding, login: string): { path: string; line: number } | null {
+  if (held.verdict !== 'repeat') return null;
+  const parsed = held.repeatOf === undefined ? REPEAT_REASON.exec(held.reason) : null;
+  const of = held.repeatOf ?? (parsed === null ? null : { author: parsed[1]!, path: parsed[2]!, line: Number(parsed[3]) });
+  if (of === null || of.path === null || of.line === null || !isBaselineLogin(of.author, login)) return null;
+  return { path: of.path, line: of.line };
+}
+
 export interface CheckResult {
   outcomes: FindingOutcome[];
   skipped: { repository: string; pullNumber: number; reason: string }[];
@@ -428,6 +454,8 @@ export interface CheckResult {
   localFindings: LocalFinding[];
   /** Every never-posted run compared, with or without findings, so a clean one still reads as local. */
   localRuns: string[];
+  /** Candidates held back as repeats of a baseline comment; empty without `baseline`. */
+  heldRepeats: HeldRepeat[];
   /** Never-posted runs at a head the baseline left no review or inline comment on. */
   notComparable: { repository: string; pullNumber: number; reviewRunId: string; head: string }[];
 }
@@ -449,7 +477,7 @@ interface PullContext {
  */
 export async function checkOutcomes(options: CheckOptions): Promise<CheckResult> {
   const allowed = new Set(options.allowlist.map((name) => name.toLowerCase()));
-  const result: CheckResult = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], localRuns: [], notComparable: [] };
+  const result: CheckResult = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], localRuns: [], heldRepeats: [], notComparable: [] };
   const byPull = new Map<string, SentRun[]>();
   const unposted = options.unposted === true && (options.baseline ?? '') !== '';
   for (const run of sentRuns(options.db, { since: options.since, repository: options.repository, unposted })) {
@@ -492,7 +520,15 @@ export async function checkOutcomes(options: CheckOptions): Promise<CheckResult>
         for (const id of followed.reviewIds) own.add(id);
       }
       result.reviewerFindings.push(...(await followReviewers(options, context, runs, own)));
-      if (options.baseline !== undefined) result.baselineFindings.push(...(await followReviewers(options, context, runs, own, true)));
+      if (options.baseline !== undefined) {
+        result.baselineFindings.push(...(await followReviewers(options, context, runs, own, true)));
+        for (const run of runs) {
+          for (const held of runDetail(options.db, run.runId)?.held ?? []) {
+            const at = repeatedBaselineComment(held, options.baseline);
+            if (at !== null) result.heldRepeats.push({ reviewRunId: run.runId, candidateId: held.candidateId ?? `${held.path}:${held.line}`, repository, pullNumber, ...at });
+          }
+        }
+      }
       const local = runs.filter((run) => run.local === true);
       if (local.length > 0) {
         const heads = await baselineHeads(options, context, result.warnings);
