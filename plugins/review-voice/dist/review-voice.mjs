@@ -23264,8 +23264,9 @@ var COMMAND_HELP = {
       "  --authorship <file>    authorship.json the review driver writes, naming who wrote the change from a",
       "                         Bot author and Co-authored-by trailers. A lead for the challenge family only",
       "Labels: only when the mode is auto (no --mode, review.mode unset or auto), the first",
-      "  review.mode_by_label entry whose label the manifest carries (ignoring case) sets the mode,",
-      "  and `reason` names it (docs/adr/0046). A set review.mode wins over every label.",
+      "  review.mode_by_label entry whose label the manifest carries (ignoring case) raises auto's mode",
+      "  when its own is higher (fast < standard < thorough), never lowers it, and `reason` names the",
+      "  label only when it raised the mode (docs/adr/0046). A set review.mode wins over every label.",
       "Reads: --files, --diff-file, --authorship, and review.mode, review.mode_by_label, review.models, verification.enabled and",
       "  the reproduction block from .review-voice/config.yaml when the working directory has one, or an",
       "  absolute REVIEW_VOICE_CONFIG; runners only from an absolute REVIEW_VOICE_CONFIG whose source is the",
@@ -34975,8 +34976,8 @@ async function planCommand(argv) {
   const labels = manifestLabels(manifest);
   const auto = requested === void 0 && (config2?.costMode.mode ?? "auto") === "auto";
   const byLabel = auto ? config2?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : void 0;
-  const plan = resolvePlan({
-    requested: requested ?? byLabel?.mode ?? config2?.costMode.mode ?? "auto",
+  const planFor = (mode) => resolvePlan({
+    requested: mode,
     models: config2?.costMode.models ?? {},
     ...change,
     complexity,
@@ -34986,7 +34987,12 @@ async function planCommand(argv) {
     runners: config2?.runners,
     authorship
   });
-  if (byLabel !== void 0) plan.reason = `label ${byLabel.label} sets ${byLabel.mode} (review.mode_by_label)`;
+  let plan = planFor(requested ?? config2?.costMode.mode ?? "auto");
+  if (byLabel !== void 0 && MODE_RANK[byLabel.mode] > MODE_RANK[plan.mode]) {
+    const chosen = plan.mode;
+    plan = planFor(byLabel.mode);
+    plan.reason = `label ${byLabel.label} raises auto's ${chosen} to ${byLabel.mode} (review.mode_by_label)`;
+  }
   console.log(JSON.stringify(plan, null, 2));
   return 0;
 }
@@ -35010,6 +35016,7 @@ async function lanesCommand(argv) {
   console.log(JSON.stringify(lanes2, null, 2));
   return 0;
 }
+var MODE_RANK = { fast: 0, standard: 1, thorough: 2 };
 function structureEntries(structure, key2) {
   if (typeof structure !== "object" || structure === null) return 0;
   const entries = structure[key2];

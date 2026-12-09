@@ -24,9 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reviewers' rule files (#591, ADR 0044, docs/LENSES.md).
 - Routing by pull request label and CODEOWNERS, with no model call. `diff --pr`
   keeps the pull request's labels in `files.json` from the read it already
-  makes. `review.mode_by_label` chooses the mode from a label in place of auto
-  (first match wins; `--mode` and a configured `review.mode` win over every
-  label, and the plan's reason names the label); `review.lanes[].when.labels` wakes a lane; a lens's
+  makes. Under auto, `review.mode_by_label` lets a label raise the mode but
+  never lower auto's choice (first match; `--mode` and a configured
+  `review.mode` win over every label, and the plan's reason names the label
+  when it raised the mode); `review.lanes[].when.labels` wakes a lane; a lens's
   `triggers.labels` and `triggers.owners` now fire, the latter from CODEOWNERS
   at the base commit. `review.label_rules` names a label the changed paths
   imply and the pull request lacks in a local note, and with

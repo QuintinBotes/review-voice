@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { productionChange, resolvePlan, MODES, type RequestedMode } from '../review/plan.ts';
+import { productionChange, resolvePlan, MODES, type Mode, type RequestedMode } from '../review/plan.ts';
 import type { Authorship } from '../review/authorship.ts';
 import { DIFF_LANE, eligibleLanes } from '../review/lanes.ts';
 import { hasLabel, manifestLabels } from '../review/labels.ts';
@@ -38,22 +38,29 @@ export async function planCommand(argv: string[]): Promise<number> {
   for (const warning of config?.warnings ?? []) console.error(`Warning: ${warning}`);
   const change = productionChange(changed, diffText, config?.humanReview, generated);
   const complexity = asLevel(manifest['complexity']);
-  // A label replaces auto only: --mode and a configured review.mode beat it, so an author cannot lower a chosen mode (docs/adr/0046).
+  // Under auto only, a label may raise auto's mode and never lower it: --mode and a configured review.mode
+  // beat it, and auto's escalation for risk stands, so labelling a pull request cannot lessen its review (docs/adr/0046).
   const labels = manifestLabels(manifest);
   const auto = requested === undefined && (config?.costMode.mode ?? 'auto') === 'auto';
   const byLabel = auto ? config?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : undefined;
-  const plan = resolvePlan({
-    requested: (requested ?? byLabel?.mode ?? config?.costMode.mode ?? 'auto') as RequestedMode,
-    models: config?.costMode.models ?? {},
-    ...change,
-    complexity,
-    removedControls: structureEntries(manifest['structure'], 'removedControls'),
-    secondPassConfigured: config?.verification.enabled ?? false,
-    reproductionConfigured: config !== null && config.reproduction.enabled && config.reproduction.runners.length > 0,
-    runners: config?.runners,
-    authorship,
-  });
-  if (byLabel !== undefined) plan.reason = `label ${byLabel.label} sets ${byLabel.mode} (review.mode_by_label)`;
+  const planFor = (mode: RequestedMode) =>
+    resolvePlan({
+      requested: mode,
+      models: config?.costMode.models ?? {},
+      ...change,
+      complexity,
+      removedControls: structureEntries(manifest['structure'], 'removedControls'),
+      secondPassConfigured: config?.verification.enabled ?? false,
+      reproductionConfigured: config !== null && config.reproduction.enabled && config.reproduction.runners.length > 0,
+      runners: config?.runners,
+      authorship,
+    });
+  let plan = planFor((requested ?? config?.costMode.mode ?? 'auto') as RequestedMode);
+  if (byLabel !== undefined && MODE_RANK[byLabel.mode] > MODE_RANK[plan.mode]) {
+    const chosen = plan.mode;
+    plan = planFor(byLabel.mode);
+    plan.reason = `label ${byLabel.label} raises auto's ${chosen} to ${byLabel.mode} (review.mode_by_label)`;
+  }
   console.log(JSON.stringify(plan, null, 2));
   return 0;
 }
@@ -79,6 +86,9 @@ export async function lanesCommand(argv: string[]): Promise<number> {
   console.log(JSON.stringify(lanes, null, 2));
   return 0;
 }
+
+/** Cheapest to most thorough, so a label can be compared with auto's choice. */
+const MODE_RANK: Record<Mode, number> = { fast: 0, standard: 1, thorough: 2 };
 
 /** Entries in one list of the manifest's `structure` block, which is untrusted JSON: 0 when the block or key is missing or not a list. */
 function structureEntries(structure: unknown, key: string): number {

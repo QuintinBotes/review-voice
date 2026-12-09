@@ -195,7 +195,7 @@ test('a pull request labelled risk:high plans thorough with the label as the rea
     const routed = await route(repo, github, join(data, 'out'));
     assert.deepEqual(routed.manifest.labels, ['risk:high']);
     assert.equal(routed.plan.mode, 'thorough');
-    assert.equal(routed.plan.reason, 'label risk:high sets thorough (review.mode_by_label)');
+    assert.equal(routed.plan.reason, "label risk:high raises auto's standard to thorough (review.mode_by_label)");
     const risky = routed.lanes.find((entry) => entry.lane.name === 'risky');
     assert.equal(risky.eligible, true);
     assert.equal(risky.reason, 'label Risk:High');
@@ -205,6 +205,17 @@ test('a pull request labelled risk:high plans thorough with the label as the rea
     const forced = await route(repo, github, join(data, 'forced'), { mode: 'standard' });
     assert.equal(forced.plan.mode, 'standard');
     assert.equal(forced.plan.reason, 'mode set to standard');
+  });
+});
+
+test('under auto a label never lowers the mode: docs-only on a sensitive-path change stays at auto\'s thorough', async (t) => {
+  const repo = repository(t, { 'src/auth/session.ts': 'export const ttl = 60;\n' }, { '.review-voice/config.yaml': config() });
+  await inRepo(t, repo, fakes(t), async (data) => {
+    const routed = await route(repo, fakeGitHub(repo, ['docs-only']), join(data, 'out'));
+    assert.deepEqual(routed.manifest.labels, ['docs-only']);
+    assert.equal(routed.manifest.complexity.level, 'high', JSON.stringify(routed.manifest.complexity));
+    assert.equal(routed.plan.mode, 'thorough');
+    assert.equal(routed.plan.reason, 'auto: complexity is high', 'the label changed nothing, so it is not named');
   });
 });
 
