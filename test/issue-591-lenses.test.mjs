@@ -328,14 +328,19 @@ test('lenses export writes the rule formats the conventions import reads, and ne
   assert.equal(cli(repo.dir, ['lenses', 'export', '--format', 'jira', '--out', out]).code, 2);
 });
 
-test('a semgrep precheck runs on the lens files through the SARIF path, its hits are lens_signal, and it is listed as not run under REVIEW_VOICE_NO_COMMANDS', (t) => {
+test('a semgrep precheck runs only with static_evidence.enabled, through the SARIF path, as lens_signal; a grep precheck runs without it', (t) => {
   const withRule = lens({ extra: 'precheck:\n  semgrep: .review-voice/lenses/rules/orm.yaml' });
-  const repo = repository(t, { '.review-voice/lenses/orm-n-plus-one.md': withRule, '.review-voice/lenses/rules/orm.yaml': 'rules: []\n' }, DATA_CHANGE);
+  const grepLens = lens({ id: 'data-grep', triggers: "  paths: ['src/**/data/**']", extra: "precheck:\n  grep: '.Include('" });
+  const repo = repository(
+    t,
+    { '.review-voice/lenses/orm-n-plus-one.md': withRule, '.review-voice/lenses/data-grep.md': grepLens, '.review-voice/lenses/rules/orm.yaml': 'rules: []\n' },
+    DATA_CHANGE,
+  );
   const lenses = join(repo.dir, '.rv', 'lenses.json');
   const selected = select(repo);
   assert.equal(selected.code, 0, selected.stderr);
   writeFileSync(lenses, selected.stdout);
-  assert.deepEqual(JSON.parse(selected.stdout).lenses[0].precheck, { semgrep: '.review-voice/lenses/rules/orm.yaml', rule: 'rules: []\n' });
+  assert.deepEqual(JSON.parse(selected.stdout).lenses[1].precheck, { semgrep: '.review-voice/lenses/rules/orm.yaml', rule: 'rules: []\n' });
 
   // A stand-in semgrep that records its arguments and prints one SARIF result.
   const bin = join(repo.dir, '.rv', 'bin');
@@ -347,10 +352,23 @@ test('a semgrep precheck runs on the lens files through the SARIF path, its hits
   writeFileSync(join(bin, 'semgrep'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(repo.dir, '.rv', 'argv.txt')}"\ncat <<'EOF'\n${JSON.stringify(sarif)}\nEOF\n`);
   chmodSync(join(bin, 'semgrep'), 0o755);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, REVIEW_VOICE_DATA_DIR: join(repo.dir, '.rv', 'data') };
+  const grepHit = ['lens_signal', 'lens:data-grep', 'src/orders/data/repo.ts', 1];
+
+  // Without the switch (ADR 0003): semgrep is never started and is named as not run; the grep precheck still runs.
+  const unswitched = spawnSync(process.execPath, [bundle, 'evidence', '--lenses', lenses], { cwd: repo.dir, encoding: 'utf8', env });
+  assert.equal(unswitched.status, 0, unswitched.stderr);
+  const without = JSON.parse(unswitched.stdout);
+  assert.equal(existsSync(join(repo.dir, '.rv', 'argv.txt')), false, 'the semgrep stand-in was not invoked');
+  assert.deepEqual(without.didNotRun, ['lens:orm-n-plus-one']);
+  assert.ok(!without.commands.some((command) => command.name === 'lens:orm-n-plus-one'), 'no outcome implies semgrep ran');
+  assert.deepEqual(without.signals.map((s) => [s.kind, s.tool, s.path, s.line]), [grepHit]);
+
+  writeFileSync(join(repo.dir, '.review-voice', 'config.yaml'), 'static_evidence:\n  enabled: true\n');
   const evidence = spawnSync(process.execPath, [bundle, 'evidence', '--lenses', lenses], { cwd: repo.dir, encoding: 'utf8', env });
   assert.equal(evidence.status, 0, evidence.stderr);
   const report = JSON.parse(evidence.stdout);
-  assert.deepEqual(report.signals.map((s) => [s.kind, s.tool, s.path, s.line]), [['lens_signal', 'lens:orm-n-plus-one', 'src/orders/data/repo.ts', 1]]);
+  assert.deepEqual(report.signals.map((s) => [s.kind, s.tool, s.path, s.line]), [grepHit, ['lens_signal', 'lens:orm-n-plus-one', 'src/orders/data/repo.ts', 1]]);
+  assert.deepEqual(report.didNotRun, []);
   const argv = readFileSync(join(repo.dir, '.rv', 'argv.txt'), 'utf8').split('\n');
   assert.ok(argv.includes('./src/orders/data/repo.ts') && argv.includes('--sarif'), argv.join(' '));
 

@@ -79,7 +79,9 @@ export async function evidenceCommand(argv: string[]): Promise<number> {
             ...(changed === undefined ? {} : { changed }),
           });
     const configured = collected.enabled ? { ...collected, cwd } : collected;
-    const report = lenses === null ? configured : await withLensPrechecks(configured, lenses, { cwd, run: process.env['REVIEW_VOICE_NO_COMMANDS'] !== '1' });
+    // A semgrep precheck is a command, so the trusted config's switch enables it as it does any check (ADR 0003).
+    const runCommands = config.staticEvidence.enabled && process.env['REVIEW_VOICE_NO_COMMANDS'] !== '1';
+    const report = lenses === null ? configured : await withLensPrechecks(configured, lenses, { cwd, run: runCommands });
     const artifact = process.env['REVIEW_VOICE_COMPARISON_REPORT'];
     const output = artifact && dir ? await withComparisons(report, artifact, dir, config.firstPartyPaths) : report;
     console.log(JSON.stringify(output, null, 2));

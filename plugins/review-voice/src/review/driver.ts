@@ -506,7 +506,7 @@ async function prep(run: Run): Promise<void> {
     // the checks must read the head whether or not the review is new.
     const staticEvidence = isRecord(context) && isRecord(context['staticEvidence']) ? context['staticEvidence'] : {};
     const lensSemgrep = lensInput.lenses.some((lens) => isRecord(lens.precheck) && 'semgrep' in lens.precheck && lens.files.length > 0);
-    const willRun = (staticEvidence['enabled'] === true && list(staticEvidence['commands']).length > 0) || lensSemgrep;
+    const willRun = staticEvidence['enabled'] === true && (list(staticEvidence['commands']).length > 0 || lensSemgrep);
     const where = willRun ? ['--cwd', prepareWorkspace(run)] : [];
     writeFileSync(
       at(run, 'evidence.json'),

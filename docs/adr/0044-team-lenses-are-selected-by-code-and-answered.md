@@ -44,7 +44,8 @@ its findings are measured by lens.** The format is in docs/LENSES.md.
 - **Prechecks are evidence.** A lens may name a semgrep rule or a fixed
   string. `lenses` finds the string on the lens's added lines; `evidence
   --lenses` runs semgrep on the lens's files with the rule as the base held it,
-  through the SARIF path. Every hit is a `lens_signal`: evidence for a
+  through the SARIF path, only when the trusted config sets
+  `static_evidence.enabled: true`. Every hit is a `lens_signal`: evidence for a
   candidate, never a finding, and never a reason to hold a candidate as a
   restatement of a tool.
 - **Trusted.** `review --pr` reads lenses at the base commit, as it reads
@@ -69,8 +70,10 @@ its findings are measured by lens.** The format is in docs/LENSES.md.
 
 - `min_tier` is parsed, recorded and given to the analyst; no code holds a
   lens finding below it yet. Lens-based escalation (#596) decides that.
-- Semgrep runs whenever a selected lens names a rule and commands may run,
-  without a `static_evidence` entry: the lens file in the base commit is the
-  team's configuration. `REVIEW_VOICE_NO_COMMANDS=1` lists it as not run.
+- A semgrep precheck is a command, and configuration enables commands (ADR
+  0003): it runs only when the trusted config sets `static_evidence.enabled:
+  true`, and needs no `static_evidence.commands` entry. Without the switch, or
+  with `REVIEW_VOICE_NO_COMMANDS=1`, it is listed in `didNotRun`, never as
+  passed. A grep precheck runs no program, so it runs either way.
 - A team with many lenses will hit the cap on wide changes. That is the
   signal to narrow triggers, not to trim.

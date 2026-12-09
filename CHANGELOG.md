@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Team lenses: versioned checklists under `.review-voice/lenses/` with trigger
   frontmatter (paths, added-line patterns, labels, structural signals) and an
-  optional semgrep or fixed-string precheck. `review-voice lenses` selects them
+  optional semgrep or fixed-string precheck (semgrep only with
+  `static_evidence.enabled: true`). `review-voice lenses` selects them
   by code from the change at the base commit and writes `lenses.json`; more than
   `lenses.max_selected` (8) or `lenses.max_bytes` (12000) fails the review
   rather than trimming. The diff analyst must answer every selected lens in

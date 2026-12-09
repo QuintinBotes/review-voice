@@ -22183,7 +22183,8 @@ var COMMAND_HELP = {
       "review-voice evidence [--cwd <dir>] [--diff-file <patch>] [--review-dir <dir>] [--lenses <path>]",
       "  --lenses <path>        lenses.json from `lenses`: adds each selected lens's precheck as a command",
       "                         named lens:<id>, its grep hits and a semgrep run (SARIF) on the lens's files,",
-      "                         with every signal of kind lens_signal: evidence, never a finding on its own",
+      "                         with every signal of kind lens_signal: evidence, never a finding on its own.",
+      "                         semgrep runs only with static_evidence.enabled: true; otherwise it is in didNotRun",
       "  --review-dir <dir>     Match REVIEW_VOICE_COMPARISON_REPORT to the commits and patch from diff --out.",
       "  Run the configured static checks and emit structured signals.",
       "  --diff-file <patch>    The change, whose added and modified lines a command's coverage report is read",
@@ -26313,7 +26314,7 @@ async function prep(run) {
   } else {
     const staticEvidence = isRecord6(context2) && isRecord6(context2["staticEvidence"]) ? context2["staticEvidence"] : {};
     const lensSemgrep = lensInput.lenses.some((lens) => isRecord6(lens.precheck) && "semgrep" in lens.precheck && lens.files.length > 0);
-    const willRun = staticEvidence["enabled"] === true && list2(staticEvidence["commands"]).length > 0 || lensSemgrep;
+    const willRun = staticEvidence["enabled"] === true && (list2(staticEvidence["commands"]).length > 0 || lensSemgrep);
     const where = willRun ? ["--cwd", prepareWorkspace(run)] : [];
     writeFileSync8(
       at(run, "evidence.json"),
@@ -27986,7 +27987,8 @@ async function evidenceCommand(argv) {
       ...changed === void 0 ? {} : { changed }
     });
     const configured = collected.enabled ? { ...collected, cwd } : collected;
-    const report = lenses === null ? configured : await withLensPrechecks(configured, lenses, { cwd, run: process.env["REVIEW_VOICE_NO_COMMANDS"] !== "1" });
+    const runCommands = config2.staticEvidence.enabled && process.env["REVIEW_VOICE_NO_COMMANDS"] !== "1";
+    const report = lenses === null ? configured : await withLensPrechecks(configured, lenses, { cwd, run: runCommands });
     const artifact = process.env["REVIEW_VOICE_COMPARISON_REPORT"];
     const output = artifact && dir ? await withComparisons(report, artifact, dir, config2.firstPartyPaths) : report;
     console.log(JSON.stringify(output, null, 2));

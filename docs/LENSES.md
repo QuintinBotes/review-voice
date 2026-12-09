@@ -70,7 +70,10 @@ with its reason on stderr and in `skipped`; the other lenses still run.
 3. A `grep` precheck's hits on the lens's added lines, and a `semgrep`
    precheck's SARIF results on the lens's files (`evidence --lenses`), become
    `lens_signal` evidence. A signal supports a candidate; it is never a finding
-   on its own. `REVIEW_VOICE_NO_COMMANDS=1` lists a semgrep precheck as not run.
+   on its own. A semgrep precheck is a command, so it runs only when the
+   trusted config sets `static_evidence.enabled: true` (ADR 0003); otherwise,
+   or with `REVIEW_VOICE_NO_COMMANDS=1`, it is listed in `didNotRun` and never
+   reported as passed. A grep precheck runs no program and always runs.
 4. The diff analyst reads the checklists, outside the conventions budget, and
    returns one `lens_checks` entry per lens: `clear`, `finding` or
    `not_applicable`, with a line. A candidate a lens led to carries `lens_id`.
