@@ -5,6 +5,7 @@ import { countWords } from '../contract/words.ts';
 import { splitFindings, parseFinding } from '../contract/parse.ts';
 import { hashDiff, storedFamilies } from '../store/runs.ts';
 import { FAMILIES } from '../agents/types.ts';
+import { belowFloor, type ModelFloor, type ModelKey } from '../review/plan.ts';
 import { missedStats, postedBreakdown, postedStats, precisionBreakdown, replyStats, type PostedStats, type PrecisionStats } from '../store/outcomes.ts';
 import { approvalBasis, approvalBreakdown, approvalStats, type ApprovalStats } from '../store/approvals.ts';
 import { activeSuppressions } from '../policy/versions.ts';
@@ -378,6 +379,71 @@ export function describeByFamily(figures: ByFamily): string[] {
 }
 
 
+/** Recorded runs with an agent stage below the current floor (docs/adr/0043). */
+export interface BelowFloor {
+  /** Runs read. */
+  runs: number;
+  /** All runs below the floor. */
+  count: number;
+  /** At most 20 of them, newest first, each with what was below. */
+  below: { run: string; stages: string[] }[];
+}
+
+/** The `review.models` key of each stage name a run records; any other name is a lane's. A second pass runs no Claude model. */
+const STAGE_KEYS: Readonly<Record<string, ModelKey | null>> = {
+  intent: 'intent',
+  analyst: 'analyst',
+  verify: 'verify',
+  verifier: 'verify',
+  'tie-break': 'tie-break',
+  challenge: 'challenge',
+  edit: 'edit',
+  editor: 'edit',
+  'second-pass': null,
+};
+
+/**
+ * Every recorded run whose Claude stages ran a model below `floor`, judged by
+ * the floor as it is now. A stage on a configured runner is the operator's
+ * choice and is not judged; a stage that recorded no model has nothing to judge.
+ */
+export function belowFloorRuns(db: Database, floor: ModelFloor): BelowFloor {
+  const rows = db.prepare('SELECT review_run_id, stages_json FROM review_runs ORDER BY created_at DESC, review_run_id').all() as unknown as {
+    review_run_id: string;
+    stages_json: string | null;
+  }[];
+  const below: BelowFloor['below'] = [];
+  for (const row of rows) {
+    let stages: unknown;
+    try {
+      stages = JSON.parse(row.stages_json ?? '[]');
+    } catch {
+      continue;
+    }
+    const found = new Set<string>();
+    for (const stage of Array.isArray(stages) ? stages : []) {
+      if (typeof stage !== 'object' || stage === null) continue;
+      const { name, model, models, family } = stage as Record<string, unknown>;
+      if (typeof name !== 'string' || (family !== undefined && family !== 'claude')) continue;
+      const key = Object.hasOwn(STAGE_KEYS, name) ? STAGE_KEYS[name]! : 'lanes';
+      if (key === null) continue;
+      for (const used of Array.isArray(models) ? models : [model]) {
+        const why = typeof used === 'string' ? belowFloor(floor, key, used) : null;
+        if (why !== null) found.add(`${name}: ${why}`);
+      }
+    }
+    if (found.size > 0) below.push({ run: row.review_run_id, stages: [...found] });
+  }
+  return { runs: rows.length, count: below.length, below: below.slice(0, 20) };
+}
+
+/** The `evaluate` lines for `belowFloorRuns`. */
+export function describeBelowFloor(figures: BelowFloor): string[] {
+  if (figures.count === 0) return [`below floor  none of ${figures.runs} run(s)`];
+  const listed = figures.count > figures.below.length ? `, the newest ${figures.below.length} listed` : '';
+  return [`below floor  ${figures.count} of ${figures.runs} run(s)${listed}`, ...figures.below.map((entry) => `  ${entry.run}  ${entry.stages.join('; ')}`)];
+}
+
 export interface RuleEffectiveness {
   rule_id: string;
   /** Every active suppression naming the rule; a null glob is everywhere. */
@@ -480,6 +546,8 @@ export interface EvaluationReport {
   rule_effectiveness: RuleEffectiveness[];
   /** Per model family (docs/adr/0034), as `byFamily` returns it. */
   by_family: ByFamily;
+  /** Only when a model floor is configured (docs/adr/0043), as `belowFloorRuns` returns it. */
+  below_floor?: BelowFloor;
   /** Sent approvals by what the run recorded (docs/adr/0036), as `approvalBreakdown` returns it. */
   approval_breakdown: {
     by_mode: Record<string, ApprovalStats>;

@@ -36,7 +36,7 @@ after that gate. 0021 to 0031 make Review Voice a watcher; see
 | [0022](0022-one-command-drives-a-review.md) | One command drives a review | Accepted, amended 2026-11-07 (`failure` in the report) |
 | [0023](0023-analyst-lanes-are-configured.md) | Analyst lanes are configured, each with its own severity rule | Accepted, amended 2026-11-08 (`when.signals`; security and concurrency analysts) |
 | [0024](0024-an-independent-challenge-gates-every-posted-finding.md) | An independent challenge gates every posted finding | Accepted, amended 2026-11-08 (evidence block), amended 2026-11-09 (reproductions), amended 2026-11-10 by 0034 (the challenge family) |
-| [0025](0025-cost-modes-choose-stages-and-models.md) | Cost modes choose stages and models | Accepted, amended 2026-11-08 (`auto` and a removed control), amended 2026-11-09 (reproductions) |
+| [0025](0025-cost-modes-choose-stages-and-models.md) | Cost modes choose stages and models | Accepted, amended 2026-11-08 (`auto` and a removed control), amended 2026-11-09 (reproductions), amended 2026-12-09 by 0043 (the model floor) |
 | [0026](0026-the-queue-reads-github-search-inside-the-allowlist.md) | The queue reads GitHub search, inside the allowlist | Accepted, amended 2026-11-09 by 0036 (revert search) and 2026-11-28 (code search for linked consumers) |
 | [0027](0027-one-watcher-remembers-every-head.md) | One watcher remembers every head | Accepted, amended 2026-11-07 (failure statuses, retention) |
 | [0028](0028-verdict-policies-are-configurable.md) | Verdict policies for CI and complexity are configurable | Accepted, amended 2026-11-07 (`never_approve`), amended 2026-11-08 (scope block), amended 2026-11-08 (evidence block), amended 2026-11-09 (`never_approve_paths` and `only_approve_paths`), amended 2026-11-09 (`min_posted_tier`, `reading_guide`), amended 2026-11-11 (files left out) |
@@ -54,3 +54,4 @@ after that gate. 0021 to 0031 make Review Voice a watcher; see
 | [0040](0040-calibration-is-measured-against-labels.md) | Calibration is measured against labels | Accepted |
 | [0041](0041-holds-are-recorded-as-data.md) | Holds are recorded as data | Accepted |
 | [0042](0042-the-actions-reviews-are-recovered-from-github.md) | The Action's reviews are recovered from GitHub | Accepted |
+| [0043](0043-a-model-floor-is-refused-never-raised.md) | A model floor is refused, never raised | Accepted |

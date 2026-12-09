@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A per-stage model floor: `review.model_floor` (`default` and the
+  `review.models` keys) and `review.model_order` (lowest first; a full model id
+  ranks by the family word it contains). `plan` refuses a stage whose model is
+  below its floor, or a model the order does not rank, with exit 2 and the
+  stage named, so `review` stops before any agent call; the model is never
+  raised. `agent --model` is refused the same way for its stage. The keys are
+  read only from `--config`, an absolute `REVIEW_VOICE_CONFIG` or the base
+  commit, never a checkout, which warns and ignores them. `evaluate` lists the
+  recorded runs below the current floor (`below_floor` in `--json`).
+  `review.effort_floor` is accepted and validated, but no stage sets an effort
+  yet, so `plan` warns that it cannot check it. With none of the keys set
+  nothing changes (docs/adr/0043) (#595).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`

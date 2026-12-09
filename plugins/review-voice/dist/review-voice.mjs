@@ -3116,6 +3116,40 @@ function modelForFinding(plan, stage, severity) {
   if (plan.mode === "fast" && (severity === "nit" || severity === "question")) return { run: false, model: null };
   return { run: true, model };
 }
+var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var DEFAULT_MODEL_ORDER = ["haiku", "sonnet", "opus"];
+var FLOOR_KEYS = ["default", ...MODEL_KEYS];
+function modelRank(model, order) {
+  const wanted = model.trim().toLowerCase();
+  const entries = order.map((entry) => entry.toLowerCase());
+  const exact = entries.indexOf(wanted);
+  if (exact !== -1) return exact;
+  const words = wanted.split(/[^a-z0-9]+/);
+  const found2 = entries.findIndex((entry) => words.includes(entry));
+  return found2 === -1 ? null : found2;
+}
+function belowFloor(floor, key2, model) {
+  const wanted = floor.models[key2] ?? (key2 === "analyst" ? floor.models.lanes : void 0) ?? floor.models.default;
+  if (wanted === void 0) return null;
+  const rank2 = modelRank(model, floor.order);
+  if (rank2 === null) return `${model} is not in review.model_order (${floor.order.join(", ")})`;
+  return rank2 < (modelRank(wanted, floor.order) ?? Infinity) ? `${model} is below its floor ${wanted}` : null;
+}
+function floorViolations(plan, floor, otherLanes) {
+  const models = [
+    ["intent", plan.stages.intent.model],
+    ["analyst", plan.laneModels.diff],
+    ["lanes", otherLanes ? plan.laneModels.others : null],
+    ["verify", plan.stages.verify.model],
+    ["tie-break", plan.stages["tie-break"].model],
+    ["challenge", plan.stages.challenge.model ?? modelForFinding(plan, "challenge", "blocking").model],
+    ["edit", plan.stages.edit.model]
+  ];
+  return models.flatMap(([key2, model]) => {
+    const why = model === null ? null : belowFloor(floor, key2, model);
+    return why === null ? [] : [`stage ${key2}: ${why}`];
+  });
+}
 var CHANGE_KINDS = ["test", "docs", "config", "generated"];
 var CHANGE_KIND = {
   production: "production",
@@ -16462,6 +16496,48 @@ function describeByFamily(figures) {
     })
   ];
 }
+var STAGE_KEYS = {
+  intent: "intent",
+  analyst: "analyst",
+  verify: "verify",
+  verifier: "verify",
+  "tie-break": "tie-break",
+  challenge: "challenge",
+  edit: "edit",
+  editor: "edit",
+  "second-pass": null
+};
+function belowFloorRuns(db, floor) {
+  const rows2 = db.prepare("SELECT review_run_id, stages_json FROM review_runs ORDER BY created_at DESC, review_run_id").all();
+  const below = [];
+  for (const row2 of rows2) {
+    let stages;
+    try {
+      stages = JSON.parse(row2.stages_json ?? "[]");
+    } catch {
+      continue;
+    }
+    const found2 = /* @__PURE__ */ new Set();
+    for (const stage of Array.isArray(stages) ? stages : []) {
+      if (typeof stage !== "object" || stage === null) continue;
+      const { name, model, models, family } = stage;
+      if (typeof name !== "string" || family !== void 0 && family !== "claude") continue;
+      const key2 = Object.hasOwn(STAGE_KEYS, name) ? STAGE_KEYS[name] : "lanes";
+      if (key2 === null) continue;
+      for (const used of Array.isArray(models) ? models : [model]) {
+        const why = typeof used === "string" ? belowFloor(floor, key2, used) : null;
+        if (why !== null) found2.add(`${name}: ${why}`);
+      }
+    }
+    if (found2.size > 0) below.push({ run: row2.review_run_id, stages: [...found2] });
+  }
+  return { runs: rows2.length, count: below.length, below: below.slice(0, 20) };
+}
+function describeBelowFloor(figures) {
+  if (figures.count === 0) return [`below floor  none of ${figures.runs} run(s)`];
+  const listed = figures.count > figures.below.length ? `, the newest ${figures.below.length} listed` : "";
+  return [`below floor  ${figures.count} of ${figures.runs} run(s)${listed}`, ...figures.below.map((entry) => `  ${entry.run}  ${entry.stages.join("; ")}`)];
+}
 function ruleEffectiveness(db) {
   const byRule = /* @__PURE__ */ new Map();
   for (const suppression of activeSuppressions(db)) {
@@ -17812,7 +17888,10 @@ var CONFIG_KEYS = {
     "max_words_per_finding",
     "max_total_words",
     "first_party_paths",
-    "linked_repositories"
+    "linked_repositories",
+    "model_floor",
+    "model_order",
+    "effort_floor"
   ],
   "review.human_review": [
     "max_decision_points",
@@ -17969,6 +18048,44 @@ function readCostMode(review2, result) {
     } else {
       result.costMode.models[known] = value.trim();
     }
+  }
+}
+function readFloor(review2, result, trusted) {
+  const given = ["model_floor", "model_order", "effort_floor"].filter((key2) => review2[key2] !== void 0);
+  if (given.length === 0) return;
+  if (!trusted) {
+    const one = given.length === 1;
+    result.warnings.push(
+      `review.${given.join(", review.")} ${one ? "is" : "are"} read only from trusted configuration (--config, an absolute REVIEW_VOICE_CONFIG or the base commit), never a checkout; ignoring ${one ? "it" : "them"}.`
+    );
+    return;
+  }
+  const order = review2["model_order"];
+  if (order !== void 0) {
+    const names = Array.isArray(order) ? order.map((entry) => typeof entry === "string" ? entry.trim().toLowerCase() : "") : [];
+    if (names.length > 0 && !names.includes("") && new Set(names).size === names.length) result.floor.order = names;
+    else result.warnings.push(`review.model_order must be a list of distinct model names, lowest first; using ${DEFAULT_MODEL_ORDER.join(", ")}.`);
+  }
+  const floor = review2["model_floor"];
+  if (floor !== void 0) {
+    const block = asRecord2(floor);
+    if (block === null) result.warnings.push("review.model_floor must be a map of stage to model name; ignoring it.");
+    for (const [key2, value] of Object.entries(block ?? {})) {
+      const known = FLOOR_KEYS.find((candidate) => candidate === key2);
+      if (known === void 0) {
+        result.warnings.push(`review.model_floor.${key2} is not a stage (${FLOOR_KEYS.join(", ")}); ignoring it.`);
+      } else if (typeof value !== "string" || modelRank(value, result.floor.order) === null) {
+        result.warnings.push(`review.model_floor.${key2} must be a model review.model_order ranks (${result.floor.order.join(", ")}); ignoring it.`);
+      } else {
+        result.floor.models[known] = value.trim();
+      }
+    }
+  }
+  const effort = review2["effort_floor"];
+  if (effort !== void 0) {
+    const known = EFFORTS.find((candidate) => candidate === effort);
+    if (known === void 0) result.warnings.push(`review.effort_floor must be one of ${EFFORTS.join(", ")}; ignoring it.`);
+    else result.floor.effort = known;
   }
 }
 function parseLane(entry, taken, path, warnings) {
@@ -18203,6 +18320,7 @@ function readRunners(value, result) {
 }
 var CONFIG_SOURCES = ["flag", "env", "checkout", "base", "default"];
 var OPERATOR_SOURCES = ["flag", "env"];
+var FLOOR_SOURCES = ["flag", "env", "base"];
 function environmentSource() {
   const stated = process.env["REVIEW_VOICE_CONFIG_SOURCE"];
   if (stated === void 0) return "env";
@@ -18777,7 +18895,7 @@ function configFileSource(repositoryRoot2, warnings = []) {
   }
   return { path: join9(repositoryRoot2, ".review-voice", "config.yaml"), source: "checkout" };
 }
-function readConfigDocument(value, repositoryRoot2, result, honourRunners) {
+function readConfigDocument(value, repositoryRoot2, result, honourRunners, trustedFloor = honourRunners) {
   const doc = section(value, "", result.warnings);
   if (doc === null) return;
   const identity2 = section(doc["identity"], "identity", result.warnings);
@@ -18915,6 +19033,7 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners) {
     readHumanReview(section(review2["human_review"], "review.human_review", result.warnings), result);
     readStructure(section(review2["structure"], "review.structure", result.warnings), result);
     readCostMode(review2, result);
+    readFloor(review2, result, trustedFloor);
     readThresholds(review2, result);
     readLanes(review2["lanes"], result);
     const suggestions = review2["suggestions"];
@@ -18993,6 +19112,7 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     },
     structure: { ...DEFAULT_STRUCTURE },
     costMode: { mode: "auto", models: {} },
+    floor: { models: {}, order: DEFAULT_MODEL_ORDER, effort: null },
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},
@@ -19009,7 +19129,13 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
   const configPath = chosen.path;
   if (existsSync5(configPath)) {
     try {
-      readConfigDocument(parse(readFileSync7(configPath, "utf8")), repositoryRoot2, result, OPERATOR_SOURCES.includes(chosen.source));
+      readConfigDocument(
+        parse(readFileSync7(configPath, "utf8")),
+        repositoryRoot2,
+        result,
+        OPERATOR_SOURCES.includes(chosen.source),
+        FLOOR_SOURCES.includes(chosen.source)
+      );
     } catch (error) {
       result.postingEnabled = false;
       result.warnings.push(`.review-voice/config.yaml could not be parsed, so posting is off until it is fixed: ${String(error)}`);
@@ -22217,6 +22343,9 @@ var COMMAND_HELP = {
       "                         A file from `recall --runs` gives each figure as the mean over its runs, and the",
       "                         basis states the number of runs and the range from the lowest to the highest run",
       "  --since <Nd>           Window in days for posted_fixed_rate_recent and posted_dismissed_rate_recent (default 30d)",
+      'Model floor: with review.model_floor set in trusted configuration (docs/adr/0043), a "below floor"',
+      "  line counts the recorded runs whose Claude stages ran a model below the floor as it is now and",
+      "  lists the newest 20 with each stage; --json adds below_floor {runs, count, below}. Nothing without one.",
       "Calibration (evaluate calibration):",
       "  --labels <file>        JSON array of {run, candidate_id, label, note?}; label is TRUE, TRUE-NOT-WORTH,",
       '                         PARTLY, FALSE, UNCHECKABLE or "" for a row not yet labelled (required). A bad',
@@ -22812,7 +22941,14 @@ var COMMAND_HELP = {
       "  no incremental or interdiff review releases such a hold, and a full review, review --full,",
       "  is what re-checks the finding once the value is fixed)",
       "  and `runners` (the configured runner blocks); config warnings on stderr.",
-      "Exit codes: 0 ok, 2 bad invocation or unreadable input (an --authorship file included)."
+      "Model floor: review.model_floor, review.model_order and review.effort_floor are read only from",
+      "  trusted configuration (--config, an absolute REVIEW_VOICE_CONFIG, or a base commit copy whose",
+      "  REVIEW_VOICE_CONFIG_SOURCE is base), never the working directory's file, which warns (docs/adr/0043).",
+      "  A stage whose model is below its floor, or is a model review.model_order does not rank, is",
+      '  refused: "plan: refused, stage <key>: ..." first on stderr, no plan, exit 2. The model is never',
+      "  raised to meet it. review.effort_floor only warns: no stage sets an effort to check.",
+      "Exit codes: 0 ok, 2 bad invocation, unreadable input (an --authorship file included) or a stage",
+      "  below its model floor."
     )
   },
   lanes: {
@@ -23110,8 +23246,10 @@ var COMMAND_HELP = {
       "  $REVIEW_VOICE_FAKE_AGENTS=<dir>, serves canned output from <dir>/<agent>.<n>.json instead.",
       "Writes: the result as JSON on stdout ({ok, output, costUsd, seconds, error}); the fake",
       "  backend records each call under <dir>/.calls/.",
+      "Model floor: --model below review.model_floor for the agent's stage (as `plan` reads it; an",
+      "  agent that is no named stage's is a lane's) is refused with exit 2 before any call (docs/adr/0043).",
       "Exit codes: 0 the agent returned valid output, 1 the agent failed or timed out,",
-      "  2 bad invocation (unknown agent, unreadable schema, disallowed tool)."
+      "  2 bad invocation (unknown agent, unreadable schema, disallowed tool) or a model below its floor."
     )
   },
   doctor: {
@@ -30411,11 +30549,13 @@ function evaluateCommand(argv) {
     console.error("--out needs a path.");
     return 2;
   }
+  const floor = repositoryConfig()?.floor;
   const db = openDatabase();
   try {
     const metrics = [...computeMetrics(db, { windowDays }), ...recallMetrics(recall)];
+    const belowFloor2 = floor === void 0 || Object.keys(floor.models).length === 0 ? null : belowFloorRuns(db, floor);
     if (json2 || html) {
-      const report = terminalSafeDeep(evaluationReport(db, metrics, { windowDays }));
+      const report = terminalSafeDeep({ ...evaluationReport(db, metrics, { windowDays }), ...belowFloor2 === null ? {} : { below_floor: belowFloor2 } });
       if (json2) {
         console.log(JSON.stringify(report, null, 2));
         return 0;
@@ -30440,6 +30580,7 @@ function evaluateCommand(argv) {
       console.log(`      ${metric.basis}`);
     }
     for (const line3 of describeByFamily(byFamily(db))) console.log(line3);
+    if (belowFloor2 !== null) for (const line3 of describeBelowFloor(belowFloor2)) console.log(terminalSafe(line3));
     return 0;
   } finally {
     db.close();
@@ -34271,7 +34412,6 @@ async function planCommand(argv) {
   if (input === null) return 2;
   const { manifest, changed, diffText, generated } = input;
   const config2 = repositoryConfig();
-  for (const warning of config2?.warnings ?? []) console.error(`Warning: ${warning}`);
   const change = productionChange(changed, diffText, config2?.humanReview, generated);
   const complexity = asLevel(manifest["complexity"]);
   const plan = resolvePlan({
@@ -34285,6 +34425,18 @@ async function planCommand(argv) {
     runners: config2?.runners,
     authorship
   });
+  const below = config2 === null ? [] : floorViolations(plan, config2.floor, config2.lanes.length > 1);
+  if (below.length > 0) {
+    console.error(`plan: refused, ${below.join("; ")}. Set review.models for the stage at or above its floor, or change review.model_floor in the trusted configuration.`);
+  }
+  for (const warning of config2?.warnings ?? []) console.error(`Warning: ${warning}`);
+  if (below.length > 0) return 2;
+  const effort = config2?.floor.effort ?? null;
+  if (effort !== null) {
+    console.error(
+      `Warning: review.effort_floor is ${effort}, but Review Voice sets no effort on any stage; each agent runs at its runner's default effort, which plan cannot check.`
+    );
+  }
   console.log(JSON.stringify(plan, null, 2));
   return 0;
 }
@@ -35941,12 +36093,27 @@ function reanchorCommand(argv) {
 // plugins/review-voice/src/cli/agent.ts
 import { readFileSync as readFileSync39, statSync as statSync14 } from "node:fs";
 import { dirname as dirname20, resolve as resolve17 } from "node:path";
+var AGENT_KEYS = {
+  "intent-extractor": "intent",
+  "diff-analyst": "analyst",
+  "evidence-verifier": "verify",
+  "tie-breaker": "tie-break",
+  challenger: "challenge",
+  "concise-editor": "edit"
+};
 async function agentCommand(argv) {
   const name = flag2(argv, "--name");
   const model = flag2(argv, "--model");
   const schemaPath = flag2(argv, "--schema");
   if (name === null || model === null || schemaPath === null) {
     console.error("agent needs --name <agent>, --model <model> and --schema <file.json>.");
+    return 2;
+  }
+  const config2 = repositoryConfig();
+  const key2 = AGENT_KEYS[name] ?? "lanes";
+  const below = config2 === null ? null : belowFloor(config2.floor, key2, model);
+  if (below !== null) {
+    console.error(`agent: refused, stage ${key2}: ${below}. Change review.model_floor in the trusted configuration to run it.`);
     return 2;
   }
   let tools;

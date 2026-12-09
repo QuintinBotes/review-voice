@@ -4,7 +4,18 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openDatabase, openDatabaseReadOnly, StoreOutdatedError } from '../store/db.ts';
 import type { Database } from '../store/db.ts';
-import { byFamily, computeMetrics, DEFAULT_WINDOW_DAYS, describeByFamily, evaluationReport, formatMetricValue, metricMark, metricTarget } from '../evaluate/metrics.ts';
+import {
+  belowFloorRuns,
+  byFamily,
+  computeMetrics,
+  DEFAULT_WINDOW_DAYS,
+  describeBelowFloor,
+  describeByFamily,
+  evaluationReport,
+  formatMetricValue,
+  metricMark,
+  metricTarget,
+} from '../evaluate/metrics.ts';
 import { htmlDocument, renderEvaluationHtml } from '../evaluate/report.ts';
 import { readRecallResults, recallMetrics, type RecallResults } from '../evaluate/recall-results.ts';
 import {
@@ -378,12 +389,15 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
     console.error('--out needs a path.');
     return 2;
   }
+  // With no model floor configured the report is what it always was (docs/adr/0043).
+  const floor = repositoryConfig()?.floor;
   const db = openDatabase();
   try {
     const metrics = [...computeMetrics(db, { windowDays }), ...recallMetrics(recall)];
+    const belowFloor = floor === undefined || Object.keys(floor.models).length === 0 ? null : belowFloorRuns(db, floor);
     if (json || html) {
       // A rule id holds the category the analyst gave, which nothing checks against a list.
-      const report = terminalSafeDeep(evaluationReport(db, metrics, { windowDays }));
+      const report = terminalSafeDeep({ ...evaluationReport(db, metrics, { windowDays }), ...(belowFloor === null ? {} : { below_floor: belowFloor }) });
       if (json) {
         console.log(JSON.stringify(report, null, 2));
         return 0;
@@ -410,6 +424,7 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
       console.log(`      ${metric.basis}`);
     }
     for (const line of describeByFamily(byFamily(db))) console.log(line);
+    if (belowFloor !== null) for (const line of describeBelowFloor(belowFloor)) console.log(terminalSafe(line));
     // A metric below target is information, not a command failure.
     return 0;
   } finally {

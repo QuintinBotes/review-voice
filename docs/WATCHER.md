@@ -167,6 +167,10 @@ review:
   models:                            # optional per-stage overrides of the mode table
     analyst: sonnet
     challenge: opus
+  model_floor:                       # ADR 0043: plan refuses a stage below it (exit 2); trusted config only
+    default: sonnet
+    challenge: opus                  # met by models.challenge above; a floor never raises a model itself
+  model_order: [haiku, sonnet, opus] # lowest first; full ids rank by their family word
   lanes:                             # ADR 0023
     - name: structure
       agent: structure-analyst

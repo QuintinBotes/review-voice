@@ -1,7 +1,18 @@
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { AgentSpecError, readAgentTools, runAgent, runnerTools, schemaForRunner } from '../agents/runner.ts';
-import { readStdin, numericFlag, flag } from './shared.ts';
+import { belowFloor, type ModelKey } from '../review/plan.ts';
+import { readStdin, numericFlag, flag, repositoryConfig } from './shared.ts';
+
+/** The `review.models` key each review agent runs under; every other agent is a lane's (docs/adr/0043). */
+const AGENT_KEYS: Readonly<Record<string, ModelKey>> = {
+  'intent-extractor': 'intent',
+  'diff-analyst': 'analyst',
+  'evidence-verifier': 'verify',
+  'tie-breaker': 'tie-break',
+  challenger: 'challenge',
+  'concise-editor': 'edit',
+};
 
 /**
  * Runs one agent through the runner (docs/adr/0021): the prompt on stdin, the
@@ -14,6 +25,13 @@ export async function agentCommand(argv: string[]): Promise<number> {
   const schemaPath = flag(argv, '--schema');
   if (name === null || model === null || schemaPath === null) {
     console.error('agent needs --name <agent>, --model <model> and --schema <file.json>.');
+    return 2;
+  }
+  const config = repositoryConfig();
+  const key = AGENT_KEYS[name] ?? 'lanes';
+  const below = config === null ? null : belowFloor(config.floor, key, model);
+  if (below !== null) {
+    console.error(`agent: refused, stage ${key}: ${below}. Change review.model_floor in the trusted configuration to run it.`);
     return 2;
   }
   let tools: string[];

@@ -170,6 +170,70 @@ export function modelForFinding(
   return { run: true, model };
 }
 
+/** Effort levels, lowest first, as the Claude CLI's `--effort` names them (docs/adr/0043). */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORTS)[number];
+/** `review.model_order` when none is configured, lowest first. */
+export const DEFAULT_MODEL_ORDER: readonly string[] = ['haiku', 'sonnet', 'opus'];
+/** The keys `review.model_floor` may set: every `review.models` key, and `default` for the rest. */
+export const FLOOR_KEYS = ['default', ...MODEL_KEYS] as const;
+export type FloorKey = (typeof FLOOR_KEYS)[number];
+
+/** `review.model_floor`, `review.model_order` and `review.effort_floor`, from trusted configuration only (docs/adr/0043). */
+export interface ModelFloor {
+  models: Partial<Record<FloorKey, string>>;
+  order: readonly string[];
+  effort: Effort | null;
+}
+
+/**
+ * A model's rank in `order`, lowest first: an entry the model equals, else
+ * the lowest entry that is one of its words, so `claude-sonnet-4-5` ranks as
+ * `sonnet`. Null when no entry matches.
+ */
+export function modelRank(model: string, order: readonly string[]): number | null {
+  const wanted = model.trim().toLowerCase();
+  const entries = order.map((entry) => entry.toLowerCase());
+  const exact = entries.indexOf(wanted);
+  if (exact !== -1) return exact;
+  const words = wanted.split(/[^a-z0-9]+/);
+  const found = entries.findIndex((entry) => words.includes(entry));
+  return found === -1 ? null : found;
+}
+
+/** Why `model` is below the floor for `key`, or null when it meets it or no floor applies. */
+export function belowFloor(floor: ModelFloor, key: ModelKey, model: string): string | null {
+  const wanted = floor.models[key] ?? (key === 'analyst' ? floor.models.lanes : undefined) ?? floor.models.default;
+  if (wanted === undefined) return null;
+  const rank = modelRank(model, floor.order);
+  if (rank === null) return `${model} is not in review.model_order (${floor.order.join(', ')})`;
+  // A floor the order cannot rank refuses everything, never nothing.
+  return rank < (modelRank(wanted, floor.order) ?? Infinity) ? `${model} is below its floor ${wanted}` : null;
+}
+
+/**
+ * Every stage the plan runs on a model below its floor, one line each. The
+ * weakest model a stage can run on is the one checked: in standard mode a
+ * minor finding is verified and challenged on the stage's model, and in fast
+ * mode the challenge still runs above a nit. `otherLanes` is whether any lane
+ * beside the diff lane is configured.
+ */
+export function floorViolations(plan: StagePlan, floor: ModelFloor, otherLanes: boolean): string[] {
+  const models: [ModelKey, string | null][] = [
+    ['intent', plan.stages.intent.model],
+    ['analyst', plan.laneModels.diff],
+    ['lanes', otherLanes ? plan.laneModels.others : null],
+    ['verify', plan.stages.verify.model],
+    ['tie-break', plan.stages['tie-break'].model],
+    ['challenge', plan.stages.challenge.model ?? modelForFinding(plan, 'challenge', 'blocking').model],
+    ['edit', plan.stages.edit.model],
+  ];
+  return models.flatMap(([key, model]) => {
+    const why = model === null ? null : belowFloor(floor, key, model);
+    return why === null ? [] : [`stage ${key}: ${why}`];
+  });
+}
+
 /** Kinds of changed file the production line count can leave out; all of them by default. */
 export const CHANGE_KINDS = ['test', 'docs', 'config', 'generated'] as const;
 export type ChangeKind = (typeof CHANGE_KINDS)[number];
