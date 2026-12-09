@@ -2,6 +2,7 @@ import type { GitHubClient, SearchSource } from '../github/client.ts';
 import type { Database } from '../store/db.ts';
 import { CLAIM_CHECK_NAME, claimLogin } from '../github/writer.ts';
 import { DEFAULT_CLAIM_TTL_MINUTES, type QueueConfig, type QueueSource, type ReviewedAtHeadBy } from './config.ts';
+import { rankEntry, type EntryRisk, type LensCache, type RankContext } from './rank.ts';
 import { checkRelevance, type RelevancePull, type RelevanceSignal } from './relevance.ts';
 import { lastSentAtHead, recentlyReviewedPulls, runRecordedAtHead } from './store.ts';
 
@@ -34,11 +35,13 @@ export interface QueueEntry {
   createdAt: string;
   /** The relevance check's owned share, when it ran for this entry; null when it could not be told (docs/adr/0038). */
   ownedShare?: number | null;
+  /** With `queue.rank`, a review entry's risk score, its parts, and the mode and lenses a review would plan (#593). */
+  risk?: EntryRisk;
 }
 
 export interface QueueResult {
   entries: QueueEntry[];
-  /** `review` entries past `max_per_pass`, oldest first. */
+  /** `review` entries past `max_per_pass`, in queue order. */
   notReached: QueueEntry[];
   outsideAllowlist: number;
   truncated: boolean;
@@ -58,11 +61,14 @@ export interface QueueDeps {
    * Absent, the client's own entries are used.
    */
   allowlist?: string[];
+  /** The review settings `queue.rank` plans each entry with; absent, the defaults (#593). */
+  rankContext?: Omit<RankContext, 'weights'>;
 }
 
-/** One pass's deps, with team membership read at most once per team (#593). */
+/** One pass's deps, with team membership and each repository's lenses read at most once (#593). */
 interface PassDeps extends QueueDeps {
   teamMembers: Map<string, Promise<Set<string>>>;
+  lenses: LensCache;
 }
 
 interface RawPull {
@@ -72,7 +78,8 @@ interface RawPull {
   title?: string;
   body?: string | null;
   head?: { sha?: string };
-  base?: { sha?: string };
+  base?: { sha?: string; ref?: string };
+  labels?: { name?: unknown }[] | null;
   user?: { login?: string; type?: string } | null;
   assignees?: { login?: string }[] | null;
 }
@@ -127,7 +134,7 @@ function teamMembers(deps: PassDeps, team: string): Promise<Set<string>> {
  * local store; writes nothing.
  */
 export async function buildQueue(queueDeps: QueueDeps): Promise<QueueResult> {
-  const deps: PassDeps = { ...queueDeps, teamMembers: new Map() };
+  const deps: PassDeps = { ...queueDeps, teamMembers: new Map(), lenses: new Map() };
   const { client, db, config, me } = deps;
   const candidates = new Map<string, Candidate>();
   let outsideAllowlist = 0;
@@ -186,9 +193,12 @@ export async function buildQueue(queueDeps: QueueDeps): Promise<QueueResult> {
     listed.push(...found.entries);
   }
 
+  // Ranked, the riskiest review first and every other entry after them;
+  // otherwise oldest first. Ties fall to repository and number either way.
+  const order = (entry: QueueEntry): number => entry.risk?.score ?? -1;
   listed.sort(
     (a, b) =>
-      a.createdAt.localeCompare(b.createdAt) ||
+      (config.rank === undefined ? a.createdAt.localeCompare(b.createdAt) : order(b) - order(a)) ||
       a.repository.localeCompare(b.repository) ||
       a.pull - b.pull,
   );
@@ -293,10 +303,25 @@ async function classify(deps: PassDeps, candidate: Candidate): Promise<QueueEntr
       // (clock skew aside) is treated as unreadable, or it would wait for ever.
       const waited = deps.now.getTime() - Date.parse(commit?.commit?.committer?.date ?? '');
       if (waited >= -5 * 60_000 && waited < wait.maxWaitMinutes * 60_000) return entry({ kind: 'wait', logins: wait.logins });
-      return claimed(deps, candidate.repository, head, entry, ['waited-out']);
+      return ranked(deps, pull, await claimed(deps, candidate.repository, head, entry, ['waited-out']));
     }
   }
-  return claimed(deps, candidate.repository, head, entry, []);
+  return ranked(deps, pull, await claimed(deps, candidate.repository, head, entry, []));
+}
+
+/** A review entry with its risk when `queue.rank` is on (#593 part c); every other entry as it is. */
+async function ranked(deps: PassDeps, pull: RawPull, entry: QueueEntry): Promise<QueueEntry> {
+  const weights = deps.config.rank?.weights;
+  if (weights === undefined || entry.action.kind !== 'review') return entry;
+  const labels = (pull.labels ?? []).map((label) => label?.name).filter((name): name is string => typeof name === 'string');
+  const risk = await rankEntry(
+    deps.client,
+    { ...deps.rankContext, weights },
+    deps.lenses,
+    { repository: entry.repository, pull: entry.pull, createdAt: entry.createdAt, baseRef: pull.base?.ref || null, labels },
+    deps.now,
+  );
+  return { ...entry, risk };
 }
 
 interface RawCheckRun {

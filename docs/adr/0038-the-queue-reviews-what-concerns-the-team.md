@@ -62,3 +62,32 @@ that no share was measured.
 team membership, which the rejected alternative below declined for the author
 signal. It is a separate, opt-in rule with its own permission note; the
 relevance check still reads no membership.
+
+## Amendment 2026-12-09 - ranking by risk (#593 part c)
+
+The queue sorted by `createdAt`, so the oldest small change was reviewed before
+a fresh one that removes an authorization check. With `queue.rank`, each entry
+the pass would review reads its file list with patches once, and the entries
+are ordered by a deterministic `risk` score built from figures the CLI already
+computes, by the same code `diff` and `plan` use: production lines changed
+(`productionChange`), decision points added and sensitive paths
+(`assessComplexity`), removed controls (`findStructureSignals`), and age in
+days. Each figure counts its weight times the figure over its scale, capped at
+1, over the sum of `queue.rank.weights`; the parts are printed and sum to the
+score. Ties fall to repository and number, as before. Beside the score each
+entry shows the mode `plan` would choose (the label rule included, through the
+same `resolvePlanByLabel`) and the lenses `selectLenses` would pick, from the
+base branch's `.review-voice/lenses` read once per repository and branch
+through the contents endpoint, the read CODEOWNERS already uses. No model is
+called.
+
+Max reach is not a figure: `score` measures it from the head tree with a
+search per changed symbol, which would be a checkout or many requests per
+entry. The size crossing and a deleted file's removed controls are left out
+for the same reason: both need a tree, not a patch. The preview reads lenses
+at the base branch's head, not the pull request's exact base commit, so a lens
+changed since the branch point can differ from what the review selects.
+
+Ranking is opt-in: without `queue.rank` the queue is oldest first and reads no
+file list, so a pass costs what it did. Bad weights warn and keep their
+defaults.

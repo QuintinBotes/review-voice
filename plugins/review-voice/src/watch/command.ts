@@ -26,7 +26,7 @@ type WatchSettings = Pick<
   'allowlist' | 'queue' | 'watch' | 'warnings' | 'postingEnabled' | 'labelsEnabled' | 'ciGateChecks' | 'ciRules' | 'ownerReviewer' | 'verdictPolicy'
 > &
   // Optional so a settings reader that predates the block still gets the documented defaults.
-  Partial<Pick<LoadedConfig, 'retention' | 'outcomes' | 'escalation' | 'requestReviewersEnabled'>>;
+  Partial<Pick<LoadedConfig, 'retention' | 'outcomes' | 'escalation' | 'requestReviewersEnabled' | 'humanReview' | 'costMode' | 'modeByLabel' | 'firstPartyPaths'>>;
 
 export interface WatchCommandDeps {
   /** The config file watch was started with (`watchConfigSource`); null when there is none. */
@@ -258,6 +258,7 @@ async function runPass(options: PassOptions, json: boolean): Promise<boolean> {
       now: deps.now(),
       maxAttemptsPerHead: config.watch.maxAttemptsPerHead,
       allowlist: config.allowlist,
+      rankContext: { humanReview: config.humanReview, costMode: config.costMode, modeByLabel: config.modeByLabel, firstPartyPaths: config.firstPartyPaths },
     });
     const rows: WatchHead[] = [];
     const lines: string[] = [];

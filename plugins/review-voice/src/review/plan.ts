@@ -150,6 +150,22 @@ export function resolvePlan(input: PlanInput): StagePlan {
   };
 }
 
+/** Cheapest to most thorough, so a label can be compared with auto's choice. */
+export const MODE_RANK: Record<Mode, number> = { fast: 0, standard: 1, thorough: 2 };
+
+/**
+ * The plan, with a `review.mode_by_label` rule applied: under auto only, a
+ * label may raise auto's mode and never lower it (docs/adr/0046). The caller
+ * passes the rule only under auto; `plan` and the queue's ranking share this.
+ */
+export function resolvePlanByLabel(input: PlanInput, byLabel: { label: string; mode: Mode } | undefined): StagePlan {
+  const plan = resolvePlan(input);
+  if (byLabel === undefined || MODE_RANK[byLabel.mode] <= MODE_RANK[plan.mode]) return plan;
+  const raised = resolvePlan({ ...input, requested: byLabel.mode });
+  raised.reason = `label ${byLabel.label} raises auto's ${plan.mode} to ${byLabel.mode} (review.mode_by_label)`;
+  return raised;
+}
+
 const STRONG: ReadonlySet<Tier | 'question'> = new Set(['important', 'blocking']);
 
 /**

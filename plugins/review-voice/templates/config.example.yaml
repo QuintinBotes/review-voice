@@ -451,6 +451,19 @@ queue:
   #   authors: [teammate-login]
   #   keywords: [invoice]
   #   discover: { updated_within_hours: 24, max_pulls: 50 }  # list unrequested matches, report-only
+  # Rank what a pass would review by risk instead of age (#593). Each REVIEW
+  # entry reads its file list once and prints a score from 0 to 1, its parts,
+  # the mode a review would plan and the lenses it would select; no model is
+  # called. A figure stops adding risk at its scale (150 production lines,
+  # review.human_review.max_decision_points, 3 sensitive paths, 3 removed
+  # controls, 14 days). Off unless this block is present: oldest first.
+  # rank:                            # example
+  #   weights:                       # defaults; a bad value warns and keeps its default
+  #     lines: 1
+  #     decision_points: 1
+  #     sensitive_paths: 2
+  #     removed_controls: 2
+  #     age_days: 0.5
 
 # What `review-voice watch` does each pass (docs/adr/0027). Every key is
 # optional; the values below are the defaults unless marked as an example.

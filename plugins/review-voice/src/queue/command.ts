@@ -2,11 +2,14 @@ import type { GitHubClient } from '../github/client.ts';
 import type { Database } from '../store/db.ts';
 import { QUEUE_SOURCES, type QueueConfig, type QueueSource } from './config.ts';
 import { buildQueue, type QueueEntry, type QueueResult } from './queue.ts';
+import { describeRisk, type RankContext } from './rank.ts';
 import { isFailure, settledHeads, type WatchHead } from '../store/watch.ts';
 
 export interface QueueCommandDeps {
   /** The loaded repository config, or null outside a repository. */
-  config: { allowlist: string[]; queue: QueueConfig; warnings: string[]; watch?: { maxAttemptsPerHead: number } } | null;
+  config:
+    | ({ allowlist: string[]; queue: QueueConfig; warnings: string[]; watch?: { maxAttemptsPerHead: number } } & Omit<RankContext, 'weights'>)
+    | null;
   client: (allowlist: string[]) => GitHubClient;
   openDb: () => Database;
   now: Date;
@@ -37,7 +40,12 @@ function line(entry: QueueEntry): string {
           : entry.action.kind === 'review' && entry.action.note !== undefined
             ? ` (${entry.action.note})`
             : '';
-  return `${LABEL[entry.action.kind]} ${entry.repository}#${entry.pull} ${entry.head.slice(0, 7)} @${entry.author} [${entry.sources.join(', ')}]${rule}`;
+  // Ranked (#593 part c): the score, the planned mode and lenses, then the score's parts on their own line.
+  const risk =
+    entry.risk === undefined
+      ? ''
+      : ` risk ${entry.risk.score.toFixed(2)} ${entry.risk.mode ?? 'mode unknown'} lenses: ${entry.risk.lenses.join(', ') || 'none'}\n  ${describeRisk(entry.risk)}`;
+  return `${LABEL[entry.action.kind]} ${entry.repository}#${entry.pull} ${entry.head.slice(0, 7)} @${entry.author} [${entry.sources.join(', ')}]${rule}${risk}`;
 }
 
 /** One line per entry, then the totals. */
@@ -178,7 +186,8 @@ export async function queueCommand(argv: string[], deps: QueueCommandDeps): Prom
 
   const db = deps.openDb();
   try {
-    const result = await buildQueue({ client, db, config: queue, me: viewer.login, now: deps.now, maxAttemptsPerHead, allowlist: config.allowlist });
+    const rankContext = { humanReview: config.humanReview, costMode: config.costMode, modeByLabel: config.modeByLabel, firstPartyPaths: config.firstPartyPaths };
+    const result = await buildQueue({ client, db, config: queue, me: viewer.login, now: deps.now, maxAttemptsPerHead, allowlist: config.allowlist, rankContext });
     const report = argv.includes('--report') ? ownershipSpread(result) : undefined;
     if (argv.includes('--json')) deps.out(JSON.stringify(report === undefined ? result : { ...result, ownership: report }, null, 2));
     else deps.out([renderQueue(result), ...(report === undefined ? [] : [renderOwnershipSpread(report, queue.relevance !== undefined)])].join('\n'));

@@ -3106,6 +3106,14 @@ function resolvePlan(input) {
     runners: input.runners?.external ?? {}
   };
 }
+var MODE_RANK = { fast: 0, standard: 1, thorough: 2 };
+function resolvePlanByLabel(input, byLabel) {
+  const plan = resolvePlan(input);
+  if (byLabel === void 0 || MODE_RANK[byLabel.mode] <= MODE_RANK[plan.mode]) return plan;
+  const raised = resolvePlan({ ...input, requested: byLabel.mode });
+  raised.reason = `label ${byLabel.label} raises auto's ${plan.mode} to ${byLabel.mode} (review.mode_by_label)`;
+  return raised;
+}
 var STRONG = /* @__PURE__ */ new Set(["important", "blocking"]);
 function modelForFinding(plan, stage, severity) {
   const override = plan.overrides[stage];
@@ -11045,10 +11053,10 @@ var MAX_QUESTIONS = 2;
 function applyQuestionCap(breakdowns, limit = MAX_QUESTIONS) {
   const questions = breakdowns.filter((b) => b.eligible && b.severity.severity === "question" && b.ownerQuestion !== true);
   if (questions.length <= limit) return;
-  const ranked = [...questions].sort(
+  const ranked2 = [...questions].sort(
     (a, b) => b.finalScore - a.finalScore || a.candidateId.localeCompare(b.candidateId)
   );
-  for (const dropped of ranked.slice(limit)) {
+  for (const dropped of ranked2.slice(limit)) {
     dropped.eligible = false;
     dropped.gate = "question-cap";
     dropped.rejectedBecause = `this review already asks ${limit} better-evidenced question${limit === 1 ? "" : "s"}, and a review that ends in a list of questions has stopped being a review`;
@@ -11191,8 +11199,8 @@ function possiblyRepeatsDescription(candidate, thread) {
 }
 function overlappingExcerpt(mine, body) {
   const sentences = body.split(/(?<=[.!?])\s+|\n+/u).map((sentence) => sentence.trim()).filter((sentence) => sentence.length > 0);
-  const ranked = sentences.map((text5, index) => ({ text: text5, index, shared: [...significantWords(text5)].filter((word) => mine.has(word)).length })).filter((sentence) => sentence.shared > 0).sort((a, b) => b.shared - a.shared || a.index - b.index);
-  const [best, ...rest] = ranked;
+  const ranked2 = sentences.map((text5, index) => ({ text: text5, index, shared: [...significantWords(text5)].filter((word) => mine.has(word)).length })).filter((sentence) => sentence.shared > 0).sort((a, b) => b.shared - a.shared || a.index - b.index);
+  const [best, ...rest] = ranked2;
   if (best === void 0) return clip(body.trim());
   const chosen = [best];
   let length = Math.min(best.text.length, DESCRIPTION_EXCERPT_CHARS);
@@ -15955,6 +15963,8 @@ function describeEscalation(value) {
 // plugins/review-voice/src/queue/config.ts
 var QUEUE_SOURCES = ["requested", "assigned", "team", "follow-up", "dismissed"];
 var REVIEW_STATES = ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"];
+var RISK_FIGURES = ["lines", "decision_points", "sensitive_paths", "removed_controls", "age_days"];
+var DEFAULT_RISK_WEIGHTS = { lines: 1, decision_points: 1, sensitive_paths: 2, removed_controls: 2, age_days: 0.5 };
 var DEFAULT_MAX_WAIT_MINUTES = 90;
 var DEFAULT_CLAIM_TTL_MINUTES = 60;
 var DEFAULT_MIN_OWNED_SHARE = 0.2;
@@ -18492,7 +18502,9 @@ var CONFIG_KEYS = {
   "runners.gemini": ["command", "timeout_seconds", "label", "env_passthrough"],
   "runners.use": ["challenge", "agent_authored_challenge"],
   verification: ["enabled", "command", "runner", "family", "name", "timeout_seconds", "drop_threshold", "env_passthrough"],
-  queue: ["sources", "teams", "max_per_pass", "follow_up_days", "claim_ttl_minutes", "skip", "relevance", "wait_for_reviews_from"],
+  queue: ["sources", "teams", "max_per_pass", "follow_up_days", "claim_ttl_minutes", "skip", "relevance", "wait_for_reviews_from", "rank"],
+  "queue.rank": ["weights"],
+  "queue.rank.weights": [...RISK_FIGURES],
   "queue.wait_for_reviews_from": ["logins", "max_wait_minutes"],
   "queue.skip": ["authors", "assigned_to", "author_patterns", "allow_bots_when_requested", "drafts", "approved_at_head_by", "reviewed_at_head_by"],
   "queue.skip.approved_at_head_by": ["logins", "sources"],
@@ -19060,6 +19072,26 @@ function readVerdictPolicy(block, result) {
   policy.readingGuide = enabled2("reading_guide", DEFAULT_VERDICT_POLICY.readingGuide);
 }
 var TEAM = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+function readRiskWeights(value, warnings) {
+  const weights = { ...DEFAULT_RISK_WEIGHTS };
+  if (value === void 0) return weights;
+  const block = section(value, "queue.rank.weights", warnings);
+  if (block === null) {
+    warnings.push("queue.rank.weights must be a mapping of figures to numbers; using the default weights.");
+    return weights;
+  }
+  for (const figure of RISK_FIGURES) {
+    const weight = block[figure];
+    if (weight === void 0) continue;
+    if (typeof weight === "number" && Number.isFinite(weight) && weight >= 0) weights[figure] = weight;
+    else warnings.push(`queue.rank.weights.${figure} must be a number of zero or more; using ${DEFAULT_RISK_WEIGHTS[figure]}.`);
+  }
+  if (RISK_FIGURES.every((figure) => weights[figure] === 0)) {
+    warnings.push("queue.rank.weights are all zero; using the default weights.");
+    return { ...DEFAULT_RISK_WEIGHTS };
+  }
+  return weights;
+}
 function readQueue(block, result) {
   if (block === null) return;
   const queue = result.queue;
@@ -19130,6 +19162,11 @@ function readQueue(block, result) {
       }
       queue.waitForReviewsFrom = { logins: waitLogins, maxWaitMinutes: valid ? minutes : DEFAULT_MAX_WAIT_MINUTES };
     }
+  }
+  if (block["rank"] !== void 0) {
+    const rank2 = section(block["rank"], "queue.rank", result.warnings);
+    if (rank2 === null) result.warnings.push("queue.rank must be a mapping; ignoring it, so the queue stays oldest first.");
+    else queue.rank = { weights: readRiskWeights(rank2["weights"], result.warnings) };
   }
   if (block["skip"] === void 0) return;
   const skip2 = section(block["skip"], "queue.skip", result.warnings);
@@ -20027,6 +20064,460 @@ function assertReplyBody(payload) {
   }
 }
 
+// plugins/review-voice/src/github/contents.ts
+var encodePath = (path) => path.split("/").map(encodeURIComponent).join("/");
+var refQuery = (ref) => ref === null ? "" : `?ref=${encodeURIComponent(ref)}`;
+async function listDirectory(client, repository, path, ref) {
+  let data;
+  try {
+    ({ data } = await client.get(`/repos/${repository}/contents/${encodePath(path)}${refQuery(ref)}`));
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) return null;
+    throw error;
+  }
+  if (!Array.isArray(data)) return null;
+  return data.flatMap((raw) => {
+    const entry = typeof raw === "object" && raw !== null ? raw : {};
+    const { name, type, size } = entry;
+    return typeof name === "string" && typeof entry["path"] === "string" && typeof type === "string" ? [{ name, path: entry["path"], type, size: typeof size === "number" ? size : 0 }] : [];
+  });
+}
+async function readTextFile(client, repository, path, ref) {
+  let data;
+  try {
+    ({ data } = await client.get(`/repos/${repository}/contents/${encodePath(path)}${refQuery(ref)}`));
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) return null;
+    throw error;
+  }
+  if (data?.type !== "file" || data.encoding !== "base64" || typeof data.content !== "string") return null;
+  return Buffer.from(data.content, "base64").toString("utf8");
+}
+
+// plugins/review-voice/src/diff/pull-request.ts
+var STATUS2 = {
+  added: "added",
+  modified: "modified",
+  removed: "deleted",
+  renamed: "renamed",
+  copied: "copied",
+  changed: "changed"
+};
+function toUnifiedDiff(file2) {
+  const previous = file2.previous_filename ?? file2.filename;
+  return [
+    `diff --git a/${previous} b/${file2.filename}`,
+    `--- a/${previous}`,
+    `+++ b/${file2.filename}`,
+    file2.patch ?? "",
+    ""
+  ].join("\n");
+}
+var GITHUB_MAX_FILES = 3e3;
+async function git2(args, cwd, timeout = GIT_READ_TIMEOUT_MS) {
+  return (await runGit(cwd, args, { timeoutMs: gitTimeoutMs(timeout) })).toString("utf8");
+}
+async function hasCommit(sha2, cwd) {
+  try {
+    await git2(["cat-file", "-e", `${sha2}^{commit}`], cwd, GIT_CHECK_TIMEOUT_MS);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function mergeBaseOf(base, head, cwd) {
+  try {
+    return (await git2(["merge-base", base, head], cwd, 1e4)).trim() || null;
+  } catch {
+    return null;
+  }
+}
+async function originRepository(cwd) {
+  try {
+    const url = (await git2(["remote", "get-url", "origin"], cwd, 1e4)).trim();
+    return remoteRepository(url);
+  } catch {
+    return null;
+  }
+}
+async function ensureRefs(options) {
+  const check = async () => ({
+    base: await hasCommit(options.base, options.cwd),
+    head: await hasCommit(options.head, options.cwd)
+  });
+  let present = await check();
+  const result = async (fetched, note) => ({
+    base: { sha: options.base, available: present.base },
+    head: { sha: options.head, available: present.head },
+    mergeBase: present.base && present.head ? await mergeBaseOf(options.base, options.head, options.cwd) : null,
+    fetched,
+    note
+  });
+  if (present.base && present.head) return await result(false, null);
+  const origin = await originRepository(options.cwd);
+  if (origin === null) {
+    return await result(false, "No origin remote resolved, so the pull request commits were not fetched.");
+  }
+  if (origin.toLowerCase() !== options.repository.toLowerCase()) {
+    return await result(
+      false,
+      `origin is ${origin} but the review is of ${options.repository}, so nothing was fetched. Fetching a pull request from an unrelated clone would supply commits from the wrong project.`
+    );
+  }
+  try {
+    await git2(
+      [
+        "fetch",
+        "--no-tags",
+        "--quiet",
+        "origin",
+        `pull/${options.pullNumber}/head:refs/review-voice/pr/${options.pullNumber}/head`
+      ],
+      options.cwd
+    );
+  } catch {
+  }
+  present = await check();
+  if (!present.base) {
+    try {
+      await git2(["fetch", "--no-tags", "--quiet", "origin", options.base], options.cwd);
+    } catch {
+    }
+    present = await check();
+  }
+  if (present.base && present.head) {
+    return await result(true, null);
+  }
+  const missing = [!present.base ? "base" : null, !present.head ? "head" : null].filter(Boolean);
+  return await result(
+    true,
+    `The ${missing.join(" and ")} commit could not be made available locally. Reading code at that ref will fail, so evidence from it is unavailable rather than absent.`
+  );
+}
+async function differingFromBaseTip(base, head, cwd) {
+  try {
+    const args = ["diff", "--no-ext-diff", "--no-relative", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", base, head];
+    return new Set((await git2(args, cwd)).split("\0").filter(Boolean));
+  } catch {
+    return null;
+  }
+}
+function earlierReview(scope) {
+  return scope.priorReviewedAt === null ? `the review at ${scope.since.slice(0, 7)}` : `the review of ${scope.priorReviewedAt.slice(0, 10)}`;
+}
+function scopeNote(scope) {
+  switch (scope.kind) {
+    case "incremental":
+      return `Reviewed ${scope.commits} commit(s) since ${scope.since.slice(0, 7)}; earlier changes were covered by ${earlierReview(scope)}.`;
+    case "unchanged":
+      return `No change to this pull request's own diff since ${scope.since.slice(0, 7)}; ${earlierReview(scope)} still applies.`;
+    case "interdiff":
+      return `Reviewed changes to this pull request's own diff since ${scope.since.slice(0, 7)}; base-branch changes merged in were not reviewed${scope.detail === void 0 ? "" : `; ${scope.detail}`}.`;
+  }
+}
+function pathsWithHunks(diff) {
+  return new Set([...parseHunks(diff)].filter(([, file2]) => file2.ranges.length > 0).map(([path]) => path));
+}
+function fullScopeResult(result, pullNumber, scope) {
+  return { ...result, pullNumber, scope, scopeNote: null };
+}
+async function applyReviewScope(result, pullNumber, scope, cwd, readIncrementalDiff = async (since, head, files2, root) => {
+  const args = ["diff", "--no-ext-diff", "--no-color", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/", since, head, "--", ...topPathspecs(files2)];
+  try {
+    return (await runGit(root, args, { timeoutMs: gitTimeoutMs(GIT_READ_TIMEOUT_MS) })).toString("utf8");
+  } catch (error) {
+    throw new Error(gitFailure(args, error));
+  }
+}, interdiffPatch = null, leftOutChanged = []) {
+  if (scope.kind === "full") return fullScopeResult(result, pullNumber, scope);
+  const fallBack = (detail) => fullScopeResult(result, pullNumber, {
+    kind: "full",
+    cause: "compare-unavailable",
+    since: scope.since,
+    priorRunId: scope.priorRunId,
+    detail
+  });
+  let diff;
+  let included;
+  if (scope.kind === "unchanged") {
+    diff = "";
+    included = /* @__PURE__ */ new Set();
+  } else if (scope.kind === "interdiff") {
+    if (interdiffPatch === null) return fallBack("an interdiff scope came with no interdiff patch");
+    diff = interdiffPatch;
+    included = new Set(scope.files);
+  } else {
+    try {
+      diff = await readIncrementalDiff(scope.since, result.head, scope.files, cwd);
+    } catch (error) {
+      return fallBack(`reading the incremental diff failed: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
+    }
+    included = new Set(scope.files);
+  }
+  const excludedBecause = `${COVERED_EARLIER} (${scope.since.slice(0, 7)})`;
+  const files2 = result.files.map((file2) => {
+    if (file2.reviewed && !included.has(file2.path)) return { ...file2, reviewed: false, excludedBecause };
+    if (scope.kind === "interdiff" && file2.status === "deleted" && included.has(file2.path)) {
+      const { excludedBecause: _skipped, ...rest } = file2;
+      return { ...rest, reviewed: true };
+    }
+    return file2;
+  });
+  const hunkPaths = pathsWithHunks(diff);
+  const changedLeftOut = new Set(leftOutChanged);
+  const reviewedFileCount = files2.filter((file2) => file2.reviewed).length;
+  return {
+    ...result,
+    pullNumber,
+    scope,
+    scopeNote: scopeNote(scope),
+    files: files2,
+    reviewedFileCount,
+    hunkFileCount: files2.filter((file2) => file2.reviewed && hunkPaths.has(file2.path)).length,
+    excludedFileCount: files2.length - reviewedFileCount,
+    // Counted over this scope: the files it reads, and those left out that changed since the earlier review.
+    exclusions: summariseExclusions(files2.filter((file2) => file2.reviewed || changedLeftOut.has(file2.path))),
+    diff
+  };
+}
+var WRONG_BASE_MIN_COMMITS = 5;
+var WRONG_BASE_MAJORITY = 0.5;
+async function detectWrongBase(client, repository, pull) {
+  try {
+    if (!Number.isInteger(pull.commits)) return null;
+    const { data: repo } = await client.get(`/repos/${repository}`);
+    const other = repo.default_branch;
+    if (typeof other !== "string" || other === "" || pull.base.ref === other || pull.head.ref === other) return null;
+    const { data: compare } = await client.get(
+      `/repos/${repository}/compare/${encodeURIComponent(other)}...${pull.head.sha}`
+    );
+    if (typeof compare.ahead_by !== "number") return null;
+    const alreadyOn = Math.max(0, pull.commits - compare.ahead_by);
+    if (alreadyOn < WRONG_BASE_MIN_COMMITS || alreadyOn <= pull.commits * WRONG_BASE_MAJORITY) return null;
+    return {
+      base: pull.base.ref,
+      otherBranch: other,
+      commits: pull.commits,
+      alreadyOn,
+      files: pull.changed_files,
+      note: `${alreadyOn} of the pull request's ${pull.commits} commits are already on ${other}, which suggests it was opened against ${pull.base.ref} by mistake (a branch cut from ${other}). Ask about the base before reviewing the whole patch, unless bringing ${other}'s commits into ${pull.base.ref} is the intent.`
+    };
+  } catch {
+    return null;
+  }
+}
+function squashedParent(files2, baseRef) {
+  if (files2 === 0) return null;
+  return {
+    files: files2,
+    note: `${files2} listed file(s) already match ${baseRef}'s tip (most likely a squash-merged parent branch, or a change that also landed on ${baseRef}); they are left out.`
+  };
+}
+async function acquirePullRequestDiff(options) {
+  const client = options.client ?? new GitHubClient({ allowlist: [options.repository] });
+  const { data: pull } = await client.get(
+    `/repos/${options.repository}/pulls/${options.pullNumber}`
+  );
+  const limit = options.maxFiles ?? GITHUB_MAX_FILES;
+  const rawFiles = await client.paginate(
+    `/repos/${options.repository}/pulls/${options.pullNumber}/files?per_page=100`,
+    limit
+  );
+  const truncated = rawFiles.length < pull.changed_files;
+  const cwd = options.cwd ?? process.cwd();
+  const headLocal = await hasCommit(pull.head.sha, cwd);
+  const byName = new Map(rawFiles.map((file2) => [file2.filename, file2]));
+  const firstParty = firstPartyMatcher(options.firstPartyPaths ?? []);
+  const readHeader = async (path) => {
+    if (headLocal) {
+      try {
+        return await git2(["show", `${pull.head.sha}:${path}`], cwd);
+      } catch {
+        return null;
+      }
+    }
+    const added = (byName.get(path)?.patch ?? "").split("\n").filter((line3) => line3.startsWith("+")).map((line3) => line3.slice(1));
+    return added.join("\n");
+  };
+  const handEdited = /* @__PURE__ */ new Set();
+  const candidates = handEditedCandidates(
+    rawFiles.filter((file2) => file2.status !== "removed" && file2.patch !== void 0).map((file2) => file2.filename),
+    firstParty
+  );
+  for (const path of candidates) {
+    const header = await readHeader(path);
+    if (header !== null && hasDoNotEditHeader(header)) handEdited.add(path);
+  }
+  const refs = await ensureRefs({
+    repository: options.repository,
+    pullNumber: options.pullNumber,
+    base: pull.base.sha,
+    head: pull.head.sha,
+    cwd
+  });
+  const differing = refs.base.available && refs.head.available ? await differingFromBaseTip(pull.base.sha, pull.head.sha, cwd) : null;
+  const sameAsBaseTip = (file2) => differing !== null && !differing.has(file2.filename) && (file2.previous_filename === void 0 || !differing.has(file2.previous_filename));
+  const files2 = rawFiles.map((file2) => {
+    const cls = classify(file2.filename, firstParty);
+    const deleted = file2.status === "removed";
+    const suspected = handEdited.has(file2.filename);
+    const merged = sameAsBaseTip(file2);
+    const reviewed = !merged && !deleted && (suspected || isReviewable(file2.filename, options.includeGenerated, firstParty)) && file2.patch !== void 0;
+    let excludedBecause;
+    if (!reviewed) {
+      if (merged) excludedBecause = SAME_AS_BASE_TIP;
+      else if (deleted) excludedBecause = FILE_DELETED;
+      else if (file2.patch === void 0) excludedBecause = NO_PATCH;
+      else excludedBecause = excludedReason(cls);
+    }
+    return {
+      path: file2.filename,
+      ...file2.previous_filename === void 0 ? {} : { previousPath: file2.previous_filename },
+      status: STATUS2[file2.status] ?? "changed",
+      class: cls,
+      language: languageOf(file2.filename),
+      additions: file2.additions ?? 0,
+      deletions: file2.deletions ?? 0,
+      reviewed,
+      ...suspected ? { handEditSuspected: true } : {},
+      ...excludedBecause === void 0 ? {} : { excludedBecause }
+    };
+  });
+  const diff = rawFiles.filter((file2) => files2.find((f) => f.path === file2.filename)?.reviewed === true).map(toUnifiedDiff).join("");
+  return {
+    repositoryRoot: options.repository,
+    mode: "pull-request",
+    base: pull.base.sha,
+    head: pull.head.sha,
+    title: pull.title,
+    files: files2,
+    reviewedFileCount: files2.filter((file2) => file2.reviewed).length,
+    // A pull request file with no patch is already excluded, so every reviewed
+    // file here carries a hunk by construction.
+    hunkFileCount: files2.filter((file2) => file2.reviewed).length,
+    excludedFileCount: files2.filter((file2) => !file2.reviewed).length,
+    exclusions: summariseExclusions(files2),
+    diff,
+    totalChangedFiles: pull.changed_files,
+    additions: pull.additions,
+    deletions: pull.deletions,
+    truncated,
+    // Reviewing part of a change and presenting it as the whole is the one
+    // failure mode a reviewer cannot recover from, because nothing downstream
+    // can tell that anything is missing.
+    truncationNote: truncated ? `Only ${rawFiles.length} of ${pull.changed_files} changed files were read. This review covers part of the change.` : null,
+    refs,
+    suspectedWrongBase: await detectWrongBase(client, options.repository, pull),
+    squashedParentSuspected: squashedParent(files2.filter((file2) => file2.excludedBecause === SAME_AS_BASE_TIP).length, pull.base.ref),
+    labels: (Array.isArray(pull.labels) ? pull.labels : []).map((label3) => typeof label3 === "object" && label3 !== null ? label3.name : void 0).filter((name) => typeof name === "string")
+  };
+}
+
+// plugins/review-voice/src/queue/rank.ts
+var SATURATION = {
+  lines: THOROUGH_LINE_LIMIT,
+  sensitive_paths: 3,
+  removed_controls: 3,
+  age_days: 14
+};
+var MAX_RANK_FILES = 300;
+var round22 = (value) => Math.round(value * 100) / 100;
+function riskScore(figures, weights, maxDecisionPoints) {
+  const total = RISK_FIGURES.reduce((sum, figure) => sum + weights[figure], 0);
+  const scale = (figure) => figure === "decision_points" ? maxDecisionPoints : SATURATION[figure];
+  const parts = RISK_FIGURES.flatMap((figure) => {
+    const value = figures[figure];
+    if (value === void 0) return [];
+    return [{ figure, value, points: total === 0 ? 0 : round22(weights[figure] * Math.min(value / scale(figure), 1) / total) }];
+  });
+  return { score: round22(parts.reduce((sum, part) => sum + part.points, 0)), parts };
+}
+function lensesAt(client, cache, repository, ref) {
+  const key2 = `${repository.toLowerCase()}@${ref ?? ""}`;
+  let read = cache.get(key2);
+  if (read === void 0) {
+    read = (async () => {
+      const lenses = [];
+      for (const entry of (await listDirectory(client, repository, LENS_DIRECTORY, ref) ?? []).filter((file2) => file2.type === "file" && file2.name.endsWith(".md")).sort((a, b) => a.name.localeCompare(b.name))) {
+        const text5 = await readTextFile(client, repository, entry.path, ref);
+        const lens = text5 === null ? null : parseLens(entry.path, text5);
+        if (lens !== null && typeof lens !== "string") lenses.push(lens);
+      }
+      const owners = lenses.some((lens) => lens.triggers.owners.length > 0) ? await readCodeowners(client, repository, ref ?? "HEAD") : null;
+      return { lenses, codeowners: owners?.kind === "found" ? owners.entries : [] };
+    })();
+    cache.set(key2, read);
+  }
+  return read;
+}
+async function rankEntry(client, context2, cache, pull, now) {
+  const ageDays = Math.max(0, Math.floor((now.getTime() - Date.parse(pull.createdAt)) / 864e5));
+  const age = Number.isFinite(ageDays) ? { age_days: ageDays } : {};
+  const maxDecisionPoints = context2.humanReview?.maxDecisionPoints ?? 40;
+  let raw;
+  try {
+    raw = await client.paginate(`/repos/${pull.repository}/pulls/${pull.pull}/files?per_page=100`, MAX_RANK_FILES);
+  } catch {
+    return { ...riskScore(age, context2.weights, maxDecisionPoints), mode: null, lenses: [], note: "files not read" };
+  }
+  const firstParty = firstPartyMatcher(context2.firstPartyPaths ?? []);
+  const files2 = raw.map((file2) => ({
+    path: file2.filename,
+    ...file2.previous_filename === void 0 ? {} : { previousPath: file2.previous_filename },
+    status: STATUS2[file2.status] ?? "changed",
+    class: classify(file2.filename, firstParty),
+    language: languageOf(file2.filename),
+    additions: file2.additions ?? 0,
+    deletions: file2.deletions ?? 0,
+    reviewed: file2.status !== "removed" && file2.patch !== void 0 && isReviewable(file2.filename, false, firstParty)
+  }));
+  const reviewed = new Set(files2.filter((file2) => file2.reviewed).map((file2) => file2.path));
+  const diff = raw.filter((file2) => reviewed.has(file2.filename)).map(toUnifiedDiff).join("");
+  const change = productionChange(files2, diff, context2.humanReview);
+  const complexity = assessComplexity(diff, files2, context2.humanReview);
+  const production = productionPaths(files2, context2.humanReview);
+  const structure = findStructureSignals(diff, production, /* @__PURE__ */ new Map());
+  const figures = {
+    lines: change.productionLinesChanged,
+    decision_points: complexity.decisionPoints,
+    sensitive_paths: complexity.sensitivePaths.length,
+    removed_controls: structure.removedControls.length,
+    ...age
+  };
+  const auto = (context2.costMode?.mode ?? "auto") === "auto";
+  const plan = resolvePlanByLabel(
+    {
+      requested: context2.costMode?.mode ?? "auto",
+      ...change,
+      complexity: complexity.level,
+      removedControls: structure.removedControls.length,
+      secondPassConfigured: false
+    },
+    auto ? context2.modeByLabel?.find((rule) => hasLabel(pull.labels, rule.label)) : void 0
+  );
+  let lenses = [];
+  let note;
+  try {
+    const tree = await lensesAt(client, cache, pull.repository, pull.baseRef);
+    const manifest = { files: files2.map((file2) => ({ path: file2.path, reviewed: file2.reviewed })), labels: pull.labels, structure };
+    lenses = selectLenses(tree.lenses, manifest, diff, tree.codeowners).map((lens) => lens.id);
+  } catch {
+    note = "lenses not read";
+  }
+  if (raw.length >= MAX_RANK_FILES) note = [note, `figures cover the first ${MAX_RANK_FILES} files`].filter(Boolean).join("; ");
+  return { ...riskScore(figures, context2.weights, maxDecisionPoints), mode: plan.mode, lenses, ...note === void 0 ? {} : { note } };
+}
+function describeRisk(risk) {
+  const label3 = {
+    lines: "production lines",
+    decision_points: "decision points",
+    sensitive_paths: "sensitive paths",
+    removed_controls: "removed controls",
+    age_days: "days old"
+  };
+  return [...risk.parts.map((part) => `${part.value} ${label3[part.figure]} +${part.points.toFixed(2)}`), ...risk.note === void 0 ? [] : [risk.note]].join(", ");
+}
+
 // plugins/review-voice/src/store/watch.ts
 var isFailure2 = (status) => status === "failed" || status === "failed-open" || status === "failed-closed";
 var fromRow = (row2) => ({
@@ -20171,7 +20662,7 @@ function teamMembers(deps, team) {
   return members;
 }
 async function buildQueue(queueDeps) {
-  const deps = { ...queueDeps, teamMembers: /* @__PURE__ */ new Map() };
+  const deps = { ...queueDeps, teamMembers: /* @__PURE__ */ new Map(), lenses: /* @__PURE__ */ new Map() };
   const { client, db, config: config2, me } = deps;
   const candidates = /* @__PURE__ */ new Map();
   let outsideAllowlist = 0;
@@ -20223,8 +20714,9 @@ async function buildQueue(queueDeps) {
     truncated ||= found2.truncated;
     listed.push(...found2.entries);
   }
+  const order = (entry) => entry.risk?.score ?? -1;
   listed.sort(
-    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.repository.localeCompare(b.repository) || a.pull - b.pull
+    (a, b) => (config2.rank === void 0 ? a.createdAt.localeCompare(b.createdAt) : order(b) - order(a)) || a.repository.localeCompare(b.repository) || a.pull - b.pull
   );
   const entries = [];
   const notReached = [];
@@ -20296,10 +20788,23 @@ async function classify2(deps, candidate) {
       const commit = await client.get(`/repos/${candidate.repository}/commits/${head}`).then(({ data }) => data, () => null);
       const waited = deps.now.getTime() - Date.parse(commit?.commit?.committer?.date ?? "");
       if (waited >= -5 * 6e4 && waited < wait.maxWaitMinutes * 6e4) return entry({ kind: "wait", logins: wait.logins });
-      return claimed(deps, candidate.repository, head, entry, ["waited-out"]);
+      return ranked(deps, pull, await claimed(deps, candidate.repository, head, entry, ["waited-out"]));
     }
   }
-  return claimed(deps, candidate.repository, head, entry, []);
+  return ranked(deps, pull, await claimed(deps, candidate.repository, head, entry, []));
+}
+async function ranked(deps, pull, entry) {
+  const weights = deps.config.rank?.weights;
+  if (weights === void 0 || entry.action.kind !== "review") return entry;
+  const labels = (pull.labels ?? []).map((label3) => label3?.name).filter((name) => typeof name === "string");
+  const risk = await rankEntry(
+    deps.client,
+    { ...deps.rankContext, weights },
+    deps.lenses,
+    { repository: entry.repository, pull: entry.pull, createdAt: entry.createdAt, baseRef: pull.base?.ref || null, labels },
+    deps.now
+  );
+  return { ...entry, risk };
 }
 async function claimed(deps, repository, head, entry, notes) {
   const review2 = () => entry(notes.length === 0 ? { kind: "review" } : { kind: "review", note: notes.join("; ") });
@@ -20429,7 +20934,9 @@ var LABEL = {
 };
 function line2(entry) {
   const rule = entry.action.kind === "skip" ? ` (${entry.action.rule}${entry.action.reasons === void 0 ? "" : `: ${entry.action.reasons.join("; ")}`})` : entry.action.kind === "surface" ? ` (${entry.action.signals.map((signal2) => signal2.detail).join("; ")})` : entry.action.kind === "wait" ? ` (for ${entry.action.logins.join(", ")})` : entry.action.kind === "claimed" ? ` (claimed-by ${entry.action.login})` : entry.action.kind === "review" && entry.action.note !== void 0 ? ` (${entry.action.note})` : "";
-  return `${LABEL[entry.action.kind]} ${entry.repository}#${entry.pull} ${entry.head.slice(0, 7)} @${entry.author} [${entry.sources.join(", ")}]${rule}`;
+  const risk = entry.risk === void 0 ? "" : ` risk ${entry.risk.score.toFixed(2)} ${entry.risk.mode ?? "mode unknown"} lenses: ${entry.risk.lenses.join(", ") || "none"}
+  ${describeRisk(entry.risk)}`;
+  return `${LABEL[entry.action.kind]} ${entry.repository}#${entry.pull} ${entry.head.slice(0, 7)} @${entry.author} [${entry.sources.join(", ")}]${rule}${risk}`;
 }
 function renderQueue(result) {
   return [
@@ -20530,7 +21037,8 @@ async function queueCommand(argv, deps) {
   }
   const db = deps.openDb();
   try {
-    const result = await buildQueue({ client, db, config: queue, me: viewer.login, now: deps.now, maxAttemptsPerHead, allowlist: config2.allowlist });
+    const rankContext = { humanReview: config2.humanReview, costMode: config2.costMode, modeByLabel: config2.modeByLabel, firstPartyPaths: config2.firstPartyPaths };
+    const result = await buildQueue({ client, db, config: queue, me: viewer.login, now: deps.now, maxAttemptsPerHead, allowlist: config2.allowlist, rankContext });
     const report = argv.includes("--report") ? ownershipSpread(result) : void 0;
     if (argv.includes("--json")) deps.out(JSON.stringify(report === void 0 ? result : { ...result, ownership: report }, null, 2));
     else deps.out([renderQueue(result), ...report === void 0 ? [] : [renderOwnershipSpread(report, queue.relevance !== void 0)]].join("\n"));
@@ -21998,7 +22506,8 @@ async function runPass(options, json2) {
       me: viewer.login,
       now: deps.now(),
       maxAttemptsPerHead: config2.watch.maxAttemptsPerHead,
-      allowlist: config2.allowlist
+      allowlist: config2.allowlist,
+      rankContext: { humanReview: config2.humanReview, costMode: config2.costMode, modeByLabel: config2.modeByLabel, firstPartyPaths: config2.firstPartyPaths }
     });
     const rows2 = [];
     const lines2 = [];
@@ -23478,7 +23987,8 @@ var COMMAND_HELP = {
     summary: "List the pull requests that need your review (reads only)",
     body: lines(
       "review-voice queue [flags]",
-      "  List the open pull requests in the allowlist that need your review, oldest first,",
+      "  List the open pull requests in the allowlist that need your review, oldest first (or by",
+      "  risk with queue.rank),",
       "  with the queue.skip rules applied. Reads only.",
       "",
       "Flags:",
@@ -23508,6 +24018,12 @@ var COMMAND_HELP = {
       "  another login started there inside queue.claim_ttl_minutes (default 60), or completed other",
       "  than cancelled, makes it CLAIMED with claimed-by <login>. One by you is no claim. A failed",
       "  read is no claim either; the entry is REVIEW noted claims not read.",
+      "  With queue.rank set, each REVIEW entry also reads its file list once and the entries are",
+      "  ranked by a risk score from 0 to 1 instead of age (ties by repository and number): production",
+      "  lines, decision points, sensitive paths, removed controls and age in days, each weighted by",
+      "  queue.rank.weights. The line adds the score, the mode a review would plan and the lenses it",
+      "  would select (the base branch's .review-voice/lenses, read once per repository); the parts",
+      "  follow on the next line. No model is called. Max reach is not a part: it needs the head tree.",
       "Writes: one line per entry on stdout (REVIEW, VERDICT-ONLY, RECHECK-CI, WAITING with its",
       "  logins, CLAIMED with its login, SURFACE with its signals, or SKIP with its rule), then a totals line; or JSON with --json. Nothing is",
       "  written to the store, and a SURFACE entry is never reviewed.",
@@ -26319,327 +26835,6 @@ var STAGES = [
 import { execFileSync as execFileSync7 } from "node:child_process";
 import { existsSync as existsSync11, rmSync as rmSync7, writeFileSync as writeFileSync7 } from "node:fs";
 import { isAbsolute as isAbsolute7, join as join20, resolve as resolve5 } from "node:path";
-
-// plugins/review-voice/src/diff/pull-request.ts
-var STATUS2 = {
-  added: "added",
-  modified: "modified",
-  removed: "deleted",
-  renamed: "renamed",
-  copied: "copied",
-  changed: "changed"
-};
-function toUnifiedDiff(file2) {
-  const previous = file2.previous_filename ?? file2.filename;
-  return [
-    `diff --git a/${previous} b/${file2.filename}`,
-    `--- a/${previous}`,
-    `+++ b/${file2.filename}`,
-    file2.patch ?? "",
-    ""
-  ].join("\n");
-}
-var GITHUB_MAX_FILES = 3e3;
-async function git2(args, cwd, timeout = GIT_READ_TIMEOUT_MS) {
-  return (await runGit(cwd, args, { timeoutMs: gitTimeoutMs(timeout) })).toString("utf8");
-}
-async function hasCommit(sha2, cwd) {
-  try {
-    await git2(["cat-file", "-e", `${sha2}^{commit}`], cwd, GIT_CHECK_TIMEOUT_MS);
-    return true;
-  } catch {
-    return false;
-  }
-}
-async function mergeBaseOf(base, head, cwd) {
-  try {
-    return (await git2(["merge-base", base, head], cwd, 1e4)).trim() || null;
-  } catch {
-    return null;
-  }
-}
-async function originRepository(cwd) {
-  try {
-    const url = (await git2(["remote", "get-url", "origin"], cwd, 1e4)).trim();
-    return remoteRepository(url);
-  } catch {
-    return null;
-  }
-}
-async function ensureRefs(options) {
-  const check = async () => ({
-    base: await hasCommit(options.base, options.cwd),
-    head: await hasCommit(options.head, options.cwd)
-  });
-  let present = await check();
-  const result = async (fetched, note) => ({
-    base: { sha: options.base, available: present.base },
-    head: { sha: options.head, available: present.head },
-    mergeBase: present.base && present.head ? await mergeBaseOf(options.base, options.head, options.cwd) : null,
-    fetched,
-    note
-  });
-  if (present.base && present.head) return await result(false, null);
-  const origin = await originRepository(options.cwd);
-  if (origin === null) {
-    return await result(false, "No origin remote resolved, so the pull request commits were not fetched.");
-  }
-  if (origin.toLowerCase() !== options.repository.toLowerCase()) {
-    return await result(
-      false,
-      `origin is ${origin} but the review is of ${options.repository}, so nothing was fetched. Fetching a pull request from an unrelated clone would supply commits from the wrong project.`
-    );
-  }
-  try {
-    await git2(
-      [
-        "fetch",
-        "--no-tags",
-        "--quiet",
-        "origin",
-        `pull/${options.pullNumber}/head:refs/review-voice/pr/${options.pullNumber}/head`
-      ],
-      options.cwd
-    );
-  } catch {
-  }
-  present = await check();
-  if (!present.base) {
-    try {
-      await git2(["fetch", "--no-tags", "--quiet", "origin", options.base], options.cwd);
-    } catch {
-    }
-    present = await check();
-  }
-  if (present.base && present.head) {
-    return await result(true, null);
-  }
-  const missing = [!present.base ? "base" : null, !present.head ? "head" : null].filter(Boolean);
-  return await result(
-    true,
-    `The ${missing.join(" and ")} commit could not be made available locally. Reading code at that ref will fail, so evidence from it is unavailable rather than absent.`
-  );
-}
-async function differingFromBaseTip(base, head, cwd) {
-  try {
-    const args = ["diff", "--no-ext-diff", "--no-relative", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", base, head];
-    return new Set((await git2(args, cwd)).split("\0").filter(Boolean));
-  } catch {
-    return null;
-  }
-}
-function earlierReview(scope) {
-  return scope.priorReviewedAt === null ? `the review at ${scope.since.slice(0, 7)}` : `the review of ${scope.priorReviewedAt.slice(0, 10)}`;
-}
-function scopeNote(scope) {
-  switch (scope.kind) {
-    case "incremental":
-      return `Reviewed ${scope.commits} commit(s) since ${scope.since.slice(0, 7)}; earlier changes were covered by ${earlierReview(scope)}.`;
-    case "unchanged":
-      return `No change to this pull request's own diff since ${scope.since.slice(0, 7)}; ${earlierReview(scope)} still applies.`;
-    case "interdiff":
-      return `Reviewed changes to this pull request's own diff since ${scope.since.slice(0, 7)}; base-branch changes merged in were not reviewed${scope.detail === void 0 ? "" : `; ${scope.detail}`}.`;
-  }
-}
-function pathsWithHunks(diff) {
-  return new Set([...parseHunks(diff)].filter(([, file2]) => file2.ranges.length > 0).map(([path]) => path));
-}
-function fullScopeResult(result, pullNumber, scope) {
-  return { ...result, pullNumber, scope, scopeNote: null };
-}
-async function applyReviewScope(result, pullNumber, scope, cwd, readIncrementalDiff = async (since, head, files2, root) => {
-  const args = ["diff", "--no-ext-diff", "--no-color", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/", since, head, "--", ...topPathspecs(files2)];
-  try {
-    return (await runGit(root, args, { timeoutMs: gitTimeoutMs(GIT_READ_TIMEOUT_MS) })).toString("utf8");
-  } catch (error) {
-    throw new Error(gitFailure(args, error));
-  }
-}, interdiffPatch = null, leftOutChanged = []) {
-  if (scope.kind === "full") return fullScopeResult(result, pullNumber, scope);
-  const fallBack = (detail) => fullScopeResult(result, pullNumber, {
-    kind: "full",
-    cause: "compare-unavailable",
-    since: scope.since,
-    priorRunId: scope.priorRunId,
-    detail
-  });
-  let diff;
-  let included;
-  if (scope.kind === "unchanged") {
-    diff = "";
-    included = /* @__PURE__ */ new Set();
-  } else if (scope.kind === "interdiff") {
-    if (interdiffPatch === null) return fallBack("an interdiff scope came with no interdiff patch");
-    diff = interdiffPatch;
-    included = new Set(scope.files);
-  } else {
-    try {
-      diff = await readIncrementalDiff(scope.since, result.head, scope.files, cwd);
-    } catch (error) {
-      return fallBack(`reading the incremental diff failed: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
-    }
-    included = new Set(scope.files);
-  }
-  const excludedBecause = `${COVERED_EARLIER} (${scope.since.slice(0, 7)})`;
-  const files2 = result.files.map((file2) => {
-    if (file2.reviewed && !included.has(file2.path)) return { ...file2, reviewed: false, excludedBecause };
-    if (scope.kind === "interdiff" && file2.status === "deleted" && included.has(file2.path)) {
-      const { excludedBecause: _skipped, ...rest } = file2;
-      return { ...rest, reviewed: true };
-    }
-    return file2;
-  });
-  const hunkPaths = pathsWithHunks(diff);
-  const changedLeftOut = new Set(leftOutChanged);
-  const reviewedFileCount = files2.filter((file2) => file2.reviewed).length;
-  return {
-    ...result,
-    pullNumber,
-    scope,
-    scopeNote: scopeNote(scope),
-    files: files2,
-    reviewedFileCount,
-    hunkFileCount: files2.filter((file2) => file2.reviewed && hunkPaths.has(file2.path)).length,
-    excludedFileCount: files2.length - reviewedFileCount,
-    // Counted over this scope: the files it reads, and those left out that changed since the earlier review.
-    exclusions: summariseExclusions(files2.filter((file2) => file2.reviewed || changedLeftOut.has(file2.path))),
-    diff
-  };
-}
-var WRONG_BASE_MIN_COMMITS = 5;
-var WRONG_BASE_MAJORITY = 0.5;
-async function detectWrongBase(client, repository, pull) {
-  try {
-    if (!Number.isInteger(pull.commits)) return null;
-    const { data: repo } = await client.get(`/repos/${repository}`);
-    const other = repo.default_branch;
-    if (typeof other !== "string" || other === "" || pull.base.ref === other || pull.head.ref === other) return null;
-    const { data: compare } = await client.get(
-      `/repos/${repository}/compare/${encodeURIComponent(other)}...${pull.head.sha}`
-    );
-    if (typeof compare.ahead_by !== "number") return null;
-    const alreadyOn = Math.max(0, pull.commits - compare.ahead_by);
-    if (alreadyOn < WRONG_BASE_MIN_COMMITS || alreadyOn <= pull.commits * WRONG_BASE_MAJORITY) return null;
-    return {
-      base: pull.base.ref,
-      otherBranch: other,
-      commits: pull.commits,
-      alreadyOn,
-      files: pull.changed_files,
-      note: `${alreadyOn} of the pull request's ${pull.commits} commits are already on ${other}, which suggests it was opened against ${pull.base.ref} by mistake (a branch cut from ${other}). Ask about the base before reviewing the whole patch, unless bringing ${other}'s commits into ${pull.base.ref} is the intent.`
-    };
-  } catch {
-    return null;
-  }
-}
-function squashedParent(files2, baseRef) {
-  if (files2 === 0) return null;
-  return {
-    files: files2,
-    note: `${files2} listed file(s) already match ${baseRef}'s tip (most likely a squash-merged parent branch, or a change that also landed on ${baseRef}); they are left out.`
-  };
-}
-async function acquirePullRequestDiff(options) {
-  const client = options.client ?? new GitHubClient({ allowlist: [options.repository] });
-  const { data: pull } = await client.get(
-    `/repos/${options.repository}/pulls/${options.pullNumber}`
-  );
-  const limit = options.maxFiles ?? GITHUB_MAX_FILES;
-  const rawFiles = await client.paginate(
-    `/repos/${options.repository}/pulls/${options.pullNumber}/files?per_page=100`,
-    limit
-  );
-  const truncated = rawFiles.length < pull.changed_files;
-  const cwd = options.cwd ?? process.cwd();
-  const headLocal = await hasCommit(pull.head.sha, cwd);
-  const byName = new Map(rawFiles.map((file2) => [file2.filename, file2]));
-  const firstParty = firstPartyMatcher(options.firstPartyPaths ?? []);
-  const readHeader = async (path) => {
-    if (headLocal) {
-      try {
-        return await git2(["show", `${pull.head.sha}:${path}`], cwd);
-      } catch {
-        return null;
-      }
-    }
-    const added = (byName.get(path)?.patch ?? "").split("\n").filter((line3) => line3.startsWith("+")).map((line3) => line3.slice(1));
-    return added.join("\n");
-  };
-  const handEdited = /* @__PURE__ */ new Set();
-  const candidates = handEditedCandidates(
-    rawFiles.filter((file2) => file2.status !== "removed" && file2.patch !== void 0).map((file2) => file2.filename),
-    firstParty
-  );
-  for (const path of candidates) {
-    const header = await readHeader(path);
-    if (header !== null && hasDoNotEditHeader(header)) handEdited.add(path);
-  }
-  const refs = await ensureRefs({
-    repository: options.repository,
-    pullNumber: options.pullNumber,
-    base: pull.base.sha,
-    head: pull.head.sha,
-    cwd
-  });
-  const differing = refs.base.available && refs.head.available ? await differingFromBaseTip(pull.base.sha, pull.head.sha, cwd) : null;
-  const sameAsBaseTip = (file2) => differing !== null && !differing.has(file2.filename) && (file2.previous_filename === void 0 || !differing.has(file2.previous_filename));
-  const files2 = rawFiles.map((file2) => {
-    const cls = classify(file2.filename, firstParty);
-    const deleted = file2.status === "removed";
-    const suspected = handEdited.has(file2.filename);
-    const merged = sameAsBaseTip(file2);
-    const reviewed = !merged && !deleted && (suspected || isReviewable(file2.filename, options.includeGenerated, firstParty)) && file2.patch !== void 0;
-    let excludedBecause;
-    if (!reviewed) {
-      if (merged) excludedBecause = SAME_AS_BASE_TIP;
-      else if (deleted) excludedBecause = FILE_DELETED;
-      else if (file2.patch === void 0) excludedBecause = NO_PATCH;
-      else excludedBecause = excludedReason(cls);
-    }
-    return {
-      path: file2.filename,
-      ...file2.previous_filename === void 0 ? {} : { previousPath: file2.previous_filename },
-      status: STATUS2[file2.status] ?? "changed",
-      class: cls,
-      language: languageOf(file2.filename),
-      additions: file2.additions ?? 0,
-      deletions: file2.deletions ?? 0,
-      reviewed,
-      ...suspected ? { handEditSuspected: true } : {},
-      ...excludedBecause === void 0 ? {} : { excludedBecause }
-    };
-  });
-  const diff = rawFiles.filter((file2) => files2.find((f) => f.path === file2.filename)?.reviewed === true).map(toUnifiedDiff).join("");
-  return {
-    repositoryRoot: options.repository,
-    mode: "pull-request",
-    base: pull.base.sha,
-    head: pull.head.sha,
-    title: pull.title,
-    files: files2,
-    reviewedFileCount: files2.filter((file2) => file2.reviewed).length,
-    // A pull request file with no patch is already excluded, so every reviewed
-    // file here carries a hunk by construction.
-    hunkFileCount: files2.filter((file2) => file2.reviewed).length,
-    excludedFileCount: files2.filter((file2) => !file2.reviewed).length,
-    exclusions: summariseExclusions(files2),
-    diff,
-    totalChangedFiles: pull.changed_files,
-    additions: pull.additions,
-    deletions: pull.deletions,
-    truncated,
-    // Reviewing part of a change and presenting it as the whole is the one
-    // failure mode a reviewer cannot recover from, because nothing downstream
-    // can tell that anything is missing.
-    truncationNote: truncated ? `Only ${rawFiles.length} of ${pull.changed_files} changed files were read. This review covers part of the change.` : null,
-    refs,
-    suspectedWrongBase: await detectWrongBase(client, options.repository, pull),
-    squashedParentSuspected: squashedParent(files2.filter((file2) => file2.excludedBecause === SAME_AS_BASE_TIP).length, pull.base.ref),
-    labels: (Array.isArray(pull.labels) ? pull.labels : []).map((label3) => typeof label3 === "object" && label3 !== null ? label3.name : void 0).filter((name) => typeof name === "string")
-  };
-}
-
-// plugins/review-voice/src/review/config.ts
 var CONFIG_PATH = ".review-voice/config.yaml";
 var shortRef = (ref) => /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 7) : ref;
 function showAt(ref, path) {
@@ -35196,15 +35391,15 @@ async function coChanges(cwd, base, changed, firstPartyPaths, deadline) {
         for (const peer of files2.keys()) if (!tracked.has(peer) && files2.get(peer) !== "D") pairs2.set(peer, (pairs2.get(peer) ?? 0) + 1);
       }
     }
-    const ranked = [];
+    const ranked2 = [];
     for (const [changed2, pairs2] of joint) {
       for (const [peer, together] of pairs2) {
         const changedCommits = counts.get(changed2);
-        if (together >= 3 && together / changedCommits >= 0.5) ranked.push({ changed: changed2, peer, together, changedCommits });
+        if (together >= 3 && together / changedCommits >= 0.5) ranked2.push({ changed: changed2, peer, together, changedCommits });
       }
     }
-    ranked.sort((a, b) => b.together / b.changedCommits - a.together / a.changedCommits || b.together - a.together || a.changed.localeCompare(b.changed) || a.peer.localeCompare(b.peer));
-    const candidates = ranked.slice(0, 64);
+    ranked2.sort((a, b) => b.together / b.changedCommits - a.together / a.changedCommits || b.together - a.together || a.changed.localeCompare(b.changed) || a.peer.localeCompare(b.peer));
+    const candidates = ranked2.slice(0, 64);
     if (candidates.length) {
       const paths = [...new Set(candidates.flatMap((pair) => [pair.peer, pair.changed]))];
       const tree = await git6(["ls-tree", "-z", base, "--", ...paths]);
@@ -35461,23 +35656,20 @@ async function planCommand(argv) {
   const labels = manifestLabels(manifest);
   const auto = requested === void 0 && (config2?.costMode.mode ?? "auto") === "auto";
   const byLabel = auto ? config2?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : void 0;
-  const planFor = (mode) => resolvePlan({
-    requested: mode,
-    models: config2?.costMode.models ?? {},
-    ...change,
-    complexity,
-    removedControls: structureEntries(manifest["structure"], "removedControls"),
-    secondPassConfigured: config2?.verification.enabled ?? false,
-    reproductionConfigured: config2 !== null && config2.reproduction.enabled && config2.reproduction.runners.length > 0,
-    runners: config2?.runners,
-    authorship
-  });
-  let plan = planFor(requested ?? config2?.costMode.mode ?? "auto");
-  if (byLabel !== void 0 && MODE_RANK[byLabel.mode] > MODE_RANK[plan.mode]) {
-    const chosen = plan.mode;
-    plan = planFor(byLabel.mode);
-    plan.reason = `label ${byLabel.label} raises auto's ${chosen} to ${byLabel.mode} (review.mode_by_label)`;
-  }
+  const plan = resolvePlanByLabel(
+    {
+      requested: requested ?? config2?.costMode.mode ?? "auto",
+      models: config2?.costMode.models ?? {},
+      ...change,
+      complexity,
+      removedControls: structureEntries(manifest["structure"], "removedControls"),
+      secondPassConfigured: config2?.verification.enabled ?? false,
+      reproductionConfigured: config2 !== null && config2.reproduction.enabled && config2.reproduction.runners.length > 0,
+      runners: config2?.runners,
+      authorship
+    },
+    byLabel
+  );
   console.log(JSON.stringify(plan, null, 2));
   return 0;
 }
@@ -35501,7 +35693,6 @@ async function lanesCommand(argv) {
   console.log(JSON.stringify(lanes2, null, 2));
   return 0;
 }
-var MODE_RANK = { fast: 0, standard: 1, thorough: 2 };
 function structureEntries(structure, key2) {
   if (typeof structure !== "object" || structure === null) return 0;
   const entries = structure[key2];

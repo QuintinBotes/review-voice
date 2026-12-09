@@ -7,7 +7,7 @@ import type { ChangedFile, DiffResult } from './acquire.ts';
 import { gitFailure, topPathspecs, type ReviewScope } from './incremental.ts';
 import { parseHunks } from './hunks.ts';
 
-interface RawFile {
+export interface RawFile {
   filename: string;
   previous_filename?: string;
   status: string;
@@ -28,7 +28,7 @@ interface RawPull {
   labels?: unknown;
 }
 
-const STATUS: Record<string, ChangedFile['status']> = {
+export const STATUS: Record<string, ChangedFile['status']> = {
   added: 'added',
   modified: 'modified',
   removed: 'deleted',
@@ -38,7 +38,7 @@ const STATUS: Record<string, ChangedFile['status']> = {
 };
 
 /** Rebuilds a unified diff header from the per-file patches the API returns. */
-function toUnifiedDiff(file: RawFile): string {
+export function toUnifiedDiff(file: RawFile): string {
   const previous = file.previous_filename ?? file.filename;
   return [
     `diff --git a/${previous} b/${file.filename}`,

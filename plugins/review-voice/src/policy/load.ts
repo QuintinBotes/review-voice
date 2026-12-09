@@ -25,6 +25,8 @@ import {
   DEFAULT_DISCOVER_UPDATED_WITHIN_HOURS,
   DEFAULT_MAX_WAIT_MINUTES,
   DEFAULT_MIN_OWNED_SHARE,
+  DEFAULT_RISK_WEIGHTS,
+  RISK_FIGURES,
   defaultQueueConfig,
   defaultRelevanceConfig,
   QUEUE_SOURCES,
@@ -32,6 +34,7 @@ import {
   type QueueConfig,
   type QueueSource,
   type ReviewState,
+  type RiskWeights,
 } from '../queue/config.ts';
 import { defaultWatchConfig, MAX_REVIEW_TIMEOUT_MS, parseDuration, type WatchConfig } from '../watch/config.ts';
 import { DEFAULT_RETENTION, type RetentionConfig } from '../store/retention.ts';
@@ -250,7 +253,9 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   'runners.gemini': ['command', 'timeout_seconds', 'label', 'env_passthrough'],
   'runners.use': ['challenge', 'agent_authored_challenge'],
   verification: ['enabled', 'command', 'runner', 'family', 'name', 'timeout_seconds', 'drop_threshold', 'env_passthrough'],
-  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'claim_ttl_minutes', 'skip', 'relevance', 'wait_for_reviews_from'],
+  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'claim_ttl_minutes', 'skip', 'relevance', 'wait_for_reviews_from', 'rank'],
+  'queue.rank': ['weights'],
+  'queue.rank.weights': [...RISK_FIGURES],
   'queue.wait_for_reviews_from': ['logins', 'max_wait_minutes'],
   'queue.skip': ['authors', 'assigned_to', 'author_patterns', 'allow_bots_when_requested', 'drafts', 'approved_at_head_by', 'reviewed_at_head_by'],
   'queue.skip.approved_at_head_by': ['logins', 'sources'],
@@ -906,6 +911,32 @@ function readVerdictPolicy(block: Record<string, unknown> | null, result: Loaded
 const TEAM = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
+ * `queue.rank.weights` (#593 part c): one number of zero or more per figure.
+ * A bad value keeps that figure's default and says so; weights that are all
+ * zero would rank nothing, so the defaults stand in for them.
+ */
+function readRiskWeights(value: unknown, warnings: string[]): RiskWeights {
+  const weights = { ...DEFAULT_RISK_WEIGHTS };
+  if (value === undefined) return weights;
+  const block = section(value, 'queue.rank.weights', warnings);
+  if (block === null) {
+    warnings.push('queue.rank.weights must be a mapping of figures to numbers; using the default weights.');
+    return weights;
+  }
+  for (const figure of RISK_FIGURES) {
+    const weight = block[figure];
+    if (weight === undefined) continue;
+    if (typeof weight === 'number' && Number.isFinite(weight) && weight >= 0) weights[figure] = weight;
+    else warnings.push(`queue.rank.weights.${figure} must be a number of zero or more; using ${DEFAULT_RISK_WEIGHTS[figure]}.`);
+  }
+  if (RISK_FIGURES.every((figure) => weights[figure] === 0)) {
+    warnings.push('queue.rank.weights are all zero; using the default weights.');
+    return { ...DEFAULT_RISK_WEIGHTS };
+  }
+  return weights;
+}
+
+/**
  * The `queue:` block. A value of the wrong shape keeps the default and says
  * so; a bad entry in a list is dropped and named.
  */
@@ -983,6 +1014,12 @@ function readQueue(block: Record<string, unknown> | null, result: LoadedConfig):
       }
       queue.waitForReviewsFrom = { logins: waitLogins, maxWaitMinutes: valid ? minutes : DEFAULT_MAX_WAIT_MINUTES };
     }
+  }
+
+  if (block['rank'] !== undefined) {
+    const rank = section(block['rank'], 'queue.rank', result.warnings);
+    if (rank === null) result.warnings.push('queue.rank must be a mapping; ignoring it, so the queue stays oldest first.');
+    else queue.rank = { weights: readRiskWeights(rank['weights'], result.warnings) };
   }
 
   if (block['skip'] === undefined) return;

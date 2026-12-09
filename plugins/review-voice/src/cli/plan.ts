@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { productionChange, resolvePlan, MODES, type Mode, type RequestedMode } from '../review/plan.ts';
+import { productionChange, resolvePlanByLabel, MODES, type RequestedMode } from '../review/plan.ts';
 import type { Authorship } from '../review/authorship.ts';
 import { DIFF_LANE, eligibleLanes } from '../review/lanes.ts';
 import { hasLabel, manifestLabels } from '../review/labels.ts';
@@ -43,9 +43,9 @@ export async function planCommand(argv: string[]): Promise<number> {
   const labels = manifestLabels(manifest);
   const auto = requested === undefined && (config?.costMode.mode ?? 'auto') === 'auto';
   const byLabel = auto ? config?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : undefined;
-  const planFor = (mode: RequestedMode) =>
-    resolvePlan({
-      requested: mode,
+  const plan = resolvePlanByLabel(
+    {
+      requested: (requested ?? config?.costMode.mode ?? 'auto') as RequestedMode,
       models: config?.costMode.models ?? {},
       ...change,
       complexity,
@@ -54,13 +54,9 @@ export async function planCommand(argv: string[]): Promise<number> {
       reproductionConfigured: config !== null && config.reproduction.enabled && config.reproduction.runners.length > 0,
       runners: config?.runners,
       authorship,
-    });
-  let plan = planFor((requested ?? config?.costMode.mode ?? 'auto') as RequestedMode);
-  if (byLabel !== undefined && MODE_RANK[byLabel.mode] > MODE_RANK[plan.mode]) {
-    const chosen = plan.mode;
-    plan = planFor(byLabel.mode);
-    plan.reason = `label ${byLabel.label} raises auto's ${chosen} to ${byLabel.mode} (review.mode_by_label)`;
-  }
+    },
+    byLabel,
+  );
   console.log(JSON.stringify(plan, null, 2));
   return 0;
 }
@@ -86,9 +82,6 @@ export async function lanesCommand(argv: string[]): Promise<number> {
   console.log(JSON.stringify(lanes, null, 2));
   return 0;
 }
-
-/** Cheapest to most thorough, so a label can be compared with auto's choice. */
-const MODE_RANK: Record<Mode, number> = { fast: 0, standard: 1, thorough: 2 };
 
 /** Entries in one list of the manifest's `structure` block, which is untrusted JSON: 0 when the block or key is missing or not a list. */
 function structureEntries(structure: unknown, key: string): number {

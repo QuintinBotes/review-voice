@@ -226,6 +226,8 @@ queue:                               # ADR 0026
   wait_for_reviews_from:             # #593; WAITING until one of these reviews the head
     logins: ['some-review-bot[bot]']
     max_wait_minutes: 90             # after the head commit's committer date; then waited-out
+  rank:                              # #593; ranks REVIEW entries by risk instead of age
+    weights: { lines: 1, decision_points: 1, sensitive_paths: 2, removed_controls: 2, age_days: 0.5 }
 
 watch:                               # ADR 0027
   workspace: ~/.local/share/review-voice/clones   # default: <dataDir>/clones
@@ -318,7 +320,7 @@ note, and the review goes on.
 review-voice queue [--json] [--source S]... [--max N] [--settled] [--report] [--include-claimed]
 ```
 
-Lists `QueueEntry` rows, oldest first, one per line (or a JSON array). It reads
+Lists `QueueEntry` rows, oldest first (by risk with `queue.rank`), one per line (or a JSON array). It reads
 GitHub search and the local store. It writes nothing.
 
 With `queue.wait_for_reviews_from`, an entry that would be reviewed but has no
@@ -341,6 +343,30 @@ one request each (ADR 0048). Another login's run in progress that started inside
 own run is no claim, and a run at an older head is not read. `--include-claimed`
 lists a claimed entry as `REVIEW` noted `claimed-by <login>`. A failed read is
 no claim: the entry is `REVIEW` noted `claims not read`, and the pass goes on.
+
+With `queue.rank`, each `REVIEW` entry reads its file list with patches once
+(one paginated request, at most 300 files) and the pass orders them by a risk
+score instead of age, so `max_per_pass` cuts the least risky. The score adds,
+for each figure, its weight times the figure over its scale (capped at 1),
+over the sum of the weights: production lines changed (scale 150, as `auto`
+counts them), decision points added (`review.human_review.max_decision_points`),
+sensitive paths (3), removed controls (3) and age in days (14). Equal scores
+fall to repository and number; every other entry follows the ranked ones. The
+line adds the score, the mode `plan` would choose (with `review.mode` and
+`review.mode_by_label`) and the lenses the base branch's `.review-voice/lenses`
+would select, read once per repository and branch; the parts follow on the next
+line:
+
+```
+REVIEW acme/api#812 1a2b3c4 @alice [requested] risk 0.41 thorough lenses: authz-checks
+  182 production lines +0.15, 1 decision points +0.00, 1 sensitive paths +0.10, 1 removed controls +0.10, 1 days old +0.01
+```
+
+No model is called. Max reach is left out of the score: `score` measures it
+from the head tree with a search per changed symbol, which the queue does not
+have. A file list that cannot be read ranks on age alone, noted
+`files not read`. Weights are numbers of zero or more; a bad one warns and keeps
+its default, and all zero falls back to the defaults.
 
 ### `watch`
 

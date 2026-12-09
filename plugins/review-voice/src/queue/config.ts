@@ -61,6 +61,14 @@ export interface RelevanceConfig {
   discover?: { updatedWithinHours: number; maxPulls: number };
 }
 
+/** The figures `queue.rank.weights` weighs (#593 part c). */
+export const RISK_FIGURES = ['lines', 'decision_points', 'sensitive_paths', 'removed_controls', 'age_days'] as const;
+export type RiskFigure = (typeof RISK_FIGURES)[number];
+export type RiskWeights = Record<RiskFigure, number>;
+
+/** Removed controls and sensitive paths weigh double; age only breaks near ties. */
+export const DEFAULT_RISK_WEIGHTS: RiskWeights = { lines: 1, decision_points: 1, sensitive_paths: 2, removed_controls: 2, age_days: 0.5 };
+
 export interface QueueConfig {
   sources: QueueSource[];
   /** `org/slug`; each adds a `team` search. */
@@ -80,6 +88,12 @@ export interface QueueConfig {
    * Absent means off.
    */
   waitForReviewsFrom?: { logins: string[]; maxWaitMinutes: number };
+  /**
+   * Rank what this pass would review by a risk score instead of age, with the
+   * planned mode and lenses beside each entry (#593 part c). Absent means off:
+   * oldest first, and no file list is read.
+   */
+  rank?: { weights: RiskWeights };
 }
 
 export const DEFAULT_MAX_WAIT_MINUTES = 90;

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `queue.rank` ranks what a pass would review by risk instead of age: one read
+  of each entry's file list with patches gives a score from production lines,
+  decision points, sensitive paths, removed controls and age, weighted by
+  `queue.rank.weights` (bad weights warn and keep their defaults), with the
+  parts printed under each entry beside the mode a review would plan and the
+  lenses it would select. No model is called; max reach is left out, as it
+  needs the head tree. Ties fall to repository and number. Off by default
+  (#593, ADR 0038 amendment).
 - Team lenses: versioned checklists under `.review-voice/lenses/` with trigger
   frontmatter (paths, added-line patterns, labels, structural signals) and an
   optional semgrep or fixed-string precheck (semgrep only with
