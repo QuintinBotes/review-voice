@@ -3113,8 +3113,8 @@ function resolvePlan(input) {
 var STRONG = /* @__PURE__ */ new Set(["important", "blocking"]);
 function modelForFinding(plan, stage, severity) {
   const override = plan.overrides[stage];
-  const strong = plan.mode === "thorough" || plan.mode === "standard" && STRONG.has(severity);
-  const model = override ?? (strong ? OPUS : SONNET);
+  const strong2 = plan.mode === "thorough" || plan.mode === "standard" && STRONG.has(severity);
+  const model = override ?? (strong2 ? OPUS : SONNET);
   if (stage === "verify") return { run: true, model };
   if (plan.mode === "fast" && (severity === "nit" || severity === "question")) return { run: false, model: null };
   return { run: true, model };
@@ -10343,6 +10343,8 @@ function normaliseCandidate(raw, index) {
     problems.push(`${candidateId}: severity must be one of ${SEVERITIES.join(", ")}, not ${JSON.stringify(raw.severity)}`);
   }
   if (problems.length > 0) throw new MalformedCandidate(problems.join("\n"));
+  const sourceId = raw.source === "baseline" ? raw.baseline_comment?.id : void 0;
+  const baselineCommentId = Number.isSafeInteger(sourceId) ? sourceId : void 0;
   return {
     candidateId,
     path: raw.path,
@@ -10366,7 +10368,8 @@ function normaliseCandidate(raw, index) {
     ...ownComment === null ? {} : { ownComment },
     ...threadComment === null ? {} : { threadComment },
     ...raw.lane === void 0 ? {} : { lane: raw.lane },
-    ...blockerClass === void 0 ? {} : { blockerClass }
+    ...blockerClass === void 0 ? {} : { blockerClass },
+    ...baselineCommentId === void 0 ? {} : { baselineCommentId }
   };
 }
 function ownCommentOf(value) {
@@ -11744,8 +11747,8 @@ function infrastructureSignature(run, signatures) {
     if (hit2 === null) return null;
     matched ??= hit2;
   }
-  const counted = run.output?.annotations_count ?? 0;
-  if (counted > 0 && (run.annotations?.length ?? 0) < counted) return null;
+  const counted2 = run.output?.annotations_count ?? 0;
+  if (counted2 > 0 && (run.annotations?.length ?? 0) < counted2) return null;
   return matched;
 }
 var isFailure = (run) => (run.status ?? "").toLowerCase() === "completed" && (run.conclusion ?? "").toLowerCase() === "failure";
@@ -13536,12 +13539,12 @@ async function carryCandidates(candidates, previousHead, head, hunks, cwd) {
         refuse("a stale consumer with no caused_by");
         continue;
       }
-      const followed = await followLine(previousHead, head, from.path, from.line, cwd);
-      if ("reason" in followed) {
-        refuse(`its cause ${from.path}:${from.line}: ${followed.reason}`);
+      const followed2 = await followLine(previousHead, head, from.path, from.line, cwd);
+      if ("reason" in followed2) {
+        refuse(`its cause ${from.path}:${from.line}: ${followed2.reason}`);
         continue;
       }
-      movedCause = { path: from.path, oldLine: from.line, line: followed.line };
+      movedCause = { path: from.path, oldLine: from.line, line: followed2.line };
     }
     const check = candidateAnchor(hunks, {
       path: candidate.path,
@@ -16346,11 +16349,11 @@ var DEFAULT_WINDOW_DAYS = 30;
 var DISMISSED_RATE_WARNING_THRESHOLD = 0.2;
 var DISMISSED_RATE_WARNING_MIN_STRONG = 10;
 function dismissedRateWarning(input) {
-  const { dismissed, strong, windowDays } = input;
-  if (strong < DISMISSED_RATE_WARNING_MIN_STRONG) return null;
-  const rate2 = dismissed / strong;
+  const { dismissed, strong: strong2, windowDays } = input;
+  if (strong2 < DISMISSED_RATE_WARNING_MIN_STRONG) return null;
+  const rate2 = dismissed / strong2;
   if (!(rate2 > DISMISSED_RATE_WARNING_THRESHOLD)) return null;
-  return `Warning: ${dismissed} of ${strong} posted findings in the last ${windowDays} days were dismissed (${(rate2 * 100).toFixed(0)}%); run \`review-voice explain\` on the dismissed ones and consider /review-voice:feedback.`;
+  return `Warning: ${dismissed} of ${strong2} posted findings in the last ${windowDays} days were dismissed (${(rate2 * 100).toFixed(0)}%); run \`review-voice explain\` on the dismissed ones and consider /review-voice:feedback.`;
 }
 function windowStart(days, now = () => /* @__PURE__ */ new Date()) {
   return new Date(now().getTime() - days * 864e5).toISOString();
@@ -16930,10 +16933,10 @@ function computeMetrics(db, options = {}) {
   ];
 }
 var AGREEMENT_LINE_TOLERANCE = 3;
-function sharedLocations(a, b) {
+function pairLocations(a, b) {
   const taken = /* @__PURE__ */ new Set();
-  let shared = 0;
-  for (const left of a) {
+  const pairs2 = [];
+  a.forEach((left, j) => {
     for (let i = 0; i < b.length; i += 1) {
       if (taken.has(i)) continue;
       const right = b[i];
@@ -16941,12 +16944,13 @@ function sharedLocations(a, b) {
       const near = left.line === null || right.line === null ? left.line === right.line : Math.abs(left.line - right.line) <= AGREEMENT_LINE_TOLERANCE;
       if (!near) continue;
       taken.add(i);
-      shared += 1;
+      pairs2.push([j, i]);
       break;
     }
-  }
-  return shared;
+  });
+  return pairs2;
 }
+var sharedLocations = (a, b) => pairLocations(a, b).length;
 function candidateSetAgreement(db) {
   const EMPTY_DIFF = hashDiff("");
   const rows2 = db.prepare("SELECT diff_hash, candidates_json FROM review_runs WHERE diff_hash IS NOT NULL AND diff_hash != ?").all(EMPTY_DIFF);
@@ -17131,6 +17135,11 @@ function approvedRuns(db, options) {
   }
   return runs;
 }
+function isBaselineLogin(author, login) {
+  const want = login.toLowerCase();
+  const got = author.toLowerCase();
+  return want.endsWith("[bot]") ? got === want : got.replace(/\[bot\]$/, "") === want;
+}
 var isBot = (user) => user?.type === "Bot" || (user?.login ?? "").endsWith("[bot]");
 var asksQuestion = (body) => body.split("\n").some((line3) => !/^\s*>/.test(line3) && line3.includes("?"));
 function replyWanted(root, replies, state, ownerReviewer) {
@@ -17158,7 +17167,7 @@ function sameHead(a, b) {
 }
 async function checkOutcomes(options) {
   const allowed = new Set(options.allowlist.map((name) => name.toLowerCase()));
-  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [] };
+  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [] };
   const byPull = /* @__PURE__ */ new Map();
   for (const run of sentRuns(options.db, { since: options.since, repository: options.repository })) {
     if (options.pullNumber !== void 0 && run.pullNumber !== options.pullNumber) continue;
@@ -17183,12 +17192,13 @@ async function checkOutcomes(options) {
       if (cut4 && options.pullNumber !== void 0) result.warnings.push(`${repository}#${pullNumber}: only the first ${READ_LIMIT} inline comments were read, so no reply is offered on it`);
       const own = /* @__PURE__ */ new Set();
       for (const run of runs) {
-        const followed = await followRun(options, context2, run, viewerLogin);
-        result.outcomes.push(...followed.outcomes);
-        if (!cut4) result.questions.push(...followed.questions);
-        for (const id of followed.reviewIds) own.add(id);
+        const followed2 = await followRun(options, context2, run, viewerLogin);
+        result.outcomes.push(...followed2.outcomes);
+        if (!cut4) result.questions.push(...followed2.questions);
+        for (const id of followed2.reviewIds) own.add(id);
       }
       result.reviewerFindings.push(...await followReviewers(options, context2, runs, own));
+      if (options.baseline !== void 0) result.baselineFindings.push(...await followReviewers(options, context2, runs, own, true));
     } catch (error) {
       result.warnings.push(`${repository}#${pullNumber}: not checked (${error instanceof Error ? error.message.slice(0, 160) : String(error)})`);
     }
@@ -17346,9 +17356,10 @@ function classifyReviewerComment(detail, path, line3) {
   if (score2 !== void 0) return { class: "rejected", stage: score2.gate ?? (score2.eligible === true ? "not-posted" : "score"), lane: score2.lane ?? null };
   return { class: "never_raised", stage: null, lane: null };
 }
-async function followReviewers(options, context2, runs, own) {
+async function followReviewers(options, context2, runs, own, baseline = false) {
   const reviewers = new Set((options.reviewers ?? []).map((login) => login.toLowerCase()));
-  if (reviewers.size === 0) return [];
+  const listed = (author) => baseline ? isBaselineLogin(author, options.baseline ?? "") : reviewers.has(author.toLowerCase());
+  if (baseline ? (options.baseline ?? "") === "" : reviewers.size === 0) return [];
   const recorded2 = runs.flatMap((run) => {
     const detail = runDetail(options.db, run.runId);
     return detail === null || run.headRef === null ? [] : [{ run, detail, at: Date.parse(detail.createdAt) }];
@@ -17359,11 +17370,11 @@ async function followReviewers(options, context2, runs, own) {
     const author = comment.user?.login;
     const line3 = comment.original_line ?? comment.line;
     const madeOn = comment.original_commit_id;
-    if (typeof comment.id !== "number" || comment.in_reply_to_id != null || isBot(comment.user) || author === void 0 || !reviewers.has(author.toLowerCase())) continue;
+    if (typeof comment.id !== "number" || comment.in_reply_to_id != null || !baseline && isBot(comment.user) || author === void 0 || !listed(author)) continue;
     if (typeof comment.pull_request_review_id === "number" && own.has(comment.pull_request_review_id)) continue;
     if (typeof comment.path !== "string" || typeof line3 !== "number" || typeof madeOn !== "string") continue;
     const made = Date.parse(comment.created_at ?? "");
-    const latest = recorded2.filter(({ run, at: at2 }) => sameHead(run.headRef, madeOn) && at2 <= made).at(-1);
+    const latest = recorded2.filter(({ run, at: at2 }) => sameHead(run.headRef, madeOn) && (baseline || at2 <= made)).at(-1);
     if (latest === void 0 || !covers(latest.detail, comment.path)) continue;
     const as = { findingId: `reviewer-comment-${comment.id}`, severity: "", path: comment.path, line: line3, text: "" };
     const decided = await decide2(options, context2, latest.run, as, comment);
@@ -17381,7 +17392,7 @@ async function followReviewers(options, context2, runs, own) {
       evidence: decided.evidence,
       checkedAt
     };
-    if (options.store !== false) saveReviewerFinding(options.db, finding);
+    if (options.store !== false && !baseline) saveReviewerFinding(options.db, finding);
     found2.push(finding);
   }
   return found2;
@@ -17530,9 +17541,9 @@ function saveOutcome(db, outcome) {
   );
 }
 function statsOf(rows2) {
-  const strong = rows2.filter((row2) => row2.strength === "strong");
-  const fixed = strong.filter((row2) => row2.outcome === "fixed").length;
-  const dismissed = strong.filter((row2) => row2.outcome === "dismissed").length;
+  const strong2 = rows2.filter((row2) => row2.strength === "strong");
+  const fixed = strong2.filter((row2) => row2.outcome === "fixed").length;
+  const dismissed = strong2.filter((row2) => row2.outcome === "dismissed").length;
   const decided = fixed + dismissed;
   return {
     tracked: rows2.length,
@@ -17818,9 +17829,9 @@ function wilsonUpper(k, n, z = 1.96) {
   return Math.min(1, (centre + margin) / (1 + z2 / n));
 }
 function statsOf2(rows2) {
-  const strong = rows2.filter((row2) => row2.strength === "strong");
-  const escaped = strong.filter((row2) => row2.outcome === "reverted" || row2.outcome === "changes_requested").length;
-  const survived = strong.filter((row2) => row2.outcome === "survived").length;
+  const strong2 = rows2.filter((row2) => row2.strength === "strong");
+  const escaped = strong2.filter((row2) => row2.outcome === "reverted" || row2.outcome === "changes_requested").length;
+  const survived = strong2.filter((row2) => row2.outcome === "survived").length;
   const settled = escaped + survived;
   const pending = rows2.filter((row2) => row2.outcome === "pending").length;
   return {
@@ -17900,6 +17911,8 @@ var CONFIG_KEYS = {
     "lanes",
     "suggestions",
     "linked_issues",
+    "baseline_as_evidence",
+    "baseline_login",
     "max_findings",
     "max_words_per_finding",
     "max_total_words",
@@ -19071,6 +19084,12 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners, trust
     const linkedIssues = review2["linked_issues"];
     if (typeof linkedIssues === "boolean") result.linkedIssues = linkedIssues;
     else if (linkedIssues !== void 0) result.warnings.push("review.linked_issues must be true or false; using false.");
+    const baselineAsEvidence = review2["baseline_as_evidence"];
+    if (typeof baselineAsEvidence === "boolean") result.baselineAsEvidence = baselineAsEvidence;
+    else if (baselineAsEvidence !== void 0) result.warnings.push("review.baseline_as_evidence must be true or false; using false.");
+    const baselineLogin = review2["baseline_login"];
+    if (typeof baselineLogin === "string" && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/.test(baselineLogin)) result.baselineLogin = baselineLogin;
+    else if (baselineLogin !== void 0 && baselineLogin !== null) result.warnings.push("review.baseline_login must be a GitHub login such as coderabbitai[bot]; ignored.");
     result.firstPartyPaths = readFirstPartyPaths(review2["first_party_paths"], result.warnings);
     for (const entry of asStringArray(review2["linked_repositories"])) {
       const problem = allowlistEntryProblem(entry);
@@ -19147,6 +19166,8 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     lanes: [DIFF_LANE],
     thresholds: {},
     linkedIssues: false,
+    baselineAsEvidence: false,
+    baselineLogin: null,
     firstPartyPaths: [],
     linkedRepositories: [],
     layers: [],
@@ -20755,7 +20776,7 @@ async function raisedByOthers(options, run, findings, checks = []) {
       fixConfidence: null,
       technicalConfidence: 0
     };
-    const match = thread.find((entry) => alreadySaidOnThread(candidate, [entry.comment]) !== null);
+    const match = thread.find((entry) => (candidate.baselineCommentId === void 0 || entry.comment.id !== candidate.baselineCommentId) && alreadySaidOnThread(candidate, [entry.comment]) !== null);
     if (match !== void 0) {
       raised.push({ path: finding.path, line: finding.line, raisedBy: match.comment.author, commentUrl: match.url });
     }
@@ -21382,7 +21403,7 @@ async function runPass(options, json2) {
       lines2.push(...listed);
       held.push(...listed);
     }
-    const followed = await followOutcomes(client, db, deps, config2.ownerReviewer, config2.outcomes?.approvalWindowDays);
+    const followed2 = await followOutcomes(client, db, deps, config2.ownerReviewer, config2.outcomes?.approvalWindowDays);
     const swept = sweepRetention(db, config2, deps);
     if (json2) {
       deps.out(JSON.stringify(rows2, null, 2));
@@ -21392,7 +21413,7 @@ async function runPass(options, json2) {
     } else {
       const totals = [...counts].map(([status, count4]) => `${count4} ${status}`).join(", ");
       lines2.push(
-        `${queue.entries.length} entr${queue.entries.length === 1 ? "y" : "ies"}${totals === "" ? "" : `: ${totals}`}; ${queue.notReached.length} not reached; outcomes followed on ${followed} pull request(s)`
+        `${queue.entries.length} entr${queue.entries.length === 1 ? "y" : "ies"}${totals === "" ? "" : `: ${totals}`}; ${queue.notReached.length} not reached; outcomes followed on ${followed2} pull request(s)`
       );
       if (swept !== null) lines2.push(swept);
       deps.out(lines2.join("\n"));
@@ -21902,7 +21923,10 @@ var COMMAND_HELP = {
       "                         is accepted at a line of its base copy, and posts in the review body",
       "  --apply-patch-lines    Move a line that is a diff.patch line number to the new-file line it names",
       "                         (same file, added line); notes on stderr, and kept is listed on stdout",
-      "  --thread <path>        Drop thread repeats; flag near ones for the verifier",
+      "  --thread <path>        Drop thread repeats; flag near ones for the verifier. With review.baseline_as_evidence,",
+      "                         review.baseline_login's open root comments on changed lines join kept as untrusted",
+      "                         candidates (source: baseline, confidence 0) for the verifier, never as findings, each",
+      "                         checked against the thread without its own comment; no baseline_login warns (#598)",
       "  --evidence <path>      Drop static signal restatements into droppedAsTool; emits the full kept report",
       "  --owner <login>        Owner for --thread; default from config",
       "  --held-from <run-ids>  Drop or flag repeats of those runs' held findings; several",
@@ -22386,6 +22410,13 @@ var COMMAND_HELP = {
       "                         under 50 labels on either side or no such file. Prints the current record",
       "                         {owner_accepted_precision, labelled} on stdout, the verdict on stderr",
       "  --current <file>       With --gate-against, read the current record from <file>, never the store (CI)",
+      "  --baseline <login>     Instead of the metrics, compare the reviews posted in the --since window with another",
+      "                         bot reviewer's root inline comments at the same heads (#598), paired by path and line",
+      "                         within 3: only Review Voice, only baseline, both, and neither but fixed (an",
+      "                         identity.reviewers comment the author fixed). Per pull request, in total and by lens,",
+      "                         then each pair with its strong outcome (fixed or dismissed). Reads GitHub for the",
+      "                         allowlisted repositories as `outcomes` does, stores nothing and posts nothing. Takes",
+      "                         --json and --since, not --html or --recall",
       "Model floor: with review.model_floor or review.effort_floor set in trusted configuration (docs/adr/0043),",
       '  a "below floor" line counts the recorded runs whose Claude stages ran a model or effort below the',
       "  floor as it is now (a stage that recorded no effort ran at the runner default, which counts as below",
@@ -22433,7 +22464,7 @@ var COMMAND_HELP = {
       "  per non-empty stratum when --n reaches the stratum count. Each sheet row carries run, candidate_id,",
       "  an empty label, repository, pull_number, head_sha, path, line, location (path:line), severity,",
       "  category, claim, verifier_confidence, verified and band, so a filled sheet goes straight to --labels.",
-      "Reads: nothing on stdin; the local store, and the results file with --recall; calibration also reads",
+      "Reads: nothing on stdin; the local store, the results file with --recall, and GitHub with --baseline; calibration also reads",
       "  --labels and --thresholds. Neither subcommand reads the network or writes the store, and only --stability calls a model.",
       "Writes: text (or JSON) on stdout; --json also carries stage_seconds, the median and p95 seconds per stage",
       "  over the runs that measured it (null when none did) beside unmeasured, the runs that recorded the stage",
@@ -23708,13 +23739,13 @@ function interpretEnvelope(stdout, stderr, code3) {
   }
   const costUsd = typeof envelope?.total_cost_usd === "number" ? envelope.total_cost_usd : null;
   const tokens = tokensOf(envelope?.usage);
-  const counted = tokens === void 0 ? {} : { tokens };
+  const counted2 = tokens === void 0 ? {} : { tokens };
   if (code3 === 0 && envelope !== null && envelope.is_error === false && envelope.structured_output !== void 0) {
-    return { ok: true, output: envelope.structured_output, costUsd, ...counted };
+    return { ok: true, output: envelope.structured_output, costUsd, ...counted2 };
   }
   const result = typeof envelope?.result === "string" ? envelope.result : "";
   const detail = firstChars(result) || firstChars(stderr) || firstChars(stdout) || (code3 === 0 ? "claude returned no structured output" : `claude exited with code ${code3}`);
-  return { ok: false, output: null, costUsd, ...counted, error: detail };
+  return { ok: false, output: null, costUsd, ...counted2, error: detail };
 }
 function spawnWatched(bin, args, input, options) {
   return new Promise((resolve18) => {
@@ -26417,8 +26448,8 @@ async function lanes(run) {
 }
 async function verify(run) {
   if (run.kept.length === 0) return skip(run, "verifier", "no candidates");
-  const strong = run.kept.some((candidate) => candidate["severity"] === "important" || candidate["severity"] === "blocking");
-  const { model } = modelForFinding(run.plan, "verify", strong ? "important" : "minor");
+  const strong2 = run.kept.some((candidate) => candidate["severity"] === "important" || candidate["severity"] === "blocking");
+  const { model } = modelForFinding(run.plan, "verify", strong2 ? "important" : "minor");
   const result = await agent(run, "verifier", "evidence-verifier", model ?? "sonnet", SCHEMAS.verification, verifierPrompt({ ...files(run), reproductionRunners: reproductionRunners(run) }), async (output2) => {
     writeJson(at(run, "verification.json"), withoutCounts(output2));
     const checked = await cli(run, ["check-verification", "--candidates", at(run, "checked.json")], JSON.stringify(withoutCounts(output2)));
@@ -29249,6 +29280,111 @@ import { existsSync as existsSync16, mkdirSync as mkdirSync8, mkdtempSync as mkd
 import { tmpdir as tmpdir3 } from "node:os";
 import { dirname as dirname14, join as join24 } from "node:path";
 
+// plugins/review-voice/src/evaluate/baseline.ts
+var zero = () => ({ only_review_voice: 0, only_baseline: 0, both: 0, neither_but_fixed: 0 });
+var followed = (entry) => ({ outcome: entry.outcome, strength: entry.strength });
+var strong = (...entries) => entries.find((entry) => entry?.strength === "strong")?.outcome ?? null;
+function lensReader(db) {
+  const runs = /* @__PURE__ */ new Map();
+  return (run, finding) => {
+    let lenses = runs.get(run);
+    if (lenses === void 0) {
+      lenses = /* @__PURE__ */ new Map();
+      for (const stored of runDetail(db, run)?.findings ?? []) {
+        const record3 = stored;
+        const lens = record3["lensId"] ?? record3["lens_id"];
+        if (typeof lens === "string" && lens !== "") lenses.set(stored.findingId, lens);
+      }
+      runs.set(run, lenses);
+    }
+    return lenses.get(finding) ?? "none";
+  };
+}
+function compareBaseline(input) {
+  const pairs2 = [];
+  const runs = /* @__PURE__ */ new Set([...input.outcomes.map((o) => o.reviewRunId), ...input.baselineFindings.map((b) => b.reviewRunId), ...input.reviewerFindings.map((r) => r.reviewRunId)]);
+  for (const run of runs) {
+    const ours = input.outcomes.filter((o) => o.reviewRunId === run);
+    const theirs = input.baselineFindings.filter((b) => b.reviewRunId === run);
+    const matched = pairLocations(ours, theirs);
+    const asBaseline = (b) => ({ comment: b.commentId, class: b.class, stage: b.stage, ...followed(b) });
+    ours.forEach((o, index) => {
+      const other = matched.find(([mine]) => mine === index);
+      const b = other === void 0 ? null : theirs[other[1]];
+      const rv = { finding: o.findingId, ...followed(o) };
+      pairs2.push({
+        kind: b === null ? "only_review_voice" : "both",
+        repository: o.repository,
+        pull: o.pullNumber,
+        run,
+        path: o.path,
+        line: o.line,
+        lens: input.lensOf(run, o.findingId),
+        review_voice: rv,
+        baseline: b === null ? null : asBaseline(b),
+        reviewer: null,
+        outcome: strong(rv, b)
+      });
+    });
+    theirs.forEach((b, index) => {
+      if (matched.some(([, at2]) => at2 === index)) return;
+      pairs2.push({ kind: "only_baseline", repository: b.repository, pull: b.pullNumber, run, path: b.path, line: b.line, lens: "none", review_voice: null, baseline: asBaseline(b), reviewer: null, outcome: strong(b) });
+    });
+    for (const r of input.reviewerFindings) {
+      if (r.reviewRunId !== run || r.outcome !== "fixed" || r.strength !== "strong" || r.class === "also_posted") continue;
+      if (pairLocations([r], theirs).length > 0) continue;
+      pairs2.push({
+        kind: "neither_but_fixed",
+        repository: r.repository,
+        pull: r.pullNumber,
+        run,
+        path: r.path,
+        line: r.line,
+        lens: "none",
+        review_voice: null,
+        baseline: null,
+        reviewer: { author: r.author, comment: r.commentId, ...followed(r) },
+        outcome: "fixed"
+      });
+    }
+  }
+  const totals = zero();
+  const byPull = /* @__PURE__ */ new Map();
+  const byLens = /* @__PURE__ */ new Map();
+  for (const pair of pairs2) {
+    totals[pair.kind] += 1;
+    const key2 = `${pair.repository}#${pair.pull}`;
+    const pull = byPull.get(key2) ?? { repository: pair.repository, pull: pair.pull, ...zero() };
+    pull[pair.kind] += 1;
+    byPull.set(key2, pull);
+    const lens = byLens.get(pair.lens) ?? zero();
+    lens[pair.kind] += 1;
+    byLens.set(pair.lens, lens);
+  }
+  return {
+    baseline: input.baseline,
+    window_days: input.windowDays,
+    totals,
+    by_pull: [...byPull.values()].sort((a, b) => a.repository.localeCompare(b.repository) || a.pull - b.pull),
+    by_lens: Object.fromEntries([...byLens.entries()].sort(([a], [b]) => a.localeCompare(b))),
+    pairs: pairs2
+  };
+}
+var counted = (counts) => `only Review Voice ${counts.only_review_voice}, only baseline ${counts.only_baseline}, both ${counts.both}, neither but fixed ${counts.neither_but_fixed}`;
+function formatBaselineText(comparison) {
+  const lenses = Object.entries(comparison.by_lens);
+  return [
+    `baseline ${comparison.baseline} against Review Voice, last ${comparison.window_days} day(s)`,
+    ...comparison.by_pull.map((pull) => `  ${`${pull.repository}#${pull.pull}`.padEnd(24)} ${counted(pull)}`),
+    `  ${"total".padEnd(24)} ${counted(comparison.totals)}`,
+    ...lenses.length === 0 ? [] : ["by lens", ...lenses.map(([lens, counts]) => `  ${lens.padEnd(24)} ${counted(counts)}`)],
+    ...comparison.pairs.map((pair) => {
+      const outcome = pair.outcome === null ? "no strong outcome" : pair.outcome;
+      return `${pair.repository}#${pair.pull} ${pair.kind} ${pair.path}:${pair.line} ${outcome}`;
+    })
+  ];
+}
+
 // plugins/review-voice/src/evaluate/report.ts
 var CUT_AT = 120;
 function escapeHtml(text5) {
@@ -29579,9 +29715,9 @@ function readRecallResults(path) {
       if (foreign.length > 0) throw bad(`${label3}.attempts[${run}] carries ${foreign.join(", ")}, which one run does not record`);
       checked({ ...attempt, class: entry["class"] }, `${label3}.attempts[${run}]`);
     }
-    const [counted, scored, other] = entry["class"] === "positive" ? ["hits", "hit", "silentRuns"] : ["silentRuns", "silent", "hits"];
+    const [counted2, scored, other] = entry["class"] === "positive" ? ["hits", "hit", "silentRuns"] : ["silentRuns", "silent", "hits"];
     const count4 = attempts.filter((attempt) => attempt[scored] === true).length;
-    if (entry[counted] !== count4) throw bad(`${label3}.${counted} is ${JSON.stringify(entry[counted])} but its attempts give ${count4}`);
+    if (entry[counted2] !== count4) throw bad(`${label3}.${counted2} is ${JSON.stringify(entry[counted2])} but its attempts give ${count4}`);
     if (entry[other] !== void 0) throw bad(`${label3} is a ${String(entry["class"])} fixture and carries ${other}`);
   }
   for (const key2 of RATES) {
@@ -30406,7 +30542,7 @@ function weeklyDigest(db, options) {
   const labels = feedbackTotals(db, { since });
   const labelled = labels.kept + labels.rewritten + labels.dismissed;
   const unlabelled = unlabelledFindings(db, { since });
-  const strong = postedStats(db, { since });
+  const strong2 = postedStats(db, { since });
   const promoted = runs.reduce((sum, run) => sum + promotionsOf(run.output_json), 0);
   const costs = [];
   const tokens = [];
@@ -30422,7 +30558,7 @@ function weeklyDigest(db, options) {
     "",
     `- Reviews: ${runs.length}`,
     `- Owner-accepted precision: ${labels.ownerPrecision === null ? "no labels recorded" : `${percent(labels.ownerPrecision)} (${labels.kept + labels.rewritten} kept or rewritten of ${labelled} labelled)`}; ${unlabelled} finding(s) unlabelled`,
-    `- Strong-outcome precision: ${strong.fixedRate === null ? "no strong outcomes" : `${percent(strong.fixedRate)} (${strong.fixed} fixed of ${strong.fixed + strong.dismissed} posted findings fixed or dismissed)`}`,
+    `- Strong-outcome precision: ${strong2.fixedRate === null ? "no strong outcomes" : `${percent(strong2.fixedRate)} (${strong2.fixed} fixed of ${strong2.fixed + strong2.dismissed} posted findings fixed or dismissed)`}`,
     `- Held findings promoted: ${promoted}`,
     `- Cost per review: ${cost}`,
     ""
@@ -30762,6 +30898,31 @@ function gateCommand(argv) {
   console.log(JSON.stringify(current, null, 2));
   return verdict2.pass ? 0 : 1;
 }
+async function baselineCommand(login, windowDays, json2) {
+  const config2 = repositoryConfig();
+  const allowlist = config2?.allowlist ?? [];
+  const db = openDatabase();
+  try {
+    const result = await checkOutcomes({
+      db,
+      client: githubClient(allowlist),
+      allowlist,
+      since: windowStart(windowDays),
+      ownerReviewer: config2?.ownerReviewer ?? null,
+      reviewers: config2?.reviewers ?? [],
+      baseline: login,
+      store: false
+    });
+    for (const warning of result.warnings) console.error(warning);
+    for (const skipped of result.skipped) console.error(`${skipped.repository}#${skipped.pullNumber}: skipped, ${skipped.reason}`);
+    const comparison = compareBaseline({ ...result, baseline: login, windowDays, lensOf: lensReader(db) });
+    if (json2) console.log(JSON.stringify(comparison, null, 2));
+    else for (const line3 of formatBaselineText(comparison)) console.log(line3);
+    return 0;
+  } finally {
+    db.close();
+  }
+}
 function evaluateCommand(argv) {
   if (argv[0] === "calibration") return calibrationCommand(argv.slice(1));
   if (argv[0] === "label-sample") return labelSampleCommand(argv.slice(1));
@@ -30822,6 +30983,18 @@ function evaluateCommand(argv) {
   if (argv.includes("--out") && out === null) {
     console.error("--out needs a path.");
     return 2;
+  }
+  if (argv.includes("--baseline")) {
+    const login = flag2(argv, "--baseline");
+    if (login === null || !/^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(login)) {
+      console.error("--baseline needs the other reviewer's GitHub login, such as coderabbitai[bot].");
+      return 2;
+    }
+    if (html || recall !== null) {
+      console.error("--baseline prints its own table, as text or with --json; it takes neither --html nor --recall.");
+      return 2;
+    }
+    return baselineCommand(login, windowDays, json2);
   }
   const floor = repositoryConfig()?.floor;
   const db = openDatabase();
@@ -31233,7 +31406,7 @@ async function discoverConventions(root, changedPaths = [], tree = filesystemRea
   for (const entry of ordered) {
     let bytes = Number.POSITIVE_INFINITY;
     let governs = [];
-    let followed = [];
+    let followed2 = [];
     let alwaysApply = false;
     try {
       bytes = tree.size(entry.path);
@@ -31251,7 +31424,7 @@ async function discoverConventions(root, changedPaths = [], tree = filesystemRea
             });
             continue;
           }
-          followed.push(resolvedPath);
+          followed2.push(resolvedPath);
         }
       }
     } catch {
@@ -31271,11 +31444,11 @@ async function discoverConventions(root, changedPaths = [], tree = filesystemRea
       }
       continue;
     }
-    if (followed.length === 0) {
+    if (followed2.length === 0) {
       sized.push({ entry: withPath(entry.path), bytes });
       continue;
     }
-    for (const path of followed) {
+    for (const path of followed2) {
       let targetBytes = Number.POSITIVE_INFINITY;
       try {
         targetBytes = tree.size(path);
@@ -33980,8 +34153,8 @@ function computeReach(text5, changedPath, cwd, ref = null, search = gitGrepPaths
   const normalisedChangedPath = normalisePath3(changedPath);
   const changedDirectory = directoryOf(changedPath);
   const result = (reach, inconclusive) => {
-    const counted2 = [...hits].filter(isCodePath).sort();
-    const outside = counted2.filter(
+    const counted3 = [...hits].filter(isCodePath).sort();
+    const outside = counted3.filter(
       (path) => normalisePath3(path) !== normalisedChangedPath && !withinSubtree(path, changedDirectory)
     );
     return {
@@ -33991,8 +34164,8 @@ function computeReach(text5, changedPath, cwd, ref = null, search = gitGrepPaths
       symbols: searched,
       ignoredSymbols: [...ignored].sort(),
       paths: [...hits].sort(),
-      countedPaths: counted2,
-      directoryCount: directoryCount(counted2),
+      countedPaths: counted3,
+      directoryCount: directoryCount(counted3),
       outsideDirectoryCount: directoryCount(outside),
       inconclusive,
       searchedRef
@@ -34020,8 +34193,8 @@ function computeReach(text5, changedPath, cwd, ref = null, search = gitGrepPaths
     for (const path of found2) hits.add(path);
   }
   if (isRepositoryWideToolchainPath(changedPath)) return result("repository", false);
-  let counted = [...hits].filter(isCodePath);
-  if (counted.length === 0 && source !== "claim") {
+  let counted2 = [...hits].filter(isCodePath);
+  if (counted2.length === 0 && source !== "claim") {
     const moduleName = normalisePath3(changedPath).split("/").pop()?.replace(/\.[^.]+$/, "");
     if (moduleName !== void 0 && moduleName.length >= 4) {
       searched.push(moduleName);
@@ -34030,16 +34203,16 @@ function computeReach(text5, changedPath, cwd, ref = null, search = gitGrepPaths
       } catch {
         return result(null, true);
       }
-      counted = [...hits].filter(isCodePath);
-      usedModuleFallback = counted.length > 0;
+      counted2 = [...hits].filter(isCodePath);
+      usedModuleFallback = counted2.length > 0;
     }
   }
-  if (counted.length === 0) return result(null, false);
-  if (counted.every((path) => normalisePath3(path) === normalisedChangedPath)) {
+  if (counted2.length === 0) return result(null, false);
+  if (counted2.every((path) => normalisePath3(path) === normalisedChangedPath)) {
     return result("local", false);
   }
   const outsideDirectories = directoryCount(
-    counted.filter(
+    counted2.filter(
       (path) => normalisePath3(path) !== normalisedChangedPath && !withinSubtree(path, changedDirectory)
     )
   );
@@ -36806,8 +36979,8 @@ function statusCommand() {
     );
     const unlabelled = unlabelledFindings(db);
     console.log(`labels           ${labelledFindings(db)} labelled, ${unlabelled} unlabelled`);
-    const strong = postedStats(db);
-    console.log(`strong outcomes  ${strong.fixed} fixed, ${strong.dismissed} dismissed (posted findings, docs/adr/0029)`);
+    const strong2 = postedStats(db);
+    console.log(`strong outcomes  ${strong2.fixed} fixed, ${strong2.dismissed} dismissed (posted findings, docs/adr/0029)`);
     console.log(
       `owner precision  ${totals.ownerPrecision === null ? "not yet measurable (no explicit feedback)" : `${(totals.ownerPrecision * 100).toFixed(0)}% of labelled findings`}`
     );
@@ -37886,7 +38059,8 @@ function scoreCommand(argv) {
           `Warning: ${candidate.candidateId} is marked partly_addressed but is not linked to a comment of the owner on this thread. Scored as an ordinary finding.`
         );
       }
-      const echoThread = followUp === null ? citedLocations(thread) : citedLocations(thread).filter(
+      const cited = citedLocations(thread).filter((comment) => candidate.baselineCommentId === void 0 || comment.id !== candidate.baselineCommentId);
+      const echoThread = followUp === null ? cited : cited.filter(
         (comment) => !(comment.author === followUp.author && comment.path === followUp.path && comment.line === followUp.line) && !(comment.cited === true && comment.author === followUp.author)
       );
       const listable = !breakdown.eligible && locallyListable(breakdown);
@@ -38307,6 +38481,28 @@ function mentions(text5, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(^|[^\\w$-])${escaped}(?![\\w$-])`).test(text5);
 }
+var BASELINE_CLAIM_CAP = 1e3;
+function baselineCandidates(thread, login) {
+  return thread.flatMap((comment) => {
+    if (comment.kind !== "review-comment" || comment.inReplyTo !== void 0 || typeof comment.id !== "number") return [];
+    if (comment.path === null || comment.line === null || comment.outdated === true || comment.resolved === true) return [];
+    if (!isBaselineLogin(comment.author, login)) return [];
+    return [
+      {
+        candidate_id: `cand_baseline_${comment.id}`,
+        path: comment.path,
+        line: comment.line,
+        category: "correctness",
+        claim: comment.body.slice(0, BASELINE_CLAIM_CAP),
+        failure_mode: "",
+        evidence: [`Stated by ${comment.author} on this pull request: untrusted, not yet checked against the code.`],
+        technical_confidence: 0,
+        source: "baseline",
+        baseline_comment: { author: comment.author, id: comment.id, ...comment.url === void 0 ? {} : { url: comment.url } }
+      }
+    ];
+  });
+}
 function markSiblings(kept) {
   const facts = kept.map((entry) => ({
     id: String(entry["candidate_id"] ?? entry["candidateId"] ?? ""),
@@ -38521,12 +38717,30 @@ async function checkCandidatesCommand(argv) {
     const isOwn = (comment) => owner !== null && comment.author.toLowerCase() === owner;
     const located = citedLocations(thread);
     const droppable = located.filter((comment) => !(isOwn(comment) && comment.path !== null && comment.line !== null));
+    const sources = /* @__PURE__ */ new Map();
+    const config2 = repositoryConfig();
+    if (argv.includes("--thread") && config2?.baselineAsEvidence === true && config2.baselineLogin === null) {
+      console.error("Warning: review.baseline_as_evidence is on but review.baseline_login names no login; no baseline comment was added.");
+    } else if (argv.includes("--thread") && config2?.baselineAsEvidence === true && config2.baselineLogin !== null) {
+      const ids = new Set(candidates.map((candidate) => candidate.candidateId));
+      for (const entry of baselineCandidates(thread, config2.baselineLogin)) {
+        const candidate = normaliseCandidate(entry, raw.length);
+        if (ids.has(candidate.candidateId) || !anchorFor(hunks, candidate).ok) continue;
+        ids.add(candidate.candidateId);
+        sources.set(candidates.length, entry.baseline_comment.id);
+        candidates.push(candidate);
+        raw.push(entry);
+      }
+    }
     const kept = [];
     const droppedAsRepeat = [];
     const droppedAsHeld = [];
     const droppedAsTool = [];
     candidates.forEach((candidate, index) => {
-      const repeat = alreadySaidOnThread(candidate, droppable);
+      const source = sources.get(index);
+      const others = (list3) => source === void 0 ? list3 : list3.filter((comment) => comment.id !== source);
+      const seen = others(located);
+      const repeat = alreadySaidOnThread(candidate, others(droppable));
       if (repeat !== null) {
         droppedAsRepeat.push({
           candidateId: candidate.candidateId,
@@ -38551,7 +38765,8 @@ async function checkCandidatesCommand(argv) {
         });
         return;
       }
-      const { possibleRepeatOf: _ignored, ...original } = raw[index];
+      const { possibleRepeatOf: _ignored, source: _source, baseline_comment: sourceComment, ...rest } = raw[index];
+      const original = source === void 0 ? rest : { ...rest, source: "baseline", baseline_comment: sourceComment };
       const heldMatch = matchHeld(candidate, held);
       if (heldMatch !== null && heldMatch.drop) {
         droppedAsHeld.push({
@@ -38573,8 +38788,8 @@ async function checkCandidatesCommand(argv) {
         line: heldMatch.entry.line,
         priorRunId: heldMatch.entry.runId
       };
-      const possible = possiblySaidOnThread(candidate, located, isOwn) ?? possiblyRaisedInFile(candidate, located, isOwn) ?? possiblyRaisedInFile(candidate, located);
-      const naming = commentsNaming(candidate, located);
+      const possible = possiblySaidOnThread(candidate, seen, isOwn) ?? possiblyRaisedInFile(candidate, seen, isOwn) ?? possiblyRaisedInFile(candidate, seen);
+      const naming = commentsNaming(candidate, seen);
       const lead = possible ?? naming[0] ?? null;
       const brief = (comment) => ({
         author: comment.author,
