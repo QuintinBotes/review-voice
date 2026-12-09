@@ -195,7 +195,9 @@ export async function buildQueue(queueDeps: QueueDeps): Promise<QueueResult> {
 
   // Ranked, the riskiest review first and every other entry after them;
   // otherwise oldest first. Ties fall to repository and number either way.
-  const order = (entry: QueueEntry): number => entry.risk?.score ?? -1;
+  // A review whose file list could not be read (mode null) comes before every
+  // scored one: its risk is unknown, so it fails toward review.
+  const order = (entry: QueueEntry): number => (entry.risk === undefined ? -1 : entry.risk.mode === null ? 2 : entry.risk.score);
   listed.sort(
     (a, b) =>
       (config.rank === undefined ? a.createdAt.localeCompare(b.createdAt) : order(b) - order(a)) ||

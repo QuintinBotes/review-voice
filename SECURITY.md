@@ -107,8 +107,9 @@ repository only, it creates one branch named `review-voice/policy-<id>`
 It never merges, dismisses reviews, resolves threads or sets a commit status.
 
 A team policy repository is read, never trusted by name: a fetched commit is
-used only when the merged pull request that introduced it has an approving
-review from `identity.policy_maintainers`, and its suppressions can never
+used only when it is the merge commit of a pull request into the pinned branch
+whose final head a member of `identity.policy_maintainers` approved, and that
+member wrote and committed none of its commits. Its suppressions can never
 reach the exempt categories (security, authorization, authentication, data
 integrity, trust boundary).
 

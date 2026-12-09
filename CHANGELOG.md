@@ -13,8 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `policy_ref` and `policy_maintainers`, read only from trusted configuration
   (the base commit, `--config`, `REVIEW_VOICE_CONFIG` or the Action input).
   `policy fetch`, run by the review driver and the slash command, reads its
-  `policies/` and `lenses/` at the resolved commit, and takes it only when a
-  maintainer approved the merged pull request that introduced it; otherwise
+  `policies/` and `lenses/` at the resolved commit, and takes it only when it
+  is the merge of a pull request into that branch whose final head a
+  maintainer who wrote none of it approved; otherwise
   the last approved commit stays. Its policies layer where locally approved
   ones did, its lenses join the repository's own (the repository's lens wins
   on an id clash), and the run records the commit. Exempt categories stay

@@ -34,18 +34,25 @@ code: a repository, pull requests and approving reviews.
   configuration and by the slash command's step 0, resolves the ref to a commit
   and reads `policies/` and `lenses/` at that commit through the read-only
   client and the contents endpoint, the read CODEOWNERS already uses. At most
-  200 files of 64 KiB, three directories deep. The snapshot is kept under the
+  200 files of 64 KiB, three directories deep; a fetch that reaches the file
+  cap says so. The snapshot is kept under the
   data directory; `current.json` names the repository, ref, commit, the pull
   request and the approving maintainer, and is replaced only once the files
   are written. `profiles/` is not read: there is no profile file format yet
   (0030 deferred per-reviewer profiles).
-- **Approval is a maintainer's review, verified when fetching.** The commit at
-  the ref counts as approved only if `GET /repos/{repo}/commits/{sha}/pulls`
-  names a merged pull request on which one of `policy_maintainers` (a team's
-  members read once) has a standing approving review, counted as GitHub counts
-  it and never the author's own. A commit pushed without a pull request, or
-  merged without such a review, is refused: the last approved snapshot stays
-  in use and the run says why. With none, no team policy applies.
+- **Approval is a maintainer's review of the merged code, verified when
+  fetching.** The commit at the ref counts as approved only if
+  `GET /repos/{repo}/commits/{sha}/pulls` names a merged pull request whose
+  `merge_commit_sha` is that commit and, when the ref is a branch, whose base
+  is that branch; containing the commit is not enough. On it, one of
+  `policy_maintainers` (a team's members read once) must have a standing
+  approving review, counted as GitHub counts it, whose `commit_id` is the pull
+  request's final head: an approval of an earlier head does not cover what was
+  pushed after it. Nobody who opened the pull request or authored or committed
+  one of its commits (`/pulls/{n}/commits`) can be that maintainer. A commit
+  pushed without a pull request, or merged without such a review, is refused:
+  the last approved snapshot stays in use and the run says why. With none, no
+  team policy applies.
 - **Layering.** The snapshot's `policies/*.yaml`, in the format `calibrate`
   writes (`scope`, `suppressed_patterns`, `suppressions`), are layered where
   the owner's approved policies were (0032), after the shipped baseline and
@@ -78,8 +85,9 @@ code: a repository, pull requests and approving reviews.
 
 - One merge in the policy repository reaches every reviewer on their next run,
   and every run records the commit it was held to.
-- A fetch costs three or four reads when nothing changed, and one per file when
-  the commit moved.
+- A fetch costs three or four reads when nothing changed, and when the commit
+  moved, the approval reads (pull requests, members, commits, reviews) and one
+  per file.
 - Trust rests on the approval check above. Branch protection on the policy
   repository is still worth having, but it is not what the fetch relies on.
   The check reads the pull request that introduced the commit at the ref, not

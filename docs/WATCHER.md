@@ -364,8 +364,9 @@ REVIEW acme/api#812 1a2b3c4 @alice [requested] risk 0.41 thorough lenses: authz-
 
 No model is called. Max reach is left out of the score: `score` measures it
 from the head tree with a search per changed symbol, which the queue does not
-have. A file list that cannot be read ranks on age alone, noted
-`files not read`. Weights are numbers of zero or more; a bad one warns and keeps
+have. A figure that is missing does not count its weight. A review whose file
+list cannot be read is listed before every scored one, noted `files not read`,
+since its risk is unknown. Weights are numbers of zero or more; a bad one warns and keeps
 its default, and all zero falls back to the defaults.
 
 ### `watch`

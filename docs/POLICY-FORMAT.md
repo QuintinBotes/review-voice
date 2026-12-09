@@ -157,8 +157,9 @@ If a rule needs a paragraph to express, it is two rules or none.
 In team mode (`identity.policy_source`, docs/adr/0049) the same documents live
 in a repository as `policies/global.yaml` and `policies/path-<slug>.yaml`, the
 files `policy export <id> --pr` writes. `policy fetch` takes the commit at
-`identity.policy_ref` only when a `policy_maintainers` member approved the
-merged pull request that introduced it; its files layer where locally approved
+`identity.policy_ref` only when it is the merge of a pull request whose final
+head a `policy_maintainers` member who wrote none of it approved (ADR 0049
+has the full rule); its files layer where locally approved
 policies would, and a path file keeps its scope's glob. The run records
 `{ scopeType: policy_source, scopeKey: <repo>@<ref>, policyId: <sha> }` among
 its policy versions. Suppressions of the exempt categories are dropped with a

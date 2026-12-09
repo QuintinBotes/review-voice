@@ -18,6 +18,7 @@ import { openDatabase } from '../plugins/review-voice/src/store/db.ts';
 import { DEFAULT_RISK_WEIGHTS, defaultQueueConfig } from '../plugins/review-voice/src/queue/config.ts';
 import { buildQueue } from '../plugins/review-voice/src/queue/queue.ts';
 import { queueCommand, renderQueue } from '../plugins/review-voice/src/queue/command.ts';
+import { riskScore } from '../plugins/review-voice/src/queue/rank.ts';
 
 const ME = 'your-github-login';
 const NOW = new Date('2026-10-25T12:00:00Z');
@@ -224,16 +225,27 @@ test('without queue.rank the queue is oldest first and reads no file list', asyn
   });
 });
 
-test('a file list that cannot be read ranks on age alone and says so', async () => {
-  const impl = fakeGitHub({ ...FIXTURE, files: {} });
-  const failing = async (url, init) => (String(url).includes('/files') ? new Response('boom', { status: 500 }) : impl(url, init));
+test('a file list that cannot be read ranks above every scored entry and says so; ties fall to repository and number', async () => {
+  const impl = fakeGitHub(FIXTURE);
+  const unread = ['/repos/acme/api/pulls/3/files', '/repos/acme/api/pulls/1/files'];
+  const failing = async (url, init) => (unread.includes(new URL(String(url)).pathname) ? new Response('boom', { status: 500 }) : impl(url, init));
   await withDb(async (db) => {
     const result = await buildQueue({ client: client(failing), db, config: config(), me: ME, now: NOW });
-    const risk = result.entries[0].risk;
-    assert.equal(risk.note, 'files not read');
-    assert.equal(risk.mode, null);
-    assert.deepEqual(risk.parts.map((part) => part.figure), ['age_days']);
+    // Its risk is unknown, so it fails toward review: before the risky #2.
+    assert.deepEqual(result.entries.slice(0, 3).map((entry) => `${entry.repository}#${entry.pull}`), ['acme/api#1', 'acme/api#3', 'acme/api#2']);
+    for (const entry of result.entries.slice(0, 2)) {
+      assert.equal(entry.risk.note, 'files not read');
+      assert.equal(entry.risk.mode, null);
+      assert.deepEqual(entry.risk.parts.map((part) => part.figure), ['age_days']);
+    }
+    assert.ok(result.entries[0].risk.score < result.entries[2].risk.score, 'ranked first by the read failure, not by its score');
   });
+});
+
+test('a figure that is missing does not keep its weight in the total', () => {
+  assert.deepEqual(riskScore({ age_days: 14 }, DEFAULT_RISK_WEIGHTS, 40), { score: 1, parts: [{ figure: 'age_days', value: 14, points: 1 }] });
+  const all = riskScore({ lines: 150, decision_points: 0, sensitive_paths: 0, removed_controls: 0 }, DEFAULT_RISK_WEIGHTS, 40);
+  assert.equal(all.score, 0.17, 'lines weigh 1 of the 6 the four present figures weigh');
 });
 
 function withRepo(text, fn) {

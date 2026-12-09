@@ -73,8 +73,12 @@ export async function lensesCommand(argv: string[]): Promise<number> {
   }
   const { lenses: limits, policySource } = loadConfig(root);
   // In team mode the last approved commit of the policy repository adds its lenses (docs/adr/0049).
-  const snapshot = policySource === null ? null : readSnapshot(policySource.repository);
+  let snapshot = policySource === null ? null : readSnapshot(policySource.repository);
   if (policySource !== null && snapshot === null) console.error(`No approved commit of ${policySource.repository} has been fetched; run \`review-voice policy fetch\`. Its lenses are not read.`);
+  if (policySource?.ref != null && snapshot !== null && snapshot.ref !== policySource.ref) {
+    console.error(`The fetched lenses of ${policySource.repository} are at ${snapshot.ref}, not identity.policy_ref ${policySource.ref}; run \`review-voice policy fetch\`. Its lenses are not read.`);
+    snapshot = null;
+  }
   const team = snapshot === null ? undefined : { reader: filesystemReader(snapshot.root), label: `${snapshot.repository}@${snapshot.sha.slice(0, 7)}` };
   const report = await lensReport(reader, manifest, diff, limits, team);
   // On stderr, where the reviewer reads it; the JSON below goes to a file.

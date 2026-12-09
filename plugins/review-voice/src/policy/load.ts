@@ -1588,7 +1588,7 @@ function readPolicySource(identity: Record<string, unknown> | null, result: Load
     result.warnings.push('identity.policy_source is read only from a trusted configuration (the base commit, --config or the Action input); ignoring it here.');
     return;
   }
-  if (typeof repository !== 'string' || !REPOSITORY.test(repository)) {
+  if (typeof repository !== 'string' || !REPOSITORY.test(repository) || repository.split('/').some((part) => part === '.' || part === '..')) {
     result.warnings.push('identity.policy_source must be owner/repo; ignoring the policy repository.');
     return;
   }

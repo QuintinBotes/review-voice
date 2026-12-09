@@ -12213,27 +12213,52 @@ async function maintainerLogins(client, maintainers) {
   }
   return logins;
 }
-async function approval(client, source, sha2) {
+async function isBranch(client, repository, ref) {
+  if (SHA.test(ref)) return false;
+  try {
+    await client.get(`/repos/${repository}/git/ref/heads/${ref.split("/").map(encodeURIComponent).join("/")}`);
+    return true;
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) return false;
+    throw error;
+  }
+}
+async function approval(client, source, sha2, branch) {
   const { data } = await client.get(`/repos/${source.repository}/commits/${sha2}/pulls`);
-  const merged = (Array.isArray(data) ? data : []).find((pull) => typeof pull.number === "number" && typeof pull.merged_at === "string");
-  if (merged === void 0) return `${source.repository}@${sha2.slice(0, 7)} came from no merged pull request, so no maintainer approved it`;
+  const merged = (Array.isArray(data) ? data : []).find(
+    (pull) => typeof pull.number === "number" && typeof pull.merged_at === "string" && pull.merge_commit_sha === sha2 && (branch === null || pull.base?.ref === branch)
+  );
+  if (merged === void 0) {
+    return `${source.repository}@${sha2.slice(0, 7)} is not the merge of a pull request${branch === null ? "" : ` into ${branch}`}, so no maintainer approved it`;
+  }
+  const head = merged.head?.sha;
+  if (typeof head !== "string" || !SHA.test(head)) return `pull request #${merged.number} of ${source.repository} named no head commit`;
   const maintainers = await maintainerLogins(client, source.maintainers);
-  const author = lower2(merged.user?.login ?? "");
+  const writers = /* @__PURE__ */ new Set([lower2(merged.user?.login ?? "")]);
+  for (const commit of await client.paginate(`/repos/${source.repository}/pulls/${merged.number}/commits?per_page=100`, 250)) {
+    for (const login of [commit.author?.login, commit.committer?.login]) if (typeof login === "string") writers.add(lower2(login));
+  }
   const standing = /* @__PURE__ */ new Map();
   for (const review2 of await client.paginate(`/repos/${source.repository}/pulls/${merged.number}/reviews?per_page=100`, 1e3)) {
     const login = lower2(review2.user?.login ?? "");
-    if (!maintainers.has(login) || login === author || review2.state === "PENDING" || review2.state === "COMMENTED") continue;
-    standing.set(login, review2.state ?? "");
+    if (!maintainers.has(login) || writers.has(login) || review2.state === "PENDING" || review2.state === "COMMENTED") continue;
+    standing.set(login, review2);
   }
-  const approver = [...standing].find(([, state]) => state === "APPROVED")?.[0];
-  if (approver === void 0) return `pull request #${merged.number} of ${source.repository} has no approving review from identity.policy_maintainers`;
+  const approver = [...standing].find(([, review2]) => review2.state === "APPROVED" && review2.commit_id === head)?.[0];
+  if (approver === void 0) {
+    return `pull request #${merged.number} of ${source.repository} has no approving review of its merged head from identity.policy_maintainers who did not write it`;
+  }
   return { pull: merged.number, approvedBy: approver };
 }
 async function fetchFiles(client, repository, sha2) {
   const files2 = /* @__PURE__ */ new Map();
+  let full2 = true;
   const walk = async (path, depth) => {
     for (const entry of await listDirectory(client, repository, path, sha2) ?? []) {
-      if (files2.size >= MAX_FILES) return;
+      if (files2.size >= MAX_FILES) {
+        full2 = false;
+        return;
+      }
       if (entry.type === "dir" && depth < MAX_DEPTH) await walk(entry.path, depth + 1);
       if (entry.type !== "file" || entry.size > MAX_FILE_BYTES2 || entry.path.split("/").includes("..")) continue;
       const text5 = await readTextFile(client, repository, entry.path, sha2);
@@ -12241,26 +12266,31 @@ async function fetchFiles(client, repository, sha2) {
     }
   };
   for (const directory of POLICY_SOURCE_DIRECTORIES) await walk(directory, 1);
-  return files2;
+  return { files: files2, full: full2 };
 }
 async function fetchPolicySource(client, source, now = /* @__PURE__ */ new Date(), dataDir = dataDirectory()) {
   if (source.maintainers.length === 0) return { error: "identity.policy_maintainers names nobody, so no policy commit can be approved" };
   let ref = source.ref;
+  let branch = null;
   if (ref === null) {
     const { data } = await client.get(`/repos/${source.repository}`);
     if (typeof data.default_branch !== "string") return { error: `${source.repository} named no default branch` };
     ref = data.default_branch;
+    branch = ref;
+  } else if (await isBranch(client, source.repository, ref)) {
+    branch = ref;
   }
   const { data: commit } = await client.get(`/repos/${source.repository}/commits/${encodeURIComponent(ref)}`);
   const sha2 = commit.sha;
   if (typeof sha2 !== "string" || !SHA.test(sha2)) return { error: `${ref} of ${source.repository} did not resolve to a commit` };
   const current = readSnapshot(source.repository, dataDir);
-  if (current !== null && current.sha === sha2 && current.ref === ref) return { snapshot: current, fetched: false };
-  const approved = await approval(client, source, sha2);
+  if (current !== null && current.sha === sha2 && current.ref === ref) return { snapshot: current, fetched: false, warnings: [] };
+  const approved = await approval(client, source, sha2, branch);
   if (typeof approved === "string") {
     return { error: `${approved}; ${current === null ? "no team policy applies" : `keeping ${current.sha.slice(0, 7)}, the last approved commit`}` };
   }
-  const files2 = await fetchFiles(client, source.repository, sha2);
+  const { files: files2, full: full2 } = await fetchFiles(client, source.repository, sha2);
+  const warnings = full2 ? [] : [`${source.repository}@${sha2.slice(0, 7)} has more than ${MAX_FILES} files under ${POLICY_SOURCE_DIRECTORIES.join("/ and ")}/; only the first ${MAX_FILES} were read`];
   const dir = sourceDirectory(source.repository, dataDir);
   for (const [path, text5] of files2) {
     const target = join6(dir, sha2, path);
@@ -12272,7 +12302,7 @@ async function fetchPolicySource(client, source, now = /* @__PURE__ */ new Date(
   writeFileSync(join6(dir, "current.json.tmp"), `${JSON.stringify({ ...snapshot2, root: void 0 }, null, 2)}
 `);
   renameSync(join6(dir, "current.json.tmp"), join6(dir, "current.json"));
-  return { snapshot: snapshot2, fetched: true };
+  return { snapshot: snapshot2, fetched: true, warnings };
 }
 
 // plugins/review-voice/src/publish/ci.ts
@@ -19778,7 +19808,7 @@ function readPolicySource(identity2, result, trusted) {
     result.warnings.push("identity.policy_source is read only from a trusted configuration (the base commit, --config or the Action input); ignoring it here.");
     return;
   }
-  if (typeof repository !== "string" || !REPOSITORY.test(repository)) {
+  if (typeof repository !== "string" || !REPOSITORY.test(repository) || repository.split("/").some((part) => part === "." || part === "..")) {
     result.warnings.push("identity.policy_source must be owner/repo; ignoring the policy repository.");
     return;
   }
@@ -20666,7 +20696,7 @@ var SATURATION = {
 var MAX_RANK_FILES = 300;
 var round22 = (value) => Math.round(value * 100) / 100;
 function riskScore(figures, weights, maxDecisionPoints) {
-  const total = RISK_FIGURES.reduce((sum, figure) => sum + weights[figure], 0);
+  const total = RISK_FIGURES.reduce((sum, figure) => sum + (figures[figure] === void 0 ? 0 : weights[figure]), 0);
   const scale = (figure) => figure === "decision_points" ? maxDecisionPoints : SATURATION[figure];
   const parts = RISK_FIGURES.flatMap((figure) => {
     const value = figures[figure];
@@ -20957,7 +20987,7 @@ async function buildQueue(queueDeps) {
     truncated ||= found2.truncated;
     listed.push(...found2.entries);
   }
-  const order = (entry) => entry.risk?.score ?? -1;
+  const order = (entry) => entry.risk === void 0 ? -1 : entry.risk.mode === null ? 2 : entry.risk.score;
   listed.sort(
     (a, b) => (config2.rank === void 0 ? a.createdAt.localeCompare(b.createdAt) : order(b) - order(a)) || a.repository.localeCompare(b.repository) || a.pull - b.pull
   );
@@ -30553,6 +30583,7 @@ async function policyCommand(argv) {
         console.error(`Policy repository not updated: ${result.error}.`);
         return 1;
       }
+      for (const warning of result.warnings) console.error(`Warning: ${warning}.`);
       const { root: _root, ...snapshot2 } = result.snapshot;
       console.log(JSON.stringify(terminalSafeDeep({ ...snapshot2, fetched: result.fetched }), null, 2));
       return 0;
@@ -32789,8 +32820,12 @@ async function lensesCommand(argv) {
     return 2;
   }
   const { lenses: limits, policySource } = loadConfig(root);
-  const snapshot2 = policySource === null ? null : readSnapshot(policySource.repository);
+  let snapshot2 = policySource === null ? null : readSnapshot(policySource.repository);
   if (policySource !== null && snapshot2 === null) console.error(`No approved commit of ${policySource.repository} has been fetched; run \`review-voice policy fetch\`. Its lenses are not read.`);
+  if (policySource?.ref != null && snapshot2 !== null && snapshot2.ref !== policySource.ref) {
+    console.error(`The fetched lenses of ${policySource.repository} are at ${snapshot2.ref}, not identity.policy_ref ${policySource.ref}; run \`review-voice policy fetch\`. Its lenses are not read.`);
+    snapshot2 = null;
+  }
   const team = snapshot2 === null ? void 0 : { reader: filesystemReader(snapshot2.root), label: `${snapshot2.repository}@${snapshot2.sha.slice(0, 7)}` };
   const report = await lensReport(reader, manifest, diff, limits, team);
   for (const entry of report.skipped) console.error(`Lens ${entry.path} skipped: ${entry.reason}`);

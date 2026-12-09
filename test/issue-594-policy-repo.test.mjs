@@ -30,6 +30,11 @@ const POLICY_REPO = 'acme/review-policies';
 const S0 = '0'.repeat(40);
 const S1 = '1'.repeat(40);
 const S2 = '2'.repeat(40);
+/** The final head commit of pull request `n`, the one a maintainer approves. */
+const HEAD = (n) => String(n % 10).repeat(39) + 'a';
+/** A pull request merged as `sha` into `base`, its last head `HEAD(number)`. */
+const merged = (number, sha, author, base = 'main') => ({ number, merged_at: '2026-12-01T00:00:00Z', merge_commit_sha: sha, base: { ref: base }, head: { sha: HEAD(number) }, user: { login: author } });
+const approve = (login, number) => ({ user: { login }, state: 'APPROVED', commit_id: HEAD(number) });
 const NOW = new Date('2026-12-09T12:00:00Z');
 delete process.env.REVIEW_VOICE_CONFIG;
 delete process.env.REVIEW_VOICE_CONFIG_SOURCE;
@@ -71,15 +76,17 @@ const GLOBAL_POLICY = [
 
 /**
  * The policy repository. `trees` maps a commit to its files; `pulls` maps a
- * commit to the merged pull request that introduced it, and `reviews` a pull
- * request number to its reviews. `main` is the default branch's head.
+ * commit to the merged pull request that introduced it, `reviews` a pull
+ * request number to its reviews and `commits` to its commits' authors and
+ * committers. `main` is the default branch's head and its only branch.
  */
 function policyRepo() {
   const state = {
     main: S0,
     trees: { [S0]: { 'policies/global.yaml': GLOBAL_POLICY }, [S1]: { 'policies/global.yaml': GLOBAL_POLICY, 'lenses/migration-locks.md': LENS }, [S2]: { 'lenses/migration-locks.md': LENS.replace('version: 1', 'version: 2') } },
-    pulls: { [S0]: { number: 6, merged_at: '2026-12-01T00:00:00Z', user: { login: 'author' } }, [S1]: { number: 7, merged_at: '2026-12-08T00:00:00Z', user: { login: 'author' } } },
-    reviews: { 6: [{ user: { login: 'maint' }, state: 'APPROVED' }], 7: [{ user: { login: 'other' }, state: 'APPROVED' }, { user: { login: 'maint' }, state: 'APPROVED' }] },
+    pulls: { [S0]: merged(6, S0, 'author'), [S1]: merged(7, S1, 'author') },
+    reviews: { 6: [approve('maint', 6)], 7: [approve('other', 7), approve('maint', 7)] },
+    commits: {},
   };
   const calls = [];
   const impl = async (url, init = {}) => {
@@ -104,6 +111,9 @@ function policyRepo() {
     }
     const reviews = new RegExp(`^${base}/pulls/(\\d+)/reviews$`).exec(path);
     if (reviews) return json(state.reviews[reviews[1]] ?? []);
+    const pullCommits = new RegExp(`^${base}/pulls/(\\d+)/commits$`).exec(path);
+    if (pullCommits) return json(state.commits[pullCommits[1]] ?? [{ author: { login: 'author' }, committer: { login: 'web-flow' } }]);
+    if (path === `${base}/git/ref/heads/main`) return json({ ref: 'refs/heads/main' });
     const contents = new RegExp(`^${base}/contents/(.+)$`).exec(path);
     if (contents) {
       const target = decodeURIComponent(contents[1]);
@@ -221,12 +231,82 @@ test('a commit no maintainer approved is not taken; the last approved snapshot s
   await fetchPolicySource(client(github.impl), source(), NOW, alice.data);
   github.state.main = S2; // pushed straight to main: no pull request
   const refused = await fetchPolicySource(client(github.impl), source(), NOW, alice.data);
-  assert.match(refused.error, /came from no merged pull request.*keeping 0000000/);
-  github.state.pulls[S2] = { number: 8, merged_at: '2026-12-09T00:00:00Z', user: { login: 'maint' } };
-  github.state.reviews[8] = [{ user: { login: 'maint' }, state: 'APPROVED' }, { user: { login: 'other' }, state: 'APPROVED' }];
+  assert.match(refused.error, /is not the merge of a pull request into main.*keeping 0000000/);
+  github.state.pulls[S2] = merged(8, S2, 'maint');
+  github.state.reviews[8] = [approve('maint', 8), approve('other', 8)];
   const selfApproved = await fetchPolicySource(client(github.impl), source(), NOW, alice.data);
-  assert.match(selfApproved.error, /no approving review from identity.policy_maintainers/, 'the author approving their own pull request is not a maintainer approval');
+  assert.match(selfApproved.error, /no approving review of its merged head from identity\.policy_maintainers/, 'the author approving their own pull request is not a maintainer approval');
   assert.equal(readSnapshot(POLICY_REPO, alice.data).sha, S0);
+});
+
+test('a maintainer approval counts only on the merged head of a pull request merged as that commit into the ref', async (t) => {
+  const github = policyRepo();
+  const alice = reviewer(t);
+  await fetchPolicySource(client(github.impl), source(), NOW, alice.data);
+  github.state.main = S2;
+  // Approved on an earlier head, then more was pushed and merged unreviewed.
+  github.state.pulls[S2] = merged(8, S2, 'author');
+  github.state.reviews[8] = [{ ...approve('maint', 8), commit_id: 'e'.repeat(40) }];
+  const stale = await fetchPolicySource(client(github.impl), source(), NOW, alice.data);
+  assert.match(stale.error, /#8 .*no approving review of its merged head/);
+  // A pull request that contains the commit but merged as another one.
+  github.state.reviews[8] = [approve('maint', 8)];
+  github.state.pulls[S2] = { ...merged(8, S2, 'author'), merge_commit_sha: S1 };
+  assert.match((await fetchPolicySource(client(github.impl), source(), NOW, alice.data)).error, /is not the merge of a pull request into main/);
+  // Merged as this commit, but into another branch.
+  github.state.pulls[S2] = merged(8, S2, 'author', 'staging');
+  assert.match((await fetchPolicySource(client(github.impl), source(), NOW, alice.data)).error, /is not the merge of a pull request into main/);
+  assert.equal(readSnapshot(POLICY_REPO, alice.data).sha, S0);
+  // Merged into main, approved on its final head: taken.
+  github.state.pulls[S2] = merged(8, S2, 'author');
+  const taken = await fetchPolicySource(client(github.impl), source(), NOW, alice.data);
+  assert.deepEqual([taken.snapshot?.sha, taken.snapshot?.pull, taken.snapshot?.approvedBy], [S2, 8, 'maint'], taken.error);
+});
+
+test('a maintainer who wrote or committed a commit of the pull request cannot approve it', async (t) => {
+  const github = policyRepo();
+  const alice = reviewer(t);
+  github.state.main = S2;
+  github.state.pulls[S2] = merged(8, S2, 'author');
+  github.state.reviews[8] = [approve('maint', 8)];
+  for (const commit of [{ author: { login: 'maint' }, committer: { login: 'web-flow' } }, { author: { login: 'author' }, committer: { login: 'Maint' } }]) {
+    github.state.commits[8] = [{ author: { login: 'author' }, committer: { login: 'author' } }, commit];
+    const refused = await fetchPolicySource(client(github.impl), source(), NOW, alice.data);
+    assert.match(refused.error, /no approving review of its merged head from identity\.policy_maintainers who did not write it/);
+  }
+  assert.equal(readSnapshot(POLICY_REPO, alice.data), null);
+  github.state.commits[8] = [{ author: { login: 'author' }, committer: { login: 'web-flow' } }];
+  assert.equal((await fetchPolicySource(client(github.impl), source(), NOW, alice.data)).snapshot?.approvedBy, 'maint');
+});
+
+test('a dot owner or repository is refused, a fetch past the file cap warns, and lenses ignore a snapshot at another ref', async (t) => {
+  for (const name of ['./policies', 'acme/..', 'acme/.']) {
+    const dotted = reviewer(t, { identity: `policy_source: "${name}"\n  policy_maintainers: [maint]` });
+    as(dotted, () => {
+      const config = loadConfig(dotted.repo);
+      assert.equal(config.policySource, null, name);
+      assert.ok(config.warnings.some((warning) => /identity\.policy_source must be owner\/repo/.test(warning)), config.warnings.join('\n'));
+    });
+  }
+
+  const github = policyRepo();
+  github.state.main = S1;
+  for (let i = 0; i < 205; i += 1) github.state.trees[S1][`policies/p${String(i).padStart(3, '0')}.yaml`] = 'suppressions: []\n';
+  const alice = reviewer(t);
+  const fetched = await fetchPolicySource(client(github.impl), source(), NOW, alice.data);
+  assert.equal(fetched.snapshot.files.length, 200);
+  assert.match(fetched.warnings.join('\n'), /more than 200 files under policies\/ and lenses\/; only the first 200 were read/);
+
+  github.state.trees[S1] = { 'lenses/migration-locks.md': LENS };
+  const bob = reviewer(t);
+  await fetchPolicySource(client(github.impl), source(), NOW, bob.data);
+  assert.deepEqual(lensesRun(bob), ['migration-locks@1']);
+  const pinned = { ...bob, env: { ...bob.env, REVIEW_VOICE_CONFIG: join(bob.dir, 'pinned.yaml') } };
+  writeFileSync(pinned.env.REVIEW_VOICE_CONFIG, `identity:\n  owner_reviewer: your-github-login\n  policy_source: ${POLICY_REPO}\n  policy_ref: release\n  policy_maintainers: [maint]\n`);
+  const run = spawnSync(process.execPath, [bundle, 'lenses', '--files', join(bob.dir, 'files.json'), '--diff-file', join(bob.dir, 'diff.patch')], { cwd: bob.repo, encoding: 'utf8', env: { ...process.env, ...pinned.env } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout).lenses, []);
+  assert.match(run.stderr, /fetched lenses of acme\/review-policies are at main, not identity\.policy_ref release/);
 });
 
 test('the policy repository cannot suppress an exempt category; other suppressions layer as approved ones do', async (t) => {

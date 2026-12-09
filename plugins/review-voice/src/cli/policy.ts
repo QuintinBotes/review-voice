@@ -104,6 +104,7 @@ export async function policyCommand(argv: string[]): Promise<number> {
         console.error(`Policy repository not updated: ${result.error}.`);
         return 1;
       }
+      for (const warning of result.warnings) console.error(`Warning: ${warning}.`);
       const { root: _root, ...snapshot } = result.snapshot;
       console.log(JSON.stringify(terminalSafeDeep({ ...snapshot, fetched: result.fetched }), null, 2));
       return 0;

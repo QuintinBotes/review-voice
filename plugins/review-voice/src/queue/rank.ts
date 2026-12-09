@@ -70,9 +70,9 @@ export type LensCache = Map<string, Promise<{ lenses: Lens[]; codeowners: Codeow
 
 const round2 = (value: number): number => Math.round(value * 100) / 100;
 
-/** The score from the figures: each figure saturates at its scale, weighted, over the sum of the weights. */
+/** The score from the figures: each figure saturates at its scale, weighted, over the sum of the weights of the figures present. */
 export function riskScore(figures: Partial<Record<RiskFigure, number>>, weights: RiskWeights, maxDecisionPoints: number): { score: number; parts: RiskPart[] } {
-  const total = RISK_FIGURES.reduce((sum, figure) => sum + weights[figure], 0);
+  const total = RISK_FIGURES.reduce((sum, figure) => sum + (figures[figure] === undefined ? 0 : weights[figure]), 0);
   const scale = (figure: RiskFigure): number => (figure === 'decision_points' ? maxDecisionPoints : SATURATION[figure]);
   const parts = RISK_FIGURES.flatMap((figure): RiskPart[] => {
     const value = figures[figure];
