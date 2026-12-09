@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { productionChange, resolvePlan, MODES, type RequestedMode } from '../review/plan.ts';
 import type { Authorship } from '../review/authorship.ts';
 import { DIFF_LANE, eligibleLanes } from '../review/lanes.ts';
+import { hasLabel, manifestLabels } from '../review/labels.ts';
 import { flag, repositoryConfig } from './shared.ts';
 import { readFilesAndDiff } from './diff.ts';
 
@@ -37,8 +38,11 @@ export async function planCommand(argv: string[]): Promise<number> {
   for (const warning of config?.warnings ?? []) console.error(`Warning: ${warning}`);
   const change = productionChange(changed, diffText, config?.humanReview, generated);
   const complexity = asLevel(manifest['complexity']);
+  // A label beats the configured mode and auto; --mode beats a label (docs/adr/0046).
+  const labels = manifestLabels(manifest);
+  const byLabel = requested === undefined ? config?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : undefined;
   const plan = resolvePlan({
-    requested: (requested ?? config?.costMode.mode ?? 'auto') as RequestedMode,
+    requested: (requested ?? byLabel?.mode ?? config?.costMode.mode ?? 'auto') as RequestedMode,
     models: config?.costMode.models ?? {},
     ...change,
     complexity,
@@ -48,6 +52,7 @@ export async function planCommand(argv: string[]): Promise<number> {
     runners: config?.runners,
     authorship,
   });
+  if (byLabel !== undefined) plan.reason = `label ${byLabel.label} sets ${byLabel.mode} (review.mode_by_label)`;
   console.log(JSON.stringify(plan, null, 2));
   return 0;
 }
@@ -68,6 +73,7 @@ export async function lanesCommand(argv: string[]): Promise<number> {
     humanReview: config?.humanReview,
     markedGenerated: input.generated,
     structure: input.manifest['structure'],
+    labels: manifestLabels(input.manifest),
   });
   console.log(JSON.stringify(lanes, null, 2));
   return 0;

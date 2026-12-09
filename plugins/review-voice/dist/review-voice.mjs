@@ -9678,6 +9678,31 @@ import { posix as posix3 } from "node:path";
 import { existsSync as existsSync2 } from "node:fs";
 import { dirname as dirname3, join as join5 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
+
+// plugins/review-voice/src/review/labels.ts
+function manifestLabels(manifest) {
+  const labels = typeof manifest === "object" && manifest !== null ? manifest.labels : void 0;
+  return Array.isArray(labels) ? labels.filter((label3) => typeof label3 === "string") : [];
+}
+function hasLabel(labels, name) {
+  const wanted = name.toLowerCase();
+  return labels.some((label3) => label3.toLowerCase() === wanted);
+}
+function labelSuggestions(rules, paths, labels) {
+  const suggestions = [];
+  for (const rule of rules) {
+    if (hasLabel(labels, rule.label) || suggestions.some((entry) => hasLabel([entry.label], rule.label))) continue;
+    const files2 = paths.filter((path) => governsAny(rule.paths, [path]));
+    if (files2.length > 0) suggestions.push({ label: rule.label, files: files2 });
+  }
+  return suggestions;
+}
+function labelNote(suggestions) {
+  if (suggestions.length === 0) return null;
+  return `Suggested label${suggestions.length === 1 ? "" : "s"} (review.label_rules): ${suggestions.map((entry) => `${entry.label} for ${entry.files.slice(0, 3).join(", ")}${entry.files.length > 3 ? ` and ${entry.files.length - 3} more` : ""}`).join("; ")}.`;
+}
+
+// plugins/review-voice/src/review/lanes.ts
 var LANE_TIERS = ["nit", "minor", "important", "blocking"];
 var LANE_SIGNAL_KEYS = {
   "removed-controls": "removedControls",
@@ -9727,18 +9752,20 @@ function eligibleLanes(lanes2, files2, diffText, options = {}) {
       counts
     });
     const measured = `${lines2} changed source line${lines2 === 1 ? "" : "s"}${paths === void 0 ? "" : ` in ${paths.join(", ")}`}`;
-    const signals = lane.when.signals;
-    if (signals !== void 0) {
+    const { signals, labels } = lane.when;
+    if (signals !== void 0 || labels !== void 0) {
       const where = paths === void 0 ? "" : ` in ${paths.join(", ")}`;
-      const fired = signals.map((signal2) => ({ signal: signal2, count: signalCount(options.structure, signal2, paths) })).filter(({ count: count4 }) => count4 > 0);
+      const fired = (signals ?? []).map((signal2) => ({ signal: signal2, count: signalCount(options.structure, signal2, paths) })).filter(({ count: count4 }) => count4 > 0);
       const set2 = lane.when.minChangedSourceLines;
       const met = set2 !== void 0 && lines2 >= set2;
       const held = [
         ...fired.map(({ signal: signal2, count: count4 }) => `${signal2}: ${count4} entr${count4 === 1 ? "y" : "ies"}${where}`),
+        ...(labels ?? []).filter((label3) => hasLabel(options.labels ?? [], label3)).map((label3) => `label ${label3}`),
         ...met ? [`${measured}, at least ${set2}`] : []
       ];
       if (held.length > 0) return { lane, eligible: true, reason: held.join("; ") };
-      const asked = `none of ${signals.length === 0 ? "no signals" : signals.join(", ")} fired${where}`;
+      const named = [...signals ?? [], ...(labels ?? []).map((label3) => `label ${label3}`)];
+      const asked = `none of ${named.length === 0 ? "no signals" : named.join(", ")} fired${where}`;
       return {
         lane,
         eligible: false,
@@ -9752,6 +9779,741 @@ function eligibleLanes(lanes2, files2, diffText, options = {}) {
 
 // plugins/review-voice/src/lenses/lenses.ts
 import { posix as posix2 } from "node:path";
+
+// plugins/review-voice/src/github/auth.ts
+import { execFileSync as execFileSync3 } from "node:child_process";
+
+// plugins/review-voice/src/github/host.ts
+function apiBaseUrl(env = process.env) {
+  const value = env["GITHUB_API_URL"];
+  if (value === void 0 || value === "") return "https://api.github.com";
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("GITHUB_API_URL is not a URL.");
+  }
+  if (url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
+    throw new Error(`GITHUB_API_URL must be a plain https URL such as https://ghe.example.com/api/v3.`);
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+function webHost(baseUrl = apiBaseUrl()) {
+  const url = new URL(baseUrl);
+  if (url.hostname === "api.github.com") return "github.com";
+  if (/^api\.[^.]+\.ghe\.com$/.test(url.hostname)) return url.host.slice("api.".length);
+  return url.host;
+}
+function remoteRepository(url, host = webHost()) {
+  let authority;
+  let path;
+  if (url.includes("://")) {
+    const remote = URL.parse(url);
+    if (!remote || !["https:", "http:", "git:", "ssh:"].includes(remote.protocol) || remote.search || remote.hash) return null;
+    authority = remote.host;
+    path = remote.pathname.slice(1);
+  } else {
+    const scp = /^(?:[\w.-]+@)?([\w.-]+):(.+)$/.exec(url);
+    if (!scp) return null;
+    authority = scp[1];
+    path = scp[2];
+  }
+  if (authority.toLowerCase() !== host.toLowerCase()) return null;
+  return /^([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(path)?.[1] ?? null;
+}
+
+// plugins/review-voice/src/github/auth.ts
+var AuthError = class extends Error {
+};
+function githubToken(env = process.env) {
+  const fromEnv = env["GITHUB_TOKEN"] ?? env["GH_TOKEN"];
+  if (fromEnv !== void 0 && fromEnv.length > 0) return fromEnv;
+  try {
+    const host = webHost(apiBaseUrl(env));
+    const token = execFileSync3("gh", host === "github.com" ? ["auth", "token"] : ["auth", "token", "--hostname", host], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      ...boundedGit(GIT_CHECK_TIMEOUT_MS, 1024 * 1024)
+    }).trim();
+    if (token.length > 0) return token;
+  } catch {
+  }
+  throw new AuthError(
+    "No GitHub credential. Run `gh auth login`, or set GITHUB_TOKEN. Review Voice needs read access only."
+  );
+}
+
+// plugins/review-voice/src/github/client.ts
+var ReadOnlyViolation = class extends Error {
+};
+var NotAllowlisted = class extends Error {
+};
+var GitHubError = class extends Error {
+  // Written out rather than declared as a parameter property: Node strips
+  // types to run TypeScript directly, and parameter properties are syntax it
+  // cannot strip. Keeping the source loadable without a build step means tests
+  // can import it directly.
+  status;
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+};
+var REPO_PATH = /^\/repos\/([^/]+\/[^/]+)(\/|$)/;
+var SEARCH_PATH = /^\/search(\/|$|\?)/i;
+var ID_REPO_PATH = /^\/repositories(\/|$|\?)/i;
+var PATH_ESCAPE = /(^|\/)\.\.?(\/|$)|%2e|%2f|%5c|\\/i;
+var GITHUB_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+var REPOSITORY_NAME = /^(?!\.\.?$)[A-Za-z0-9._-]+$/;
+function allowlistEntryProblem(entry) {
+  const parts = entry.split("/");
+  if (entry.includes("*")) {
+    if (parts.length === 2 && parts[1] === "*" && GITHUB_NAME.test(parts[0])) return null;
+    return `"${entry}" is not allowed: the only glob is owner/*, for every repository of one named owner.`;
+  }
+  if (parts.length !== 2 || parts[0] === "" || parts[1] === "") return `"${entry}" is not owner/repo or owner/*.`;
+  return null;
+}
+var CODE_SEARCH_TERM = /^[/A-Za-z_$][A-Za-z0-9_$/.-]{2,99}$/;
+var CODE_SEARCH_PER_PAGE = 10;
+var SEARCH_BASE = "is:pr is:open draft:false";
+var SEARCH_PER_PAGE = 100;
+var SEARCH_MAX_PAGES = 5;
+var UPDATED_SINCE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+function searchQuery(source, allows, updatedSince) {
+  if (source === "requested") return `${SEARCH_BASE} user-review-requested:@me`;
+  if (source === "assigned") return `${SEARCH_BASE} assignee:@me`;
+  if (source === "reviewed") return `${SEARCH_BASE} reviewed-by:@me`;
+  if (typeof source === "string" && source.startsWith("team:")) {
+    const [org, slug, ...rest] = source.slice("team:".length).split("/");
+    if (org !== void 0 && slug !== void 0 && rest.length === 0 && GITHUB_NAME.test(org) && GITHUB_NAME.test(slug)) {
+      return `${SEARCH_BASE} team-review-requested:${org}/${slug}`;
+    }
+  }
+  if (typeof source === "string" && source.startsWith("reverts:")) {
+    const match = /^([^/#]+)\/([^/#]+)#([1-9]\d*)$/.exec(source.slice("reverts:".length));
+    if (match !== null && GITHUB_NAME.test(match[1]) && REPOSITORY_NAME.test(match[2]) && allows(`${match[1]}/${match[2]}`)) {
+      return `is:pr is:merged repo:${match[1]}/${match[2]} "Reverts ${match[1]}/${match[2]}#${match[3]}" in:body`;
+    }
+  }
+  if (typeof source === "string" && source.startsWith("discovered:")) {
+    const scope = source.slice("discovered:".length);
+    const since = updatedSince !== void 0 && UPDATED_SINCE.test(updatedSince) ? ` updated:>=${updatedSince}` : null;
+    if (since !== null) {
+      const [owner, repo, ...rest] = scope.split("/");
+      if (owner !== void 0 && repo === "*" && rest.length === 0 && GITHUB_NAME.test(owner) && allows(`${owner}/discovery-scope-probe`)) {
+        return `${SEARCH_BASE} org:${owner}${since}`;
+      }
+      if (owner !== void 0 && repo !== void 0 && rest.length === 0 && GITHUB_NAME.test(owner) && REPOSITORY_NAME.test(repo) && allows(`${owner}/${repo}`)) {
+        return `${SEARCH_BASE} repo:${owner}/${repo}${since}`;
+      }
+    }
+  }
+  throw new NotAllowlisted(`Refused a search source that is not one Review Voice builds: ${JSON.stringify(source)}.`);
+}
+function repositoryOf(repositoryUrl) {
+  if (typeof repositoryUrl !== "string") return null;
+  const match = /\/repos\/([^/?#]+)\/([^/?#]+)\/?$/.exec(repositoryUrl);
+  return match === null ? null : `${match[1]}/${match[2]}`;
+}
+var GRAPHQL_FORBIDDEN = /\b(?:mutation|subscription)\b/i;
+var REVIEW_THREADS_QUERY = `query ReviewThreads($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved
+          isOutdated
+          resolvedBy { login }
+          comments(first: 100) { nodes { databaseId path line } }
+        }
+      }
+    }
+  }
+}`;
+var KNOWN_QUERIES = /* @__PURE__ */ new Map([
+  [
+    REVIEW_THREADS_QUERY,
+    {
+      number: (value) => Number.isInteger(value) && value > 0,
+      cursor: (value) => value === null || typeof value === "string"
+    }
+  ]
+]);
+function graphqlUrl(baseUrl) {
+  const root = baseUrl.replace(/\/+$/, "");
+  return /\/api\/v3$/.test(root) ? root.replace(/\/v3$/, "/graphql") : `${root}/graphql`;
+}
+var GitHubClient = class {
+  allowlist;
+  /** Owners whose every repository is allowlisted, from `owner/*` entries. */
+  allowedOwners;
+  /** The allowlist as configured, normalised: exact `owner/repo` entries and `owner/*` globs. */
+  entries = [];
+  baseUrl;
+  doFetch;
+  sleep;
+  token;
+  constructor(options) {
+    this.allowlist = /* @__PURE__ */ new Set();
+    this.allowedOwners = /* @__PURE__ */ new Set();
+    for (const entry of options.allowlist) {
+      if (entry.includes("*")) {
+        const problem = options.allowGlobs === true ? allowlistEntryProblem(entry) : `"${entry}" is a pattern, and this client reads only repositories named one by one.`;
+        if (problem !== null) throw new NotAllowlisted(`Refused allowlist entry ${problem}`);
+        this.allowedOwners.add(entry.slice(0, -2).toLowerCase());
+        this.entries.push(`${entry.slice(0, -2).toLowerCase()}/*`);
+      } else {
+        this.allowlist.add(entry.toLowerCase());
+        this.entries.push(entry.toLowerCase());
+      }
+    }
+    this.baseUrl = options.baseUrl ?? apiBaseUrl();
+    this.doFetch = options.fetchImpl ?? fetch;
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve19) => setTimeout(resolve19, ms)));
+    this.token = options.token ?? null;
+  }
+  authorization() {
+    this.token ??= githubToken();
+    return `Bearer ${this.token}`;
+  }
+  /**
+   * The allowlist entries as configured, normalised to lower case, so a
+   * search scoped per entry (relevance discovery, docs/adr/0038) can name
+   * exactly the scopes this client may read and no other.
+   */
+  allowlistEntries() {
+    return [...this.entries];
+  }
+  /** Whether `owner/name` is inside the allowlist, by exact entry or `owner/*`. */
+  allows(repository) {
+    const name = repository.toLowerCase();
+    if (this.allowlist.has(name)) return true;
+    const [owner, repo, ...rest] = name.split("/");
+    return owner !== void 0 && repo !== void 0 && rest.length === 0 && GITHUB_NAME.test(repo) && this.allowedOwners.has(owner);
+  }
+  /**
+   * The URL a path is sent to, and its path below the API root.
+   *
+   * Every request goes through here, relative or absolute, so the credential
+   * only ever goes to the API's own origin, and the allowlist is checked on the
+   * path GitHub will actually serve: a dot segment or an encoded dot or slash
+   * could otherwise step out of an allowlisted repository after the check.
+   */
+  resolve(path) {
+    const rawPath = path.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0];
+    if (PATH_ESCAPE.test(rawPath)) {
+      throw new NotAllowlisted(`Refused ${path}: a dot segment or an encoded dot or slash in the path.`);
+    }
+    const base = new URL(this.baseUrl);
+    const basePath = base.pathname.replace(/\/+$/, "");
+    const url = /^[a-z][a-z0-9+.-]*:/i.test(path) ? new URL(path) : new URL(`${base.origin}${basePath}${path}`);
+    if (url.origin !== base.origin || basePath !== "" && !url.pathname.startsWith(`${basePath}/`)) {
+      throw new NotAllowlisted(`Refused a request to ${url.origin}${url.pathname}: only ${this.baseUrl} receives the credential.`);
+    }
+    return { url, apiPath: `${url.pathname.slice(basePath.length)}${url.search}` };
+  }
+  assertAllowed(path) {
+    const { apiPath } = this.resolve(path);
+    if (ID_REPO_PATH.test(apiPath)) {
+      throw new NotAllowlisted(`Refused ${path}: a repository addressed by id cannot be checked against the allowlist.`);
+    }
+    if (SEARCH_PATH.test(apiPath)) {
+      throw new NotAllowlisted("Refused a search request: search is sent only with a query Review Voice builds itself.");
+    }
+    const match = REPO_PATH.exec(apiPath);
+    if (match === null) return;
+    if (!this.allows(match[1])) {
+      throw new NotAllowlisted(
+        `${match[1]} is not in the allowlist. Add it with /review-voice:init before reading it.`
+      );
+    }
+  }
+  /**
+   * `retryRateLimits: false` fails at once on a rate limit instead of waiting
+   * it out, for a read the caller can do without. The client
+   * refuses redirects: a transferred issue answers with a 301 to
+   * another repository, and following it would send the credential to a read
+   * the allowlist never checked.
+   */
+  async get(path, init = {}) {
+    if (init.method !== void 0 && init.method.toUpperCase() !== "GET") {
+      throw new ReadOnlyViolation(
+        `Review Voice is read-only; refused a ${init.method} to ${path}.`
+      );
+    }
+    this.assertAllowed(path);
+    return this.request(path, init.retryRateLimits !== false);
+  }
+  /** The GET itself, once the caller has checked the path. */
+  async request(path, retryRateLimits, accept = "application/vnd.github+json", signal2) {
+    const { url: resolved, apiPath } = this.resolve(path);
+    const url = resolved.href;
+    for (let attempt = 0; ; attempt += 1) {
+      const response = await this.doFetch(url, {
+        method: "GET",
+        // A 3xx then comes back as a non-ok response, which the check below refuses.
+        redirect: "manual",
+        signal: signal2,
+        headers: {
+          accept,
+          authorization: this.authorization(),
+          "x-github-api-version": "2022-11-28",
+          "user-agent": "review-voice"
+        }
+      });
+      if (response.redirected && new URL(response.url).origin !== resolved.origin) {
+        throw new NotAllowlisted(`Refused a redirect to ${new URL(response.url).origin}: only ${this.baseUrl} is read.`);
+      }
+      if (response.status === 403 || response.status === 429) {
+        const retryAfter = Number(response.headers.get("retry-after") ?? "0");
+        const remaining = response.headers.get("x-ratelimit-remaining");
+        if (retryRateLimits && (remaining === "0" || retryAfter > 0) && attempt < 4) {
+          const waitMs = retryAfter > 0 ? retryAfter * 1e3 : 2 ** attempt * 1e3;
+          await this.sleep(waitMs);
+          continue;
+        }
+      }
+      if (!response.ok) {
+        throw new GitHubError(
+          `GitHub returned ${response.status} for ${path}: ${(await response.text()).slice(0, 200)}`,
+          response.status
+        );
+      }
+      const link = response.headers.get("link");
+      const href = link === null ? null : /<([^>]+)>;\s*rel="next"/.exec(link)?.[1] ?? null;
+      const next = href === null ? null : `${apiPath.split("?", 1)[0]}${new URL(href, this.baseUrl).search}`;
+      return { data: await response.json(), linkNext: next };
+    }
+  }
+  /**
+   * One known GraphQL query about one allowlisted repository (docs/adr/0018).
+   *
+   * The only request this client sends that is not a GET. GraphQL has no GET
+   * form on GitHub, and some state - whether a review thread is resolved -
+   * has no REST endpoint at all. So the read-only promise moves from the HTTP
+   * method to the document, and is checked here before anything is sent:
+   *
+   *   - the document must be, character for character, one of
+   *     `KNOWN_QUERIES`, none of which is a mutation or subscription;
+   *   - its variables must be ones that query declares, with values of the
+   *     declared shape; `owner` and `name` may not be passed at all and are
+   *     set from `repository`, which must be allowlisted.
+   *
+   * It never retries. Every caller can do without the answer, and waiting out
+   * a rate limit for an optional read only spends the user's quota.
+   */
+  async graphql(repository, document, variables = {}) {
+    const declared = KNOWN_QUERIES.get(document);
+    if (declared === void 0 || GRAPHQL_FORBIDDEN.test(document)) {
+      throw new ReadOnlyViolation("Review Voice is read-only; refused a GraphQL document that is not one of its known queries.");
+    }
+    for (const [key2, value] of Object.entries(variables)) {
+      const check = declared[key2];
+      if (check === void 0 || !check(value)) {
+        throw new ReadOnlyViolation(`Refused GraphQL variable ${key2}: not one this query declares, or not of its shape.`);
+      }
+    }
+    const [owner, name, ...rest] = repository.split("/");
+    if (owner === void 0 || name === void 0 || rest.length > 0 || owner.length === 0 || name.length === 0) {
+      throw new NotAllowlisted(`${repository} is not an owner/repo name.`);
+    }
+    this.assertAllowed(`/repos/${owner}/${name}`);
+    const response = await this.doFetch(graphqlUrl(this.baseUrl), {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: this.authorization(),
+        "content-type": "application/json",
+        "user-agent": "review-voice"
+      },
+      body: JSON.stringify({ query: document, variables: { ...variables, owner, name } })
+    });
+    if (!response.ok) {
+      throw new GitHubError(
+        `GitHub GraphQL returned ${response.status}: ${(await response.text()).slice(0, 200)}`,
+        response.status
+      );
+    }
+    const body = await response.json();
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      throw new GitHubError("GitHub GraphQL returned no data.", response.status);
+    }
+    if (Array.isArray(body.errors) && body.errors.length > 0) {
+      throw new GitHubError(
+        `GitHub GraphQL returned errors: ${body.errors.map((e) => e?.message ?? "unknown").join("; ").slice(0, 200)}`,
+        response.status
+      );
+    }
+    if (body.data === void 0 || body.data === null) {
+      throw new GitHubError("GitHub GraphQL returned no data.", response.status);
+    }
+    return body.data;
+  }
+  /**
+   * Open, non-draft pull requests from one GitHub search (docs/adr/0026), or
+   * the merged ones a `reverts:` source names (docs/adr/0036).
+   *
+   * The only request this client sends outside a repository path. The query is
+   * built here from `source`, never from caller text, because a query is the
+   * easiest place to reach outside the allowlist by accident. Each result's
+   * repository is matched against the allowlist before it is returned; one
+   * outside it is only counted, so nothing further is ever read about it.
+   * Pages are numbered here rather than followed from a Link header, and stop
+   * at five.
+   */
+  async searchPullRequests(source, options = {}) {
+    const q = encodeURIComponent(searchQuery(source, (repository) => this.allows(repository), options.updatedSince));
+    const order = typeof source === "string" && source.startsWith("discovered:") ? "sort=updated&order=desc" : "sort=created&order=asc";
+    const pullRequests = [];
+    let outsideAllowlist = 0;
+    let truncated = false;
+    let seen = 0;
+    for (let page = 1; page <= SEARCH_MAX_PAGES; page += 1) {
+      const { data } = await this.request(
+        `/search/issues?q=${q}&${order}&per_page=${SEARCH_PER_PAGE}&page=${page}`,
+        true
+      );
+      const items = Array.isArray(data?.items) ? data.items : [];
+      const total = typeof data?.total_count === "number" ? data.total_count : 0;
+      if (data?.incomplete_results === true) truncated = true;
+      seen += items.length;
+      for (const item of items) {
+        const repository = repositoryOf(item?.["repository_url"]);
+        const number = item?.["number"];
+        if (repository === null || !this.allows(repository) || !Number.isInteger(number) || number <= 0) {
+          outsideAllowlist += 1;
+          continue;
+        }
+        pullRequests.push({ repository, number });
+      }
+      if (items.length < SEARCH_PER_PAGE || seen >= total) break;
+      if (page === SEARCH_MAX_PAGES) truncated = true;
+    }
+    return { pullRequests, outsideAllowlist, truncated };
+  }
+  /**
+   * Files on the default branch of one allowlisted repository that mention
+   * `term`, from `GET /search/code` (docs/adr/0026, amended for #548). The
+   * query is built here from an identifier and the one repository, never from
+   * caller text, and a result from any other repository is dropped unread.
+   * One page of ten, no rate-limit retry: the caller can do without it.
+   */
+  async searchCode(term, repository, signal2) {
+    const [owner, name, ...rest] = repository.split("/");
+    if (owner === void 0 || name === void 0 || rest.length > 0 || !GITHUB_NAME.test(owner) || !REPOSITORY_NAME.test(name) || !this.allows(repository)) {
+      throw new NotAllowlisted(`${repository} is not in the allowlist, so it is never searched.`);
+    }
+    if (!CODE_SEARCH_TERM.test(term)) throw new NotAllowlisted(`Refused a code search for ${JSON.stringify(term)}: only an identifier is searched.`);
+    const q = encodeURIComponent(`"${term}" repo:${owner}/${name}`);
+    const { data } = await this.request(
+      `/search/code?q=${q}&per_page=${CODE_SEARCH_PER_PAGE}`,
+      false,
+      // Asks for `text_matches`, the fragment that names the term.
+      "application/vnd.github.text-match+json",
+      signal2
+    );
+    if (!Array.isArray(data?.items)) throw new Error("Code search returned no items array.");
+    const items = data.items;
+    const matches = [];
+    for (const item of items) {
+      const full2 = item?.["repository"]?.full_name;
+      const path = item?.["path"];
+      if (typeof full2 !== "string" || full2.toLowerCase() !== repository.toLowerCase() || typeof path !== "string") continue;
+      const fragments = (Array.isArray(item["text_matches"]) ? item["text_matches"] : []).map((match) => match?.fragment).filter((fragment) => typeof fragment === "string");
+      const blob = item["sha"];
+      if (typeof blob !== "string" || !/^[a-f0-9]{40}$/i.test(blob)) throw new Error("Code search returned no file revision.");
+      matches.push({ repository: full2, path, blob, fragments });
+    }
+    const total = typeof data?.total_count === "number" ? data.total_count : matches.length;
+    return { matches, truncated: data?.incomplete_results === true || total > items.length };
+  }
+  /** Read the exact blob returned by code search. A large or binary file supplies no line evidence. */
+  async readSearchBlob(repository, sha2, signal2) {
+    if (!this.allows(repository) || !/^[a-f0-9]{40}$/i.test(sha2)) throw new NotAllowlisted("Invalid search result.");
+    const path = `/repos/${repository}/git/blobs/${sha2}`;
+    this.assertAllowed(path);
+    const response = await this.doFetch(this.resolve(path).url, {
+      method: "GET",
+      redirect: "error",
+      signal: signal2,
+      headers: { accept: "application/vnd.github.raw+json", authorization: this.authorization() }
+    });
+    if (!response.ok || !response.body) throw new Error(`GitHub blob read returned ${response.status}.`);
+    let bytes = 0;
+    const chunks = [];
+    for await (const chunk of response.body) {
+      bytes += chunk.byteLength;
+      if (bytes > 256 * 1024 || chunk.includes(0)) throw new Error("Consumer file is binary or exceeds 256 KiB.");
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+  /** Follows pagination up to `limit` items, so a huge repository cannot run away. */
+  async paginate(path, limit) {
+    const items = [];
+    let next = path;
+    while (next !== null && items.length < limit) {
+      const page = await this.get(next);
+      if (!Array.isArray(page.data)) break;
+      items.push(...page.data);
+      next = page.linkNext;
+    }
+    return items.slice(0, limit);
+  }
+  /**
+   * Pagination for endpoints that wrap each page as `{ total_count, <key>: [] }`
+   * rather than returning an array, such as check runs and combined statuses.
+   * `paginate` stops at the first page of those, because the page is not an
+   * array, which is how a pull request with more than 100 check runs read as
+   * having only its first 100.
+   */
+  async paginateWrapped(path, key2, limit) {
+    const items = [];
+    let next = path;
+    while (next !== null && items.length < limit) {
+      const page = await this.get(next);
+      const list3 = page.data?.[key2];
+      if (!Array.isArray(list3)) break;
+      items.push(...list3);
+      next = page.linkNext;
+    }
+    return items.slice(0, limit);
+  }
+};
+
+// plugins/review-voice/src/queue/relevance.ts
+var MAX_RELEVANCE_FILES = 3e3;
+var CODEOWNERS_PATHS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+var lower = (value) => value.toLowerCase();
+var round2 = (value) => Math.round(value * 100) / 100;
+var fixed2 = (value) => value.toFixed(2);
+function parseCodeowners(text5) {
+  const entries = [];
+  for (const raw of text5.split(/\r?\n/)) {
+    const line3 = raw.trim();
+    if (line3 === "" || line3.startsWith("#") || line3.startsWith("\\#")) continue;
+    const tokens = line3.split(/\s+/).filter((token) => token.length > 0);
+    const first = tokens[0];
+    if (first === void 0) continue;
+    const owners = [];
+    for (const token of tokens.slice(1)) {
+      if (token.startsWith("#")) break;
+      owners.push(token);
+    }
+    entries.push({ pattern: first, owners });
+  }
+  return entries;
+}
+function codeownersPatternMatches(pattern, path) {
+  const target = path.replace(/^\//, "");
+  let body = pattern;
+  const directory = body.endsWith("/");
+  if (directory) body = body.slice(0, -1);
+  if (body === "") return false;
+  const anchored = body.includes("/");
+  if (body.startsWith("/")) body = body.slice(1);
+  if (body === "") return false;
+  const tests = [];
+  const add = (glob) => {
+    try {
+      tests.push(globToRegExp(glob));
+    } catch {
+    }
+  };
+  if (anchored) {
+    add(body);
+    if (directory) add(`${body}/**`);
+    else if (!/[*?[]/.test(body.slice(body.lastIndexOf("/") + 1))) add(`${body}/**`);
+  } else {
+    add(body);
+    add(`**/${body}`);
+    if (directory || !/[*?[]/.test(body)) {
+      add(`${body}/**`);
+      add(`**/${body}/**`);
+    }
+  }
+  return tests.some((candidate) => candidate.test(target));
+}
+function codeownersOwners(entries, path) {
+  let owners = null;
+  for (const entry of entries) {
+    if (codeownersPatternMatches(entry.pattern, path)) owners = entry.owners;
+  }
+  return owners;
+}
+function globMatchesPath(glob, path) {
+  try {
+    if (globToRegExp(glob).test(path)) return true;
+    return !glob.includes("/") && globToRegExp(`**/${glob}`).test(path);
+  } catch {
+    return false;
+  }
+}
+function addedLineMatch(patch, pattern) {
+  let headLine = 0;
+  for (const line3 of patch.split("\n")) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line3);
+    if (hunk !== null) {
+      headLine = Number(hunk[1]);
+      continue;
+    }
+    if (line3.startsWith("+") && !line3.startsWith("+++")) {
+      if (pattern.test(line3.slice(1))) return headLine;
+      headLine += 1;
+    } else if (line3.startsWith(" ") || line3 === "") {
+      headLine += 1;
+    }
+  }
+  return null;
+}
+function keywordMatches(keyword, text5) {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  try {
+    return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "iu").test(text5);
+  } catch {
+    return false;
+  }
+}
+async function readCodeowners(client, repository, baseSha) {
+  if (baseSha === "") return { kind: "unreadable", detail: "the pull request named no base commit" };
+  for (const path of CODEOWNERS_PATHS) {
+    const encoded = path.split("/").map(encodeURIComponent).join("/");
+    let data;
+    try {
+      ({ data } = await client.get(
+        `/repos/${repository}/contents/${encoded}?ref=${encodeURIComponent(baseSha)}`
+      ));
+    } catch (error) {
+      if (error instanceof GitHubError && error.status === 404) continue;
+      return { kind: "unreadable", detail: error instanceof Error ? error.message : String(error) };
+    }
+    if (data?.type !== "file" || data.encoding !== "base64" || typeof data.content !== "string") {
+      return { kind: "unreadable", detail: `${path} exists at the base but could not be read as a text file` };
+    }
+    return { kind: "found", path, entries: parseCodeowners(Buffer.from(data.content, "base64").toString("utf8")) };
+  }
+  return { kind: "missing" };
+}
+async function readFiles(client, repository, pull, maxFiles) {
+  const files2 = [];
+  let truncated = false;
+  let next = `/repos/${repository}/pulls/${pull}/files?per_page=100`;
+  while (next !== null) {
+    const page = await client.get(next);
+    if (!Array.isArray(page.data)) break;
+    for (const raw of page.data) {
+      if (files2.length >= maxFiles) {
+        truncated = true;
+        break;
+      }
+      if (typeof raw?.filename !== "string" || raw.filename.length === 0) continue;
+      const lines2 = (value) => typeof value === "number" && value > 0 ? value : 0;
+      files2.push({
+        filename: raw.filename,
+        previousFilename: typeof raw.previous_filename === "string" ? raw.previous_filename : null,
+        changedLines: lines2(raw.additions) + lines2(raw.deletions),
+        patch: typeof raw.patch === "string" ? raw.patch : null
+      });
+    }
+    if (truncated) break;
+    next = page.linkNext;
+    if (next !== null && files2.length >= maxFiles) truncated = true;
+  }
+  return { files: files2, truncated };
+}
+async function checkRelevance(deps) {
+  const { client, config: config2, repository, pull, pullRequest } = deps;
+  const signals = [];
+  const { files: files2, truncated } = await readFiles(client, repository, pull, deps.maxFiles ?? MAX_RELEVANCE_FILES);
+  let ownedShare = null;
+  let ownedNote;
+  let ownedSignal = false;
+  if (config2.teams.length === 0) {
+    ownedNote = "Owned share not checked: no teams are configured (queue.relevance.teams and queue.teams are empty).";
+  } else {
+    const codeowners = await readCodeowners(client, repository, pullRequest.baseSha);
+    if (codeowners.kind === "missing") {
+      ownedNote = `Owned share unknown: no CODEOWNERS at the base (${CODEOWNERS_PATHS.join(", ")}).`;
+    } else if (codeowners.kind === "unreadable") {
+      ownedNote = `Owned share unknown: CODEOWNERS at the base could not be read (${codeowners.detail}).`;
+    } else {
+      const wanted = new Set(config2.teams.map((team) => `@${lower(team)}`));
+      const matchedTeams = /* @__PURE__ */ new Set();
+      let total = 0;
+      let owned = 0;
+      for (const file2 of files2) {
+        total += file2.changedLines;
+        const owners = codeownersOwners(codeowners.entries, file2.filename) ?? [];
+        const teamsHere = owners.filter((owner) => wanted.has(lower(owner)));
+        if (teamsHere.length === 0) continue;
+        if (config2.ignoreOwnedPaths.some((glob) => globMatchesPath(glob, file2.filename))) continue;
+        owned += file2.changedLines;
+        for (const team of teamsHere) {
+          matchedTeams.add(config2.teams.find((configured) => `@${lower(configured)}` === lower(team)) ?? team.replace(/^@/, ""));
+        }
+      }
+      if (total === 0) {
+        ownedShare = 0;
+        ownedNote = "Owned share 0.00: the pull request changes no lines in the files read.";
+      } else {
+        const share = owned / total;
+        ownedShare = round2(share);
+        if (owned > 0 && share >= config2.minOwnedShare) {
+          ownedSignal = true;
+          signals.push({
+            kind: "owned",
+            detail: `owned share ${fixed2(share)} meets min_owned_share ${fixed2(config2.minOwnedShare)} (${owned} of ${total} changed lines in files owned by ${[...matchedTeams].map((team) => `@${team}`).join(", ")} via ${codeowners.path})`
+          });
+          ownedNote = "";
+        } else {
+          ownedNote = `Owned share ${fixed2(share)} is below min_owned_share ${fixed2(config2.minOwnedShare)} (${owned} of ${total} changed lines in team-owned files via ${codeowners.path}).`;
+        }
+      }
+    }
+  }
+  for (const glob of config2.paths) {
+    const file2 = files2.find(
+      (candidate) => globMatchesPath(glob, candidate.filename) || candidate.previousFilename !== null && globMatchesPath(glob, candidate.previousFilename)
+    );
+    if (file2 !== void 0) signals.push({ kind: "path", detail: `path ${glob} matched ${file2.filename}` });
+  }
+  for (const source of config2.addedLinePatterns) {
+    let pattern;
+    try {
+      pattern = new RegExp(source, "i");
+    } catch {
+      continue;
+    }
+    for (const file2 of files2) {
+      if (file2.patch === null) continue;
+      const line3 = addedLineMatch(file2.patch, pattern);
+      if (line3 !== null) {
+        signals.push({ kind: "added_line", detail: `added line pattern ${source} matched ${file2.filename}:${line3}` });
+        break;
+      }
+    }
+  }
+  if (config2.authors.some((login) => lower(login) === lower(pullRequest.author))) {
+    signals.push({ kind: "author", detail: `author @${pullRequest.author} is in queue.relevance.authors` });
+  }
+  const text5 = `${pullRequest.title}
+${pullRequest.body}`;
+  for (const keyword of config2.keywords) {
+    if (keywordMatches(keyword, text5)) {
+      signals.push({ kind: "keyword", detail: `keyword "${keyword}" in the title or description` });
+    }
+  }
+  const reasons = signals.map((signal2) => signal2.detail);
+  if (!ownedSignal && ownedNote !== "") reasons.push(ownedNote);
+  if (truncated) reasons.push(`The file list was truncated at ${files2.length} files; the owned share covers only those.`);
+  if (signals.length === 0) reasons.push("No relevance signal matched.");
+  return { relevant: signals.length > 0, signals, ownedShare, truncated, reasons };
+}
+
+// plugins/review-voice/src/lenses/lenses.ts
 var LENS_DIRECTORY = ".review-voice/lenses";
 var DEFAULT_MAX_LENSES = 8;
 var DEFAULT_MAX_LENS_BYTES = 12e3;
@@ -9875,10 +10637,9 @@ async function loadLenses(reader) {
 function manifestView(manifest) {
   const record3 = isRecord(manifest) ? manifest : {};
   const files2 = (Array.isArray(record3["files"]) ? record3["files"] : []).filter((file2) => isRecord(file2) && typeof file2["path"] === "string" && file2["reviewed"] !== false).map((file2) => file2["path"]);
-  const labels = Array.isArray(record3["labels"]) ? record3["labels"].filter((label3) => typeof label3 === "string") : [];
-  return { files: files2, labels, structure: record3["structure"] };
+  return { files: files2, labels: manifestLabels(record3), structure: record3["structure"] };
 }
-function selectLenses(lenses, manifest, diff) {
+function selectLenses(lenses, manifest, diff, codeowners = []) {
   const view = manifestView(manifest);
   const reviewed = new Set(view.files);
   const added = [...parseHunks(diff)].filter(([path]) => reviewed.has(path));
@@ -9895,7 +10656,12 @@ function selectLenses(lenses, manifest, diff) {
       if (files2.length > 0) fired.push({ kind: "added_line_patterns", value: source, files: files2 });
     }
     for (const label3 of lens.triggers.labels) {
-      if (view.labels.includes(label3)) fired.push({ kind: "labels", value: label3, files: [...view.files] });
+      if (hasLabel(view.labels, label3)) fired.push({ kind: "labels", value: label3, files: [...view.files] });
+    }
+    for (const team of lens.triggers.owners) {
+      const wanted = `@${team.replace(/^@/, "")}`.toLowerCase();
+      const files2 = view.files.filter((path) => (codeownersOwners(codeowners, path) ?? []).some((owner) => owner.toLowerCase() === wanted));
+      if (files2.length > 0) fired.push({ kind: "owners", value: team, files: files2 });
     }
     for (const signal2 of lens.triggers.signals) {
       const files2 = [...new Set(signalPaths(view.structure, signal2))].filter((path) => reviewed.has(path));
@@ -9942,9 +10708,14 @@ function grepSignals(lens, needle, diff) {
   }
   return signals;
 }
+async function readCodeowners2(reader) {
+  const path = CODEOWNERS_PATHS.find((candidate) => reader.isFile(candidate));
+  if (path === void 0 || reader.size(path) > MAX_FILE_BYTES) return [];
+  return parseCodeowners((await reader.read(path)).toString("utf8"));
+}
 async function lensReport(reader, manifest, diff, limits) {
   const loaded = await loadLenses(reader);
-  const selected = selectLenses(loaded.lenses, manifest, diff);
+  const selected = selectLenses(loaded.lenses, manifest, diff, await readCodeowners2(reader));
   const problem = capProblem(selected, limits);
   if (problem !== null) return { problem, skipped: loaded.skipped };
   const byId = new Map(loaded.lenses.map((lens) => [lens.id, lens]));
@@ -11339,510 +12110,6 @@ function listPolicies(db, scope) {
     provenance: JSON.parse(row2["provenance_json"])
   }));
 }
-
-// plugins/review-voice/src/github/auth.ts
-import { execFileSync as execFileSync3 } from "node:child_process";
-
-// plugins/review-voice/src/github/host.ts
-function apiBaseUrl(env = process.env) {
-  const value = env["GITHUB_API_URL"];
-  if (value === void 0 || value === "") return "https://api.github.com";
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error("GITHUB_API_URL is not a URL.");
-  }
-  if (url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
-    throw new Error(`GITHUB_API_URL must be a plain https URL such as https://ghe.example.com/api/v3.`);
-  }
-  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
-}
-function webHost(baseUrl = apiBaseUrl()) {
-  const url = new URL(baseUrl);
-  if (url.hostname === "api.github.com") return "github.com";
-  if (/^api\.[^.]+\.ghe\.com$/.test(url.hostname)) return url.host.slice("api.".length);
-  return url.host;
-}
-function remoteRepository(url, host = webHost()) {
-  let authority;
-  let path;
-  if (url.includes("://")) {
-    const remote = URL.parse(url);
-    if (!remote || !["https:", "http:", "git:", "ssh:"].includes(remote.protocol) || remote.search || remote.hash) return null;
-    authority = remote.host;
-    path = remote.pathname.slice(1);
-  } else {
-    const scp = /^(?:[\w.-]+@)?([\w.-]+):(.+)$/.exec(url);
-    if (!scp) return null;
-    authority = scp[1];
-    path = scp[2];
-  }
-  if (authority.toLowerCase() !== host.toLowerCase()) return null;
-  return /^([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(path)?.[1] ?? null;
-}
-
-// plugins/review-voice/src/github/auth.ts
-var AuthError = class extends Error {
-};
-function githubToken(env = process.env) {
-  const fromEnv = env["GITHUB_TOKEN"] ?? env["GH_TOKEN"];
-  if (fromEnv !== void 0 && fromEnv.length > 0) return fromEnv;
-  try {
-    const host = webHost(apiBaseUrl(env));
-    const token = execFileSync3("gh", host === "github.com" ? ["auth", "token"] : ["auth", "token", "--hostname", host], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      ...boundedGit(GIT_CHECK_TIMEOUT_MS, 1024 * 1024)
-    }).trim();
-    if (token.length > 0) return token;
-  } catch {
-  }
-  throw new AuthError(
-    "No GitHub credential. Run `gh auth login`, or set GITHUB_TOKEN. Review Voice needs read access only."
-  );
-}
-
-// plugins/review-voice/src/github/client.ts
-var ReadOnlyViolation = class extends Error {
-};
-var NotAllowlisted = class extends Error {
-};
-var GitHubError = class extends Error {
-  // Written out rather than declared as a parameter property: Node strips
-  // types to run TypeScript directly, and parameter properties are syntax it
-  // cannot strip. Keeping the source loadable without a build step means tests
-  // can import it directly.
-  status;
-  constructor(message, status) {
-    super(message);
-    this.status = status;
-  }
-};
-var REPO_PATH = /^\/repos\/([^/]+\/[^/]+)(\/|$)/;
-var SEARCH_PATH = /^\/search(\/|$|\?)/i;
-var ID_REPO_PATH = /^\/repositories(\/|$|\?)/i;
-var PATH_ESCAPE = /(^|\/)\.\.?(\/|$)|%2e|%2f|%5c|\\/i;
-var GITHUB_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-var REPOSITORY_NAME = /^(?!\.\.?$)[A-Za-z0-9._-]+$/;
-function allowlistEntryProblem(entry) {
-  const parts = entry.split("/");
-  if (entry.includes("*")) {
-    if (parts.length === 2 && parts[1] === "*" && GITHUB_NAME.test(parts[0])) return null;
-    return `"${entry}" is not allowed: the only glob is owner/*, for every repository of one named owner.`;
-  }
-  if (parts.length !== 2 || parts[0] === "" || parts[1] === "") return `"${entry}" is not owner/repo or owner/*.`;
-  return null;
-}
-var CODE_SEARCH_TERM = /^[/A-Za-z_$][A-Za-z0-9_$/.-]{2,99}$/;
-var CODE_SEARCH_PER_PAGE = 10;
-var SEARCH_BASE = "is:pr is:open draft:false";
-var SEARCH_PER_PAGE = 100;
-var SEARCH_MAX_PAGES = 5;
-var UPDATED_SINCE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
-function searchQuery(source, allows, updatedSince) {
-  if (source === "requested") return `${SEARCH_BASE} user-review-requested:@me`;
-  if (source === "assigned") return `${SEARCH_BASE} assignee:@me`;
-  if (source === "reviewed") return `${SEARCH_BASE} reviewed-by:@me`;
-  if (typeof source === "string" && source.startsWith("team:")) {
-    const [org, slug, ...rest] = source.slice("team:".length).split("/");
-    if (org !== void 0 && slug !== void 0 && rest.length === 0 && GITHUB_NAME.test(org) && GITHUB_NAME.test(slug)) {
-      return `${SEARCH_BASE} team-review-requested:${org}/${slug}`;
-    }
-  }
-  if (typeof source === "string" && source.startsWith("reverts:")) {
-    const match = /^([^/#]+)\/([^/#]+)#([1-9]\d*)$/.exec(source.slice("reverts:".length));
-    if (match !== null && GITHUB_NAME.test(match[1]) && REPOSITORY_NAME.test(match[2]) && allows(`${match[1]}/${match[2]}`)) {
-      return `is:pr is:merged repo:${match[1]}/${match[2]} "Reverts ${match[1]}/${match[2]}#${match[3]}" in:body`;
-    }
-  }
-  if (typeof source === "string" && source.startsWith("discovered:")) {
-    const scope = source.slice("discovered:".length);
-    const since = updatedSince !== void 0 && UPDATED_SINCE.test(updatedSince) ? ` updated:>=${updatedSince}` : null;
-    if (since !== null) {
-      const [owner, repo, ...rest] = scope.split("/");
-      if (owner !== void 0 && repo === "*" && rest.length === 0 && GITHUB_NAME.test(owner) && allows(`${owner}/discovery-scope-probe`)) {
-        return `${SEARCH_BASE} org:${owner}${since}`;
-      }
-      if (owner !== void 0 && repo !== void 0 && rest.length === 0 && GITHUB_NAME.test(owner) && REPOSITORY_NAME.test(repo) && allows(`${owner}/${repo}`)) {
-        return `${SEARCH_BASE} repo:${owner}/${repo}${since}`;
-      }
-    }
-  }
-  throw new NotAllowlisted(`Refused a search source that is not one Review Voice builds: ${JSON.stringify(source)}.`);
-}
-function repositoryOf(repositoryUrl) {
-  if (typeof repositoryUrl !== "string") return null;
-  const match = /\/repos\/([^/?#]+)\/([^/?#]+)\/?$/.exec(repositoryUrl);
-  return match === null ? null : `${match[1]}/${match[2]}`;
-}
-var GRAPHQL_FORBIDDEN = /\b(?:mutation|subscription)\b/i;
-var REVIEW_THREADS_QUERY = `query ReviewThreads($owner: String!, $name: String!, $number: Int!, $cursor: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      reviewThreads(first: 100, after: $cursor) {
-        pageInfo { hasNextPage endCursor }
-        nodes {
-          isResolved
-          isOutdated
-          resolvedBy { login }
-          comments(first: 100) { nodes { databaseId path line } }
-        }
-      }
-    }
-  }
-}`;
-var KNOWN_QUERIES = /* @__PURE__ */ new Map([
-  [
-    REVIEW_THREADS_QUERY,
-    {
-      number: (value) => Number.isInteger(value) && value > 0,
-      cursor: (value) => value === null || typeof value === "string"
-    }
-  ]
-]);
-function graphqlUrl(baseUrl) {
-  const root = baseUrl.replace(/\/+$/, "");
-  return /\/api\/v3$/.test(root) ? root.replace(/\/v3$/, "/graphql") : `${root}/graphql`;
-}
-var GitHubClient = class {
-  allowlist;
-  /** Owners whose every repository is allowlisted, from `owner/*` entries. */
-  allowedOwners;
-  /** The allowlist as configured, normalised: exact `owner/repo` entries and `owner/*` globs. */
-  entries = [];
-  baseUrl;
-  doFetch;
-  sleep;
-  token;
-  constructor(options) {
-    this.allowlist = /* @__PURE__ */ new Set();
-    this.allowedOwners = /* @__PURE__ */ new Set();
-    for (const entry of options.allowlist) {
-      if (entry.includes("*")) {
-        const problem = options.allowGlobs === true ? allowlistEntryProblem(entry) : `"${entry}" is a pattern, and this client reads only repositories named one by one.`;
-        if (problem !== null) throw new NotAllowlisted(`Refused allowlist entry ${problem}`);
-        this.allowedOwners.add(entry.slice(0, -2).toLowerCase());
-        this.entries.push(`${entry.slice(0, -2).toLowerCase()}/*`);
-      } else {
-        this.allowlist.add(entry.toLowerCase());
-        this.entries.push(entry.toLowerCase());
-      }
-    }
-    this.baseUrl = options.baseUrl ?? apiBaseUrl();
-    this.doFetch = options.fetchImpl ?? fetch;
-    this.sleep = options.sleep ?? ((ms) => new Promise((resolve19) => setTimeout(resolve19, ms)));
-    this.token = options.token ?? null;
-  }
-  authorization() {
-    this.token ??= githubToken();
-    return `Bearer ${this.token}`;
-  }
-  /**
-   * The allowlist entries as configured, normalised to lower case, so a
-   * search scoped per entry (relevance discovery, docs/adr/0038) can name
-   * exactly the scopes this client may read and no other.
-   */
-  allowlistEntries() {
-    return [...this.entries];
-  }
-  /** Whether `owner/name` is inside the allowlist, by exact entry or `owner/*`. */
-  allows(repository) {
-    const name = repository.toLowerCase();
-    if (this.allowlist.has(name)) return true;
-    const [owner, repo, ...rest] = name.split("/");
-    return owner !== void 0 && repo !== void 0 && rest.length === 0 && GITHUB_NAME.test(repo) && this.allowedOwners.has(owner);
-  }
-  /**
-   * The URL a path is sent to, and its path below the API root.
-   *
-   * Every request goes through here, relative or absolute, so the credential
-   * only ever goes to the API's own origin, and the allowlist is checked on the
-   * path GitHub will actually serve: a dot segment or an encoded dot or slash
-   * could otherwise step out of an allowlisted repository after the check.
-   */
-  resolve(path) {
-    const rawPath = path.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0];
-    if (PATH_ESCAPE.test(rawPath)) {
-      throw new NotAllowlisted(`Refused ${path}: a dot segment or an encoded dot or slash in the path.`);
-    }
-    const base = new URL(this.baseUrl);
-    const basePath = base.pathname.replace(/\/+$/, "");
-    const url = /^[a-z][a-z0-9+.-]*:/i.test(path) ? new URL(path) : new URL(`${base.origin}${basePath}${path}`);
-    if (url.origin !== base.origin || basePath !== "" && !url.pathname.startsWith(`${basePath}/`)) {
-      throw new NotAllowlisted(`Refused a request to ${url.origin}${url.pathname}: only ${this.baseUrl} receives the credential.`);
-    }
-    return { url, apiPath: `${url.pathname.slice(basePath.length)}${url.search}` };
-  }
-  assertAllowed(path) {
-    const { apiPath } = this.resolve(path);
-    if (ID_REPO_PATH.test(apiPath)) {
-      throw new NotAllowlisted(`Refused ${path}: a repository addressed by id cannot be checked against the allowlist.`);
-    }
-    if (SEARCH_PATH.test(apiPath)) {
-      throw new NotAllowlisted("Refused a search request: search is sent only with a query Review Voice builds itself.");
-    }
-    const match = REPO_PATH.exec(apiPath);
-    if (match === null) return;
-    if (!this.allows(match[1])) {
-      throw new NotAllowlisted(
-        `${match[1]} is not in the allowlist. Add it with /review-voice:init before reading it.`
-      );
-    }
-  }
-  /**
-   * `retryRateLimits: false` fails at once on a rate limit instead of waiting
-   * it out, for a read the caller can do without. The client
-   * refuses redirects: a transferred issue answers with a 301 to
-   * another repository, and following it would send the credential to a read
-   * the allowlist never checked.
-   */
-  async get(path, init = {}) {
-    if (init.method !== void 0 && init.method.toUpperCase() !== "GET") {
-      throw new ReadOnlyViolation(
-        `Review Voice is read-only; refused a ${init.method} to ${path}.`
-      );
-    }
-    this.assertAllowed(path);
-    return this.request(path, init.retryRateLimits !== false);
-  }
-  /** The GET itself, once the caller has checked the path. */
-  async request(path, retryRateLimits, accept = "application/vnd.github+json", signal2) {
-    const { url: resolved, apiPath } = this.resolve(path);
-    const url = resolved.href;
-    for (let attempt = 0; ; attempt += 1) {
-      const response = await this.doFetch(url, {
-        method: "GET",
-        // A 3xx then comes back as a non-ok response, which the check below refuses.
-        redirect: "manual",
-        signal: signal2,
-        headers: {
-          accept,
-          authorization: this.authorization(),
-          "x-github-api-version": "2022-11-28",
-          "user-agent": "review-voice"
-        }
-      });
-      if (response.redirected && new URL(response.url).origin !== resolved.origin) {
-        throw new NotAllowlisted(`Refused a redirect to ${new URL(response.url).origin}: only ${this.baseUrl} is read.`);
-      }
-      if (response.status === 403 || response.status === 429) {
-        const retryAfter = Number(response.headers.get("retry-after") ?? "0");
-        const remaining = response.headers.get("x-ratelimit-remaining");
-        if (retryRateLimits && (remaining === "0" || retryAfter > 0) && attempt < 4) {
-          const waitMs = retryAfter > 0 ? retryAfter * 1e3 : 2 ** attempt * 1e3;
-          await this.sleep(waitMs);
-          continue;
-        }
-      }
-      if (!response.ok) {
-        throw new GitHubError(
-          `GitHub returned ${response.status} for ${path}: ${(await response.text()).slice(0, 200)}`,
-          response.status
-        );
-      }
-      const link = response.headers.get("link");
-      const href = link === null ? null : /<([^>]+)>;\s*rel="next"/.exec(link)?.[1] ?? null;
-      const next = href === null ? null : `${apiPath.split("?", 1)[0]}${new URL(href, this.baseUrl).search}`;
-      return { data: await response.json(), linkNext: next };
-    }
-  }
-  /**
-   * One known GraphQL query about one allowlisted repository (docs/adr/0018).
-   *
-   * The only request this client sends that is not a GET. GraphQL has no GET
-   * form on GitHub, and some state - whether a review thread is resolved -
-   * has no REST endpoint at all. So the read-only promise moves from the HTTP
-   * method to the document, and is checked here before anything is sent:
-   *
-   *   - the document must be, character for character, one of
-   *     `KNOWN_QUERIES`, none of which is a mutation or subscription;
-   *   - its variables must be ones that query declares, with values of the
-   *     declared shape; `owner` and `name` may not be passed at all and are
-   *     set from `repository`, which must be allowlisted.
-   *
-   * It never retries. Every caller can do without the answer, and waiting out
-   * a rate limit for an optional read only spends the user's quota.
-   */
-  async graphql(repository, document, variables = {}) {
-    const declared = KNOWN_QUERIES.get(document);
-    if (declared === void 0 || GRAPHQL_FORBIDDEN.test(document)) {
-      throw new ReadOnlyViolation("Review Voice is read-only; refused a GraphQL document that is not one of its known queries.");
-    }
-    for (const [key2, value] of Object.entries(variables)) {
-      const check = declared[key2];
-      if (check === void 0 || !check(value)) {
-        throw new ReadOnlyViolation(`Refused GraphQL variable ${key2}: not one this query declares, or not of its shape.`);
-      }
-    }
-    const [owner, name, ...rest] = repository.split("/");
-    if (owner === void 0 || name === void 0 || rest.length > 0 || owner.length === 0 || name.length === 0) {
-      throw new NotAllowlisted(`${repository} is not an owner/repo name.`);
-    }
-    this.assertAllowed(`/repos/${owner}/${name}`);
-    const response = await this.doFetch(graphqlUrl(this.baseUrl), {
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: this.authorization(),
-        "content-type": "application/json",
-        "user-agent": "review-voice"
-      },
-      body: JSON.stringify({ query: document, variables: { ...variables, owner, name } })
-    });
-    if (!response.ok) {
-      throw new GitHubError(
-        `GitHub GraphQL returned ${response.status}: ${(await response.text()).slice(0, 200)}`,
-        response.status
-      );
-    }
-    const body = await response.json();
-    if (body === null || typeof body !== "object" || Array.isArray(body)) {
-      throw new GitHubError("GitHub GraphQL returned no data.", response.status);
-    }
-    if (Array.isArray(body.errors) && body.errors.length > 0) {
-      throw new GitHubError(
-        `GitHub GraphQL returned errors: ${body.errors.map((e) => e?.message ?? "unknown").join("; ").slice(0, 200)}`,
-        response.status
-      );
-    }
-    if (body.data === void 0 || body.data === null) {
-      throw new GitHubError("GitHub GraphQL returned no data.", response.status);
-    }
-    return body.data;
-  }
-  /**
-   * Open, non-draft pull requests from one GitHub search (docs/adr/0026), or
-   * the merged ones a `reverts:` source names (docs/adr/0036).
-   *
-   * The only request this client sends outside a repository path. The query is
-   * built here from `source`, never from caller text, because a query is the
-   * easiest place to reach outside the allowlist by accident. Each result's
-   * repository is matched against the allowlist before it is returned; one
-   * outside it is only counted, so nothing further is ever read about it.
-   * Pages are numbered here rather than followed from a Link header, and stop
-   * at five.
-   */
-  async searchPullRequests(source, options = {}) {
-    const q = encodeURIComponent(searchQuery(source, (repository) => this.allows(repository), options.updatedSince));
-    const order = typeof source === "string" && source.startsWith("discovered:") ? "sort=updated&order=desc" : "sort=created&order=asc";
-    const pullRequests = [];
-    let outsideAllowlist = 0;
-    let truncated = false;
-    let seen = 0;
-    for (let page = 1; page <= SEARCH_MAX_PAGES; page += 1) {
-      const { data } = await this.request(
-        `/search/issues?q=${q}&${order}&per_page=${SEARCH_PER_PAGE}&page=${page}`,
-        true
-      );
-      const items = Array.isArray(data?.items) ? data.items : [];
-      const total = typeof data?.total_count === "number" ? data.total_count : 0;
-      if (data?.incomplete_results === true) truncated = true;
-      seen += items.length;
-      for (const item of items) {
-        const repository = repositoryOf(item?.["repository_url"]);
-        const number = item?.["number"];
-        if (repository === null || !this.allows(repository) || !Number.isInteger(number) || number <= 0) {
-          outsideAllowlist += 1;
-          continue;
-        }
-        pullRequests.push({ repository, number });
-      }
-      if (items.length < SEARCH_PER_PAGE || seen >= total) break;
-      if (page === SEARCH_MAX_PAGES) truncated = true;
-    }
-    return { pullRequests, outsideAllowlist, truncated };
-  }
-  /**
-   * Files on the default branch of one allowlisted repository that mention
-   * `term`, from `GET /search/code` (docs/adr/0026, amended for #548). The
-   * query is built here from an identifier and the one repository, never from
-   * caller text, and a result from any other repository is dropped unread.
-   * One page of ten, no rate-limit retry: the caller can do without it.
-   */
-  async searchCode(term, repository, signal2) {
-    const [owner, name, ...rest] = repository.split("/");
-    if (owner === void 0 || name === void 0 || rest.length > 0 || !GITHUB_NAME.test(owner) || !REPOSITORY_NAME.test(name) || !this.allows(repository)) {
-      throw new NotAllowlisted(`${repository} is not in the allowlist, so it is never searched.`);
-    }
-    if (!CODE_SEARCH_TERM.test(term)) throw new NotAllowlisted(`Refused a code search for ${JSON.stringify(term)}: only an identifier is searched.`);
-    const q = encodeURIComponent(`"${term}" repo:${owner}/${name}`);
-    const { data } = await this.request(
-      `/search/code?q=${q}&per_page=${CODE_SEARCH_PER_PAGE}`,
-      false,
-      // Asks for `text_matches`, the fragment that names the term.
-      "application/vnd.github.text-match+json",
-      signal2
-    );
-    if (!Array.isArray(data?.items)) throw new Error("Code search returned no items array.");
-    const items = data.items;
-    const matches = [];
-    for (const item of items) {
-      const full2 = item?.["repository"]?.full_name;
-      const path = item?.["path"];
-      if (typeof full2 !== "string" || full2.toLowerCase() !== repository.toLowerCase() || typeof path !== "string") continue;
-      const fragments = (Array.isArray(item["text_matches"]) ? item["text_matches"] : []).map((match) => match?.fragment).filter((fragment) => typeof fragment === "string");
-      const blob = item["sha"];
-      if (typeof blob !== "string" || !/^[a-f0-9]{40}$/i.test(blob)) throw new Error("Code search returned no file revision.");
-      matches.push({ repository: full2, path, blob, fragments });
-    }
-    const total = typeof data?.total_count === "number" ? data.total_count : matches.length;
-    return { matches, truncated: data?.incomplete_results === true || total > items.length };
-  }
-  /** Read the exact blob returned by code search. A large or binary file supplies no line evidence. */
-  async readSearchBlob(repository, sha2, signal2) {
-    if (!this.allows(repository) || !/^[a-f0-9]{40}$/i.test(sha2)) throw new NotAllowlisted("Invalid search result.");
-    const path = `/repos/${repository}/git/blobs/${sha2}`;
-    this.assertAllowed(path);
-    const response = await this.doFetch(this.resolve(path).url, {
-      method: "GET",
-      redirect: "error",
-      signal: signal2,
-      headers: { accept: "application/vnd.github.raw+json", authorization: this.authorization() }
-    });
-    if (!response.ok || !response.body) throw new Error(`GitHub blob read returned ${response.status}.`);
-    let bytes = 0;
-    const chunks = [];
-    for await (const chunk of response.body) {
-      bytes += chunk.byteLength;
-      if (bytes > 256 * 1024 || chunk.includes(0)) throw new Error("Consumer file is binary or exceeds 256 KiB.");
-      chunks.push(chunk);
-    }
-    return Buffer.concat(chunks).toString("utf8");
-  }
-  /** Follows pagination up to `limit` items, so a huge repository cannot run away. */
-  async paginate(path, limit) {
-    const items = [];
-    let next = path;
-    while (next !== null && items.length < limit) {
-      const page = await this.get(next);
-      if (!Array.isArray(page.data)) break;
-      items.push(...page.data);
-      next = page.linkNext;
-    }
-    return items.slice(0, limit);
-  }
-  /**
-   * Pagination for endpoints that wrap each page as `{ total_count, <key>: [] }`
-   * rather than returning an array, such as check runs and combined statuses.
-   * `paginate` stops at the first page of those, because the page is not an
-   * array, which is how a pull request with more than 100 check runs read as
-   * having only its first 100.
-   */
-  async paginateWrapped(path, key2, limit) {
-    const items = [];
-    let next = path;
-    while (next !== null && items.length < limit) {
-      const page = await this.get(next);
-      const list3 = page.data?.[key2];
-      if (!Array.isArray(list3)) break;
-      items.push(...list3);
-      next = page.linkNext;
-    }
-    return items.slice(0, limit);
-  }
-};
 
 // plugins/review-voice/src/publish/ci.ts
 var MAX_ENTRIES = 1e3;
@@ -14470,7 +14737,8 @@ function recordRun(db, input) {
         ...input.lenses === void 0 ? {} : { lenses: input.lenses },
         ...input.structure === void 0 ? {} : { structure: input.structure },
         ...input.exclusions === void 0 ? {} : { exclusions: input.exclusions },
-        ...input.leftOut === void 0 ? {} : { leftOut: input.leftOut }
+        ...input.leftOut === void 0 ? {} : { leftOut: input.leftOut },
+        ...input.suggestedLabels === void 0 ? {} : { suggestedLabels: input.suggestedLabels }
       }),
       (/* @__PURE__ */ new Date()).toISOString(),
       JSON.stringify(input.stages ?? []),
@@ -14561,6 +14829,7 @@ function runDetail(db, reviewRunId) {
     structure: storedStructure(parsed2.structure),
     exclusions: parseExclusions(parsed2.exclusions),
     leftOut: Array.isArray(parsed2.leftOut) && parsed2.leftOut.every((path) => typeof path === "string") ? parsed2.leftOut : null,
+    suggestedLabels: Array.isArray(parsed2.suggestedLabels) ? parsed2.suggestedLabels.filter((label3) => typeof label3 === "string") : [],
     // Older rows predate the column, so absence is normal rather than an error.
     stages: (() => {
       const raw = row2["stages_json"];
@@ -18100,8 +18369,11 @@ var CONFIG_KEYS = {
     "max_words_per_finding",
     "max_total_words",
     "first_party_paths",
-    "linked_repositories"
+    "linked_repositories",
+    "mode_by_label",
+    "label_rules"
   ],
+  "review.label_rules[]": ["paths", "label"],
   "review.human_review": [
     "max_decision_points",
     "max_hunk_decision_points",
@@ -18116,7 +18388,7 @@ var CONFIG_KEYS = {
   "review.human_review.structure": ["file_line_crossing", "branch_growth", "removed_controls"],
   "review.structure": ["max_file_lines", "max_added_branches_per_function", "simplify"],
   "review.lanes[]": ["name", "agent", "prefix", "when", "severity"],
-  "review.lanes[].when": ["min_changed_source_lines", "paths", "exclude_kinds", "signals"],
+  "review.lanes[].when": ["min_changed_source_lines", "paths", "exclude_kinds", "signals", "labels"],
   "review.lanes[].severity": ["cap", "escalate"],
   "review.lanes[].severity.escalate": ["to", "requires"],
   ci: ["gate_checks", "stuck_after_minutes", "stuck_after_overrides", "rerun_signatures", "builtin_rerun_signatures"],
@@ -18158,7 +18430,7 @@ var CONFIG_KEYS = {
   outcomes: ["approval_window_days", "approval_escape_warn", "recover_from"],
   evaluate: ["stability_max_calls"],
   lenses: ["max_selected", "max_bytes"],
-  writes: ["github_posting_enabled"]
+  writes: ["github_posting_enabled", "labels_enabled"]
 };
 function section(value, path, warnings) {
   const block = asRecord2(value);
@@ -18242,6 +18514,17 @@ function readCostMode(review2, result) {
     if (known === void 0) result.warnings.push(`review.mode must be one of ${MODES.join(", ")}; using auto.`);
     else result.costMode.mode = known;
   }
+  const byLabel = review2["mode_by_label"];
+  if (byLabel !== void 0) {
+    const block2 = asRecord2(byLabel);
+    if (block2 === null) result.warnings.push("review.mode_by_label must be a map of label to mode; ignoring it.");
+    for (const [label3, value] of Object.entries(block2 ?? {})) {
+      const known = LABEL_MODES.find((candidate) => candidate === value);
+      if (known === void 0 || label3.trim() === "") {
+        result.warnings.push(`review.mode_by_label.${label3} must be one of ${LABEL_MODES.join(", ")}; ignoring it.`);
+      } else result.modeByLabel.push({ label: label3, mode: known });
+    }
+  }
   const models = review2["models"];
   if (models === void 0) return;
   const block = asRecord2(models);
@@ -18298,6 +18581,11 @@ function parseLane(entry, taken, path, warnings) {
       }
       when.signals = signals;
     }
+    const labels = rule["labels"];
+    if (labels !== void 0) {
+      if (!Array.isArray(labels) || !labels.every((label3) => typeof label3 === "string" && label3.trim() !== "")) return "when.labels must be a list of label names";
+      when.labels = labels;
+    }
   }
   const severity = {};
   if (block["severity"] !== void 0) {
@@ -18332,6 +18620,24 @@ function readEnvPassthrough(value, key2, result) {
     else result.warnings.push(`${key2}: ${JSON.stringify(entry)} is not a variable name; skipping it.`);
   }
   return names;
+}
+var LABEL_MODES = ["fast", "standard", "thorough"];
+function readLabelRules(value, result) {
+  if (value === void 0) return;
+  if (!Array.isArray(value)) {
+    result.warnings.push("review.label_rules must be a list; ignoring it.");
+    return;
+  }
+  value.forEach((entry, index) => {
+    const block = section(entry, `review.label_rules[${index}]`, result.warnings);
+    const paths = block?.["paths"];
+    const label3 = block?.["label"];
+    if (!Array.isArray(paths) || paths.length === 0 || !paths.every((path) => typeof path === "string" && path.length > 0)) {
+      result.warnings.push(`review.label_rules[${index}]: paths must be a list of globs; dropping the rule.`);
+    } else if (typeof label3 !== "string" || label3.trim() === "") {
+      result.warnings.push(`review.label_rules[${index}]: label must be a label name; dropping the rule.`);
+    } else result.labelRules.push({ paths, label: label3 });
+  });
 }
 function readLanes(value, result) {
   if (value === void 0) return;
@@ -19131,6 +19437,9 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners) {
   if (doc["reproduction"] !== void 0) readReproduction(doc["reproduction"], result);
   const writes = section(doc["writes"], "writes", result.warnings);
   result.postingEnabled = writes?.["github_posting_enabled"] === true;
+  const labelsEnabled = writes?.["labels_enabled"];
+  if (typeof labelsEnabled === "boolean") result.labelsEnabled = labelsEnabled;
+  else if (labelsEnabled !== void 0) result.warnings.push("writes.labels_enabled must be true or false; using false.");
   const ci = section(doc["ci"], "ci", result.warnings);
   const gateChecks = Array.isArray(ci?.["gate_checks"]) ? ci["gate_checks"] : [];
   for (const [index, entry] of gateChecks.entries()) {
@@ -19219,6 +19528,7 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners) {
     readCostMode(review2, result);
     readThresholds(review2, result);
     readLanes(review2["lanes"], result);
+    readLabelRules(review2["label_rules"], result);
     const suggestions = review2["suggestions"];
     if (typeof suggestions === "boolean") result.verdictPolicy.suggestions = suggestions;
     else if (suggestions !== void 0) result.warnings.push("review.suggestions must be true or false; using false.");
@@ -19296,6 +19606,9 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     },
     structure: { ...DEFAULT_STRUCTURE },
     costMode: { mode: "auto", models: {} },
+    modeByLabel: [],
+    labelRules: [],
+    labelsEnabled: false,
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},
@@ -19339,235 +19652,6 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     }
   }
   return result;
-}
-
-// plugins/review-voice/src/queue/relevance.ts
-var MAX_RELEVANCE_FILES = 3e3;
-var CODEOWNERS_PATHS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
-var lower = (value) => value.toLowerCase();
-var round2 = (value) => Math.round(value * 100) / 100;
-var fixed2 = (value) => value.toFixed(2);
-function parseCodeowners(text5) {
-  const entries = [];
-  for (const raw of text5.split(/\r?\n/)) {
-    const line3 = raw.trim();
-    if (line3 === "" || line3.startsWith("#") || line3.startsWith("\\#")) continue;
-    const tokens = line3.split(/\s+/).filter((token) => token.length > 0);
-    const first = tokens[0];
-    if (first === void 0) continue;
-    const owners = [];
-    for (const token of tokens.slice(1)) {
-      if (token.startsWith("#")) break;
-      owners.push(token);
-    }
-    entries.push({ pattern: first, owners });
-  }
-  return entries;
-}
-function codeownersPatternMatches(pattern, path) {
-  const target = path.replace(/^\//, "");
-  let body = pattern;
-  const directory = body.endsWith("/");
-  if (directory) body = body.slice(0, -1);
-  if (body === "") return false;
-  const anchored = body.includes("/");
-  if (body.startsWith("/")) body = body.slice(1);
-  if (body === "") return false;
-  const tests = [];
-  const add = (glob) => {
-    try {
-      tests.push(globToRegExp(glob));
-    } catch {
-    }
-  };
-  if (anchored) {
-    add(body);
-    if (directory) add(`${body}/**`);
-    else if (!/[*?[]/.test(body.slice(body.lastIndexOf("/") + 1))) add(`${body}/**`);
-  } else {
-    add(body);
-    add(`**/${body}`);
-    if (directory || !/[*?[]/.test(body)) {
-      add(`${body}/**`);
-      add(`**/${body}/**`);
-    }
-  }
-  return tests.some((candidate) => candidate.test(target));
-}
-function codeownersOwners(entries, path) {
-  let owners = null;
-  for (const entry of entries) {
-    if (codeownersPatternMatches(entry.pattern, path)) owners = entry.owners;
-  }
-  return owners;
-}
-function globMatchesPath(glob, path) {
-  try {
-    if (globToRegExp(glob).test(path)) return true;
-    return !glob.includes("/") && globToRegExp(`**/${glob}`).test(path);
-  } catch {
-    return false;
-  }
-}
-function addedLineMatch(patch, pattern) {
-  let headLine = 0;
-  for (const line3 of patch.split("\n")) {
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line3);
-    if (hunk !== null) {
-      headLine = Number(hunk[1]);
-      continue;
-    }
-    if (line3.startsWith("+") && !line3.startsWith("+++")) {
-      if (pattern.test(line3.slice(1))) return headLine;
-      headLine += 1;
-    } else if (line3.startsWith(" ") || line3 === "") {
-      headLine += 1;
-    }
-  }
-  return null;
-}
-function keywordMatches(keyword, text5) {
-  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  try {
-    return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "iu").test(text5);
-  } catch {
-    return false;
-  }
-}
-async function readCodeowners(client, repository, baseSha) {
-  if (baseSha === "") return { kind: "unreadable", detail: "the pull request named no base commit" };
-  for (const path of CODEOWNERS_PATHS) {
-    const encoded = path.split("/").map(encodeURIComponent).join("/");
-    let data;
-    try {
-      ({ data } = await client.get(
-        `/repos/${repository}/contents/${encoded}?ref=${encodeURIComponent(baseSha)}`
-      ));
-    } catch (error) {
-      if (error instanceof GitHubError && error.status === 404) continue;
-      return { kind: "unreadable", detail: error instanceof Error ? error.message : String(error) };
-    }
-    if (data?.type !== "file" || data.encoding !== "base64" || typeof data.content !== "string") {
-      return { kind: "unreadable", detail: `${path} exists at the base but could not be read as a text file` };
-    }
-    return { kind: "found", path, entries: parseCodeowners(Buffer.from(data.content, "base64").toString("utf8")) };
-  }
-  return { kind: "missing" };
-}
-async function readFiles(client, repository, pull, maxFiles) {
-  const files2 = [];
-  let truncated = false;
-  let next = `/repos/${repository}/pulls/${pull}/files?per_page=100`;
-  while (next !== null) {
-    const page = await client.get(next);
-    if (!Array.isArray(page.data)) break;
-    for (const raw of page.data) {
-      if (files2.length >= maxFiles) {
-        truncated = true;
-        break;
-      }
-      if (typeof raw?.filename !== "string" || raw.filename.length === 0) continue;
-      const lines2 = (value) => typeof value === "number" && value > 0 ? value : 0;
-      files2.push({
-        filename: raw.filename,
-        previousFilename: typeof raw.previous_filename === "string" ? raw.previous_filename : null,
-        changedLines: lines2(raw.additions) + lines2(raw.deletions),
-        patch: typeof raw.patch === "string" ? raw.patch : null
-      });
-    }
-    if (truncated) break;
-    next = page.linkNext;
-    if (next !== null && files2.length >= maxFiles) truncated = true;
-  }
-  return { files: files2, truncated };
-}
-async function checkRelevance(deps) {
-  const { client, config: config2, repository, pull, pullRequest } = deps;
-  const signals = [];
-  const { files: files2, truncated } = await readFiles(client, repository, pull, deps.maxFiles ?? MAX_RELEVANCE_FILES);
-  let ownedShare = null;
-  let ownedNote;
-  let ownedSignal = false;
-  if (config2.teams.length === 0) {
-    ownedNote = "Owned share not checked: no teams are configured (queue.relevance.teams and queue.teams are empty).";
-  } else {
-    const codeowners = await readCodeowners(client, repository, pullRequest.baseSha);
-    if (codeowners.kind === "missing") {
-      ownedNote = `Owned share unknown: no CODEOWNERS at the base (${CODEOWNERS_PATHS.join(", ")}).`;
-    } else if (codeowners.kind === "unreadable") {
-      ownedNote = `Owned share unknown: CODEOWNERS at the base could not be read (${codeowners.detail}).`;
-    } else {
-      const wanted = new Set(config2.teams.map((team) => `@${lower(team)}`));
-      const matchedTeams = /* @__PURE__ */ new Set();
-      let total = 0;
-      let owned = 0;
-      for (const file2 of files2) {
-        total += file2.changedLines;
-        const owners = codeownersOwners(codeowners.entries, file2.filename) ?? [];
-        const teamsHere = owners.filter((owner) => wanted.has(lower(owner)));
-        if (teamsHere.length === 0) continue;
-        if (config2.ignoreOwnedPaths.some((glob) => globMatchesPath(glob, file2.filename))) continue;
-        owned += file2.changedLines;
-        for (const team of teamsHere) {
-          matchedTeams.add(config2.teams.find((configured) => `@${lower(configured)}` === lower(team)) ?? team.replace(/^@/, ""));
-        }
-      }
-      if (total === 0) {
-        ownedShare = 0;
-        ownedNote = "Owned share 0.00: the pull request changes no lines in the files read.";
-      } else {
-        const share = owned / total;
-        ownedShare = round2(share);
-        if (owned > 0 && share >= config2.minOwnedShare) {
-          ownedSignal = true;
-          signals.push({
-            kind: "owned",
-            detail: `owned share ${fixed2(share)} meets min_owned_share ${fixed2(config2.minOwnedShare)} (${owned} of ${total} changed lines in files owned by ${[...matchedTeams].map((team) => `@${team}`).join(", ")} via ${codeowners.path})`
-          });
-          ownedNote = "";
-        } else {
-          ownedNote = `Owned share ${fixed2(share)} is below min_owned_share ${fixed2(config2.minOwnedShare)} (${owned} of ${total} changed lines in team-owned files via ${codeowners.path}).`;
-        }
-      }
-    }
-  }
-  for (const glob of config2.paths) {
-    const file2 = files2.find(
-      (candidate) => globMatchesPath(glob, candidate.filename) || candidate.previousFilename !== null && globMatchesPath(glob, candidate.previousFilename)
-    );
-    if (file2 !== void 0) signals.push({ kind: "path", detail: `path ${glob} matched ${file2.filename}` });
-  }
-  for (const source of config2.addedLinePatterns) {
-    let pattern;
-    try {
-      pattern = new RegExp(source, "i");
-    } catch {
-      continue;
-    }
-    for (const file2 of files2) {
-      if (file2.patch === null) continue;
-      const line3 = addedLineMatch(file2.patch, pattern);
-      if (line3 !== null) {
-        signals.push({ kind: "added_line", detail: `added line pattern ${source} matched ${file2.filename}:${line3}` });
-        break;
-      }
-    }
-  }
-  if (config2.authors.some((login) => lower(login) === lower(pullRequest.author))) {
-    signals.push({ kind: "author", detail: `author @${pullRequest.author} is in queue.relevance.authors` });
-  }
-  const text5 = `${pullRequest.title}
-${pullRequest.body}`;
-  for (const keyword of config2.keywords) {
-    if (keywordMatches(keyword, text5)) {
-      signals.push({ kind: "keyword", detail: `keyword "${keyword}" in the title or description` });
-    }
-  }
-  const reasons = signals.map((signal2) => signal2.detail);
-  if (!ownedSignal && ownedNote !== "") reasons.push(ownedNote);
-  if (truncated) reasons.push(`The file list was truncated at ${files2.length} files; the owned share covers only those.`);
-  if (signals.length === 0) reasons.push("No relevance signal matched.");
-  return { relevant: signals.length > 0, signals, ownedShare, truncated, reasons };
 }
 
 // plugins/review-voice/src/store/watch.ts
@@ -20073,6 +20157,8 @@ var WriteViolation = class extends Error {
 var REVIEW_EVENTS = ["APPROVE", "COMMENT", "REQUEST_CHANGES"];
 var REVIEW_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/reviews$/;
 var REPLY_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/comments\/([1-9][0-9]*)\/replies$/;
+var LABELS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/issues\/([1-9][0-9]*)\/labels$/;
+var LABEL_MAX_LENGTH = 50;
 var REPLY_MAX_LENGTH = 600;
 var SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 var ReviewWriter = class {
@@ -20115,19 +20201,27 @@ var ReviewWriter = class {
       htmlUrl: typeof record3["html_url"] === "string" ? record3["html_url"] : null
     };
   }
+  /** Adds labels to a pull request, with exactly `{ labels }`; GitHub keeps the labels it already has. */
+  async addLabels(repository, pullNumber, labels) {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused labels on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    await this.request("POST", `/repos/${repository}/issues/${pullNumber}/labels`, { labels });
+  }
   /**
-   * Every request goes through here, and here admits one method and two paths.
+   * Every request goes through here, and here admits one method and three paths.
    * Public so the refusal can be tested directly rather than inferred.
    */
   async request(method, path, body) {
     if (method !== "POST") {
-      throw new WriteViolation(`Review Voice writes two things, a review and a reply to its own comment; refused a ${method} to ${path}.`);
+      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment and opted-in labels; refused a ${method} to ${path}.`);
     }
-    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path);
+    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path);
     if (match === null) {
-      throw new WriteViolation(`Review Voice writes two things, a review and a reply to its own comment; refused a POST to ${path}.`);
+      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment and opted-in labels; refused a POST to ${path}.`);
     }
     if (REPLY_PATH.test(path)) assertReplyBody(body);
+    if (LABELS_PATH.test(path)) assertLabelsBody(body);
     const repository = `${match[1]}/${match[2]}`;
     if (!this.allowlist.has(repository.toLowerCase())) {
       throw new NotAllowlisted(`${repository} is not a repository this writer may post to.`);
@@ -20181,6 +20275,12 @@ function assertPayload(payload) {
   const keys = Object.keys(payload).sort().join(",");
   if (keys !== "body,comments,commit_id,event") {
     throw new WriteViolation(`Refused a review with unexpected fields: ${keys}.`);
+  }
+}
+function assertLabelsBody(body) {
+  const labels = typeof body === "object" && body !== null ? body.labels : void 0;
+  if (Object.keys(body ?? {}).join(",") !== "labels" || !Array.isArray(labels) || labels.length === 0 || labels.length > 10 || !labels.every((label3) => typeof label3 === "string" && label3.trim() !== "" && label3.length <= LABEL_MAX_LENGTH)) {
+    throw new WriteViolation("Refused a label write that is not { labels } with one to ten label names.");
   }
 }
 function assertReplyBody(payload) {
@@ -20944,6 +21044,18 @@ function claimKey(db, key2, subject, metadata, action = "review_post_attempted")
     throw error;
   }
 }
+async function addSuggestedLabels(options, writer, subject, labels) {
+  if (options.labelsEnabled !== true || labels.length === 0) return null;
+  try {
+    await writer.addLabels(options.repository, options.pullNumber, [...labels]);
+    recordAudit(options.db, "review_post_labels_added", subject, { labels });
+    return { added: [...labels] };
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    recordAudit(options.db, "review_post_labels_failed", subject, { labels, message });
+    return { failed: [...labels], error: message };
+  }
+}
 async function postReview(options) {
   const subject = { type: "pull_request", id: subjectId(options.repository, options.pullNumber) };
   const postCheck = evaluatePostingGate(options.db, options.postingEnabled);
@@ -21103,9 +21215,18 @@ async function postReview(options) {
       reviewId: review2.id,
       url: review2.htmlUrl
     });
+    const labels = await addSuggestedLabels(options, writer, subject, run.suggestedLabels);
     return {
       exitCode: 0,
-      output: { status: "sent", reasons: verdict2.reasons, key: key2, verdict: verdict2, postCheck, review: { id: review2.id, url: review2.htmlUrl, state: review2.state } }
+      output: {
+        status: "sent",
+        reasons: verdict2.reasons,
+        key: key2,
+        verdict: verdict2,
+        postCheck,
+        review: { id: review2.id, url: review2.htmlUrl, state: review2.state },
+        ...labels === null ? {} : { labels }
+      }
     };
   } catch (error) {
     const status = error instanceof GitHubError ? error.status : null;
@@ -21652,6 +21773,7 @@ async function verdict(options, client, db, entry, recheck) {
     confirm: true,
     event: output.event ?? void 0,
     postingEnabled: config2.postingEnabled,
+    labelsEnabled: config2.labelsEnabled,
     // On under watch (docs/adr/0028): an unattended post must not talk over a person.
     recheckThread: true
   });
@@ -21964,6 +22086,9 @@ var COMMAND_HELP = {
       "  output and the vendored files. A file git reports as binary, or one GitHub serves no patch",
       "  for, has no lines to read, so it is left out and counted whatever its name, the key or the",
       "  flag say.",
+      "Labels: on --pr, files.json keeps the pull request's `labels`, from the read that names its head,",
+      "  and `labelSuggestions`: each review.label_rules label the changed paths imply and the pull",
+      "  request lacks, also as the local `labelNote` in the summary (docs/adr/0046).",
       "Reads: nothing on stdin (--pr reads the pull request from GitHub, read-only).",
       "Writes: the diff as JSON on stdout, or with --out, diff.patch and files.json in <dir>.",
       "Exit codes: 0 ok, 2 bad invocation or unreadable input."
@@ -22159,8 +22284,9 @@ var COMMAND_HELP = {
       "review-voice lenses [--files <path>] [--diff-file <path>] [--ref <ref>]",
       "review-voice lenses export --format <review|copilot|cursor|bugbot> --out <dir> [--ref <ref>]",
       "  Read .review-voice/lenses/*.md (docs/LENSES.md) and select every lens one of whose triggers",
-      "  fires on the reviewed files: paths, added_line_patterns, labels (only when the manifest carries",
-      "  labels) or structural signals. triggers.owners is validated and never fires yet.",
+      "  fires on the reviewed files: paths, added_line_patterns, labels (the manifest's pull request",
+      "  labels, ignoring case), owners (a team CODEOWNERS at --ref names for a reviewed file) or",
+      "  structural signals.",
       "",
       "Flags:",
       "  --files <path>         files.json from diff --out",
@@ -22899,7 +23025,9 @@ var COMMAND_HELP = {
       "Reads: the validated review on stdin.",
       "  The settings come from an absolute REVIEW_VOICE_CONFIG, else this checkout. /review-voice:draft-review",
       "  sets it from `config resolve`, so a pull request's head cannot choose its own verdict.",
-      "Writes: JSON on stdout. With --confirm, WRITES the review to GitHub (one of the plugin's two writes; see reply).",
+      "Writes: JSON on stdout. With --confirm, WRITES the review to GitHub (see reply for the other write). With",
+      "  writes.labels_enabled also true, a sent review is followed by the labels review.label_rules suggested for",
+      "  the run (POST issues/<n>/labels, adding only), reported in `labels` and audited (docs/adr/0046).",
       "Exit codes: 0 sent, previewed or carried, 1 the send failed, 2 refused or bad invocation,",
       "  3 the head moved, 4 CI still running on an approval, 5 CI red, 6 CI needs a rerun,",
       '  8 the thread re-check found a finding someone else raised ({refused: "thread-changed",',
@@ -23132,10 +23260,12 @@ var COMMAND_HELP = {
       "Flags:",
       "  --files <path>         files.json from `diff --out` (required)",
       "  --diff-file <path>     diff.patch from `diff --out` (required)",
-      "  --mode <mode>          fast, standard, thorough or auto; beats review.mode",
+      "  --mode <mode>          fast, standard, thorough or auto; beats review.mode_by_label and review.mode",
       "  --authorship <file>    authorship.json the review driver writes, naming who wrote the change from a",
       "                         Bot author and Co-authored-by trailers. A lead for the challenge family only",
-      "Reads: --files, --diff-file, --authorship, and review.mode, review.models, verification.enabled and",
+      "Labels: without --mode, the first review.mode_by_label entry whose label the manifest carries",
+      "  (ignoring case) sets the mode, and `reason` names it (docs/adr/0046).",
+      "Reads: --files, --diff-file, --authorship, and review.mode, review.mode_by_label, review.models, verification.enabled and",
       "  the reproduction block from .review-voice/config.yaml when the working directory has one, or an",
       "  absolute REVIEW_VOICE_CONFIG; runners only from an absolute REVIEW_VOICE_CONFIG whose source is the",
       "  operator's (no REVIEW_VOICE_CONFIG_SOURCE beside it, or flag or env there; the review driver passes",
@@ -23160,6 +23290,8 @@ var COMMAND_HELP = {
       "  (docs/adr/0023). The diff lane always runs. Another lane runs when its changed",
       "  lines, within its paths, reach min_changed_source_lines. Lines are counted as",
       "  plan counts them, except that the lane's exclude_kinds replaces the kinds left out.",
+      "  A lane with when.signals or when.labels also wakes on a signal that fired or on a pull",
+      "  request label in the manifest, matched ignoring case (docs/adr/0046).",
       "",
       "Flags:",
       "  --files <path>         files.json from `diff --out` (required)",
@@ -26042,7 +26174,8 @@ async function acquirePullRequestDiff(options) {
     truncationNote: truncated ? `Only ${rawFiles.length} of ${pull.changed_files} changed files were read. This review covers part of the change.` : null,
     refs,
     suspectedWrongBase: await detectWrongBase(client, options.repository, pull),
-    squashedParentSuspected: squashedParent(files2.filter((file2) => file2.excludedBecause === SAME_AS_BASE_TIP).length, pull.base.ref)
+    squashedParentSuspected: squashedParent(files2.filter((file2) => file2.excludedBecause === SAME_AS_BASE_TIP).length, pull.base.ref),
+    labels: (Array.isArray(pull.labels) ? pull.labels : []).map((label3) => typeof label3 === "object" && label3 !== null ? label3.name : void 0).filter((name) => typeof name === "string")
   };
 }
 
@@ -26279,7 +26412,7 @@ async function prep(run) {
   const refs = isRecord6(run.summary["refs"]) ? run.summary["refs"] : {};
   const baseReadable = isRecord6(refs["base"]) && refs["base"]["available"] === true;
   run.base = typeof run.summary["mergeBase"] === "string" ? run.summary["mergeBase"] : baseReadable ? String(run.summary["base"]) : null;
-  for (const key2 of ["truncationNote", "scopeNote", "humanReviewNote", "dependencyNote"]) {
+  for (const key2 of ["truncationNote", "scopeNote", "humanReviewNote", "dependencyNote", "labelNote"]) {
     if (typeof run.summary[key2] === "string") run.notes.push(run.summary[key2]);
   }
   noteConfigChange(run);
@@ -27099,6 +27232,8 @@ async function record2(run, extra) {
   const output = parsed(posted.stdout);
   run.exitCode = posted.code;
   run.posted = output["status"] === "sent";
+  const labels = output["labels"];
+  if (isRecord6(labels) && typeof labels["error"] === "string") run.notes.push(`The suggested labels were not added: ${labels["error"]}`);
   const review2 = isRecord6(output["review"]) ? output["review"]["url"] : output["reviewUrl"];
   if (typeof review2 === "string") run.reviewUrl = review2;
   const reasons = output["reasons"];
@@ -33347,6 +33482,7 @@ function diffSummary(result) {
     complexity: result.complexity ?? null,
     humanReviewNote: result.humanReviewNote ?? null,
     dependencyNote: result.dependencyNote ?? null,
+    labelNote: result.labelNote ?? null,
     structure: result.structure ?? null,
     truncated: result.truncated ?? false,
     truncationNote: result.truncationNote ?? null,
@@ -33398,12 +33534,14 @@ async function emitDiff(acquired, outDir) {
     assessed.level = "high";
   }
   const complexity = applyStructureHumanReviewCap(assessed, structure, config2?.humanReview);
+  const suggestions = acquired.labels === void 0 ? [] : labelSuggestions(config2?.labelRules ?? [], (acquired.files ?? []).map((file2) => file2.path), acquired.labels);
   const result = {
     ...emitted,
     complexity,
     humanReviewNote: humanReviewNote(complexity),
     dependencyNote: dependencyCheck.note,
-    structure
+    structure,
+    ...acquired.labels === void 0 ? {} : { labelSuggestions: suggestions, labelNote: labelNote(suggestions) }
   };
   if (outDir === null) {
     console.log(JSON.stringify(result, null, 2));
@@ -34833,8 +34971,10 @@ async function planCommand(argv) {
   for (const warning of config2?.warnings ?? []) console.error(`Warning: ${warning}`);
   const change = productionChange(changed, diffText, config2?.humanReview, generated);
   const complexity = asLevel(manifest["complexity"]);
+  const labels = manifestLabels(manifest);
+  const byLabel = requested === void 0 ? config2?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : void 0;
   const plan = resolvePlan({
-    requested: requested ?? config2?.costMode.mode ?? "auto",
+    requested: requested ?? byLabel?.mode ?? config2?.costMode.mode ?? "auto",
     models: config2?.costMode.models ?? {},
     ...change,
     complexity,
@@ -34844,6 +34984,7 @@ async function planCommand(argv) {
     runners: config2?.runners,
     authorship
   });
+  if (byLabel !== void 0) plan.reason = `label ${byLabel.label} sets ${byLabel.mode} (review.mode_by_label)`;
   console.log(JSON.stringify(plan, null, 2));
   return 0;
 }
@@ -34861,7 +35002,8 @@ async function lanesCommand(argv) {
   const lanes2 = eligibleLanes(config2?.lanes ?? [DIFF_LANE], input.changed, input.diffText, {
     humanReview: config2?.humanReview,
     markedGenerated: input.generated,
-    structure: input.manifest["structure"]
+    structure: input.manifest["structure"],
+    labels: manifestLabels(input.manifest)
   });
   console.log(JSON.stringify(lanes2, null, 2));
   return 0;
@@ -34930,6 +35072,7 @@ async function postCommand(argv) {
       confirm: argv.includes("--confirm"),
       event: flag2(argv, "--event")?.toUpperCase(),
       postingEnabled: config2?.postingEnabled ?? false,
+      labelsEnabled: config2?.labelsEnabled ?? false,
       gateChecks: config2?.ciGateChecks ?? [],
       ciRules: config2?.ciRules ?? {},
       owner: config2?.ownerReviewer ?? null,
@@ -38846,6 +38989,7 @@ async function recordCommand(argv) {
   let structure;
   let exclusions;
   let leftOut;
+  let suggestedLabels;
   const knownPaths = /* @__PURE__ */ new Set();
   const pullFiles = /* @__PURE__ */ new Set();
   let pullFilesListed = false;
@@ -38877,6 +39021,9 @@ async function recordCommand(argv) {
       if (manifest.structure !== void 0 && manifest.structure !== null) {
         structure = recordedStructure(manifest.structure) ?? void 0;
         if (structure === void 0) console.error(`The structure signals in ${filesFile} are malformed; recording without them.`);
+      }
+      if (Array.isArray(manifest.labelSuggestions)) {
+        suggestedLabels = manifest.labelSuggestions.map((entry) => typeof entry === "object" && entry !== null ? entry.label : void 0).filter((label3) => typeof label3 === "string" && label3.trim() !== "");
       }
       if (manifest.exclusions !== void 0 && manifest.exclusions !== null) {
         exclusions = parseExclusions(manifest.exclusions) ?? void 0;
@@ -39240,6 +39387,7 @@ async function recordCommand(argv) {
       ...structure === void 0 ? {} : { structure },
       ...exclusions === void 0 ? {} : { exclusions },
       ...leftOut === void 0 ? {} : { leftOut },
+      ...suggestedLabels === void 0 || suggestedLabels.length === 0 ? {} : { suggestedLabels },
       toolSignals,
       conventions,
       provenance: {

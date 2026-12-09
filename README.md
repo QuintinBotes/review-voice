@@ -223,7 +223,8 @@ that provider's host: `bedrock-runtime.<region>.amazonaws.com`,
 `<resource>.services.ai.azure.com` (see [docs/ACTION.md](docs/ACTION.md#credentials)).
 The agents' process gets no `GITHUB_TOKEN`, `GH_TOKEN` or `REVIEW_VOICE_*`
 variable. The only GitHub writes are `post` (including `review --post` and
-`watch --post`) and `reply`, both behind `writes.github_posting_enabled`.
+`watch --post`) and `reply`, both behind `writes.github_posting_enabled`, and
+the labels a post adds under `writes.labels_enabled` (off by default).
 
 ## Contributing
 

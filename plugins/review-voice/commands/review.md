@@ -280,6 +280,12 @@ adds. It is local only: do not post it or comment on the dependencies. A
 dependency with an advisory that holds the approval is named in
 `humanReviewNote` instead.
 
+**If `labelNote` is not null, print it on its own line after the findings, the
+same way.** On a `--pr` run it names each label `review.label_rules` implies
+from the changed paths and the pull request lacks. It is local only: never put
+it in the review text. With `writes.labels_enabled: true` a confirmed `post`
+adds those labels after the review is sent, and its output says so in `labels`.
+
 **If `humanReviewNote` is not null, print it on its own line after the
 findings, the same way, including after `No actionable findings.`.** It is
 computed by `diff` from the diff and is not part of the validated text. It

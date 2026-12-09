@@ -455,7 +455,7 @@ async function prep(run: Run): Promise<void> {
   const refs = isRecord(run.summary['refs']) ? run.summary['refs'] : {};
   const baseReadable = isRecord(refs['base']) && refs['base']['available'] === true;
   run.base = typeof run.summary['mergeBase'] === 'string' ? run.summary['mergeBase'] : baseReadable ? String(run.summary['base']) : null;
-  for (const key of ['truncationNote', 'scopeNote', 'humanReviewNote', 'dependencyNote'] as const) {
+  for (const key of ['truncationNote', 'scopeNote', 'humanReviewNote', 'dependencyNote', 'labelNote'] as const) {
     if (typeof run.summary[key] === 'string') run.notes.push(run.summary[key] as string);
   }
   noteConfigChange(run);
@@ -1419,6 +1419,8 @@ async function record(run: Run, extra: string[]): Promise<void> {
   const output = parsed(posted.stdout);
   run.exitCode = posted.code;
   run.posted = output['status'] === 'sent';
+  const labels = output['labels'];
+  if (isRecord(labels) && typeof labels['error'] === 'string') run.notes.push(`The suggested labels were not added: ${labels['error']}`);
   const review = isRecord(output['review']) ? output['review']['url'] : output['reviewUrl'];
   if (typeof review === 'string') run.reviewUrl = review;
   // Posting off is the config's choice, not a failed review: the first pull request adding a config is read against a

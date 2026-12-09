@@ -5,6 +5,7 @@ import type { ChangedFile } from '../diff/acquire.ts';
 import type { HumanReviewConfigInput } from '../diff/complexity.ts';
 import { governsAny } from '../conventions/globs.ts';
 import { productionChange, type ChangeKind, type Tier } from './plan.ts';
+import { hasLabel } from './labels.ts';
 
 /** Configured analyst lanes (docs/adr/0023). Pure apart from finding the plugin's agents directory. */
 
@@ -32,7 +33,7 @@ export interface Lane {
   agent: string;
   /** Every candidate_id from this lane starts with it. */
   prefix: string;
-  when: { minChangedSourceLines?: number; paths?: string[]; excludeKinds?: ChangeKind[]; signals?: LaneSignal[] };
+  when: { minChangedSourceLines?: number; paths?: string[]; excludeKinds?: ChangeKind[]; signals?: LaneSignal[]; labels?: string[] };
   severity: { cap?: Tier; escalate?: { to: Tier; requires: 'blocker_confirmed' } };
 }
 
@@ -95,6 +96,8 @@ export function signalPaths(structure: unknown, signal: LaneSignal): string[] {
  * except that a lane's `exclude_kinds` replaces the kinds left out. A lane with
  * `signals` also wakes when one of them is non-empty in `structure`; with
  * `signals` an absent minimum is no minimum rather than zero (docs/adr/0023).
+ * `labels` works as `signals` does: a pull request label it names wakes the
+ * lane, matched exactly and ignoring case (docs/adr/0046).
  */
 export function eligibleLanes(
   lanes: readonly Lane[],
@@ -105,6 +108,8 @@ export function eligibleLanes(
     markedGenerated?: ReadonlySet<string>;
     /** The manifest's `structure` block, as read from files.json. */
     structure?: unknown;
+    /** The pull request's labels, as read from files.json; none for a local diff. */
+    labels?: readonly string[];
   } = {},
 ): LaneEligibility[] {
   return lanes.map((lane) => {
@@ -116,20 +121,22 @@ export function eligibleLanes(
       counts,
     });
     const measured = `${lines} changed source line${lines === 1 ? '' : 's'}${paths === undefined ? '' : ` in ${paths.join(', ')}`}`;
-    const signals = lane.when.signals;
-    if (signals !== undefined) {
+    const { signals, labels } = lane.when;
+    if (signals !== undefined || labels !== undefined) {
       const where = paths === undefined ? '' : ` in ${paths.join(', ')}`;
-      const fired = signals
+      const fired = (signals ?? [])
         .map((signal) => ({ signal, count: signalCount(options.structure, signal, paths) }))
         .filter(({ count }) => count > 0);
       const set = lane.when.minChangedSourceLines;
       const met = set !== undefined && lines >= set;
       const held = [
         ...fired.map(({ signal, count }) => `${signal}: ${count} entr${count === 1 ? 'y' : 'ies'}${where}`),
+        ...(labels ?? []).filter((label) => hasLabel(options.labels ?? [], label)).map((label) => `label ${label}`),
         ...(met ? [`${measured}, at least ${set}`] : []),
       ];
       if (held.length > 0) return { lane, eligible: true, reason: held.join('; ') };
-      const asked = `none of ${signals.length === 0 ? 'no signals' : signals.join(', ')} fired${where}`;
+      const named = [...(signals ?? []), ...(labels ?? []).map((label) => `label ${label}`)];
+      const asked = `none of ${named.length === 0 ? 'no signals' : named.join(', ')} fired${where}`;
       return {
         lane,
         eligible: false,

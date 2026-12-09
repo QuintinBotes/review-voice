@@ -55,3 +55,4 @@ after that gate. 0021 to 0031 make Review Voice a watcher; see
 | [0041](0041-holds-are-recorded-as-data.md) | Holds are recorded as data | Accepted |
 | [0042](0042-the-actions-reviews-are-recovered-from-github.md) | The Action's reviews are recovered from GitHub | Accepted |
 | [0044](0044-team-lenses-are-selected-by-code-and-answered.md) | Team lenses are selected by code and answered | Accepted |
+| [0046](0046-routing-by-label-and-codeowners-is-a-lookup.md) | Routing by label and CODEOWNERS is a lookup | Accepted |

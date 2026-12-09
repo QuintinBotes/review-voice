@@ -81,6 +81,7 @@ export async function postCommand(argv: string[]): Promise<number> {
       confirm: argv.includes('--confirm'),
       event: flag(argv, '--event')?.toUpperCase(),
       postingEnabled: config?.postingEnabled ?? false,
+      labelsEnabled: config?.labelsEnabled ?? false,
       gateChecks: config?.ciGateChecks ?? [],
       ciRules: config?.ciRules ?? {},
       owner: config?.ownerReviewer ?? null,

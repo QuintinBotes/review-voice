@@ -761,6 +761,8 @@ export interface PostOptions extends VerdictOptions {
   event?: string | undefined;
   /** `writes.github_posting_enabled`. */
   postingEnabled: boolean;
+  /** `writes.labels_enabled`: a sent review is followed by the labels its run suggested (docs/adr/0046). Off unless true. */
+  labelsEnabled?: boolean | undefined;
   /** `--recheck-thread`; `verdict.recheck_thread_before_post` turns it on too. */
   recheckThread?: boolean | undefined;
 }
@@ -788,6 +790,8 @@ export interface PostOutput {
   /** Set with exit 8, when the thread re-read just before sending found a finding someone else raised. */
   refused?: 'thread-changed';
   findings?: RaisedFinding[];
+  /** Under `writes.labels_enabled`: the suggested labels added after the review was sent, or why they were not. */
+  labels?: { added: string[] } | { failed: string[]; error: string };
 }
 
 /** The candidates the run was recorded with, as `check-candidates` read them; malformed ones are skipped. */
@@ -965,6 +969,29 @@ export function claimKey(
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
+  }
+}
+
+/**
+ * The labels `review.label_rules` suggested for the run, added once the review
+ * is sent and only under `writes.labels_enabled` (docs/adr/0046). A failure is
+ * audited and reported, never a failed post: the review is already on GitHub.
+ */
+async function addSuggestedLabels(
+  options: PostOptions,
+  writer: ReviewWriter,
+  subject: { type: string; id: string },
+  labels: readonly string[],
+): Promise<PostOutput['labels'] | null> {
+  if (options.labelsEnabled !== true || labels.length === 0) return null;
+  try {
+    await writer.addLabels(options.repository, options.pullNumber, [...labels]);
+    recordAudit(options.db, 'review_post_labels_added', subject, { labels });
+    return { added: [...labels] };
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    recordAudit(options.db, 'review_post_labels_failed', subject, { labels, message });
+    return { failed: [...labels], error: message };
   }
 }
 
@@ -1168,9 +1195,18 @@ export async function postReview(options: PostOptions): Promise<{ exitCode: numb
       reviewId: review.id,
       url: review.htmlUrl,
     });
+    const labels = await addSuggestedLabels(options, writer, subject, run.suggestedLabels);
     return {
       exitCode: 0,
-      output: { status: 'sent', reasons: verdict.reasons, key, verdict, postCheck, review: { id: review.id, url: review.htmlUrl, state: review.state } },
+      output: {
+        status: 'sent',
+        reasons: verdict.reasons,
+        key,
+        verdict,
+        postCheck,
+        review: { id: review.id, url: review.htmlUrl, state: review.state },
+        ...(labels === null ? {} : { labels }),
+      },
     };
   } catch (error) {
     const status = error instanceof GitHubError ? error.status : null;

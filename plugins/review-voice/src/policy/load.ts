@@ -15,7 +15,8 @@ import { DEPENDENCY_SEVERITIES, type DependencySeverity } from '../diff/dependen
 import { DEFAULT_STRUCTURE, type StructureConfig } from '../diff/structure.ts';
 import { DEFAULT_VERDICT_POLICY, POSTED_TIERS, type VerdictPolicy } from '../publish/verdict.ts';
 import { globToRegExp } from '../conventions/globs.ts';
-import { CHANGE_KINDS, MODEL_KEYS, MODES, type ChangeKind, type ModelOverrides, type RequestedMode, type Tier } from '../review/plan.ts';
+import { CHANGE_KINDS, MODEL_KEYS, MODES, type ChangeKind, type Mode, type ModelOverrides, type RequestedMode, type Tier } from '../review/plan.ts';
+import type { LabelRule } from '../review/labels.ts';
 import { agentExists, DIFF_LANE, LANE_SIGNALS, LANE_TIERS, type Lane, type LaneSignal } from '../review/lanes.ts';
 import { allowlistEntryProblem } from '../github/client.ts';
 import {
@@ -134,6 +135,12 @@ export interface LoadedConfig {
   structure: StructureConfig;
   /** `review.mode` and `review.models` (docs/adr/0025). */
   costMode: { mode: RequestedMode; models: ModelOverrides };
+  /** `review.mode_by_label` in file order (docs/adr/0046). */
+  modeByLabel: { label: string; mode: Mode }[];
+  /** `review.label_rules`: labels a pull request's paths imply (docs/adr/0046). */
+  labelRules: LabelRule[];
+  /** `writes.labels_enabled`: a confirmed post may also add the suggested labels. Off by default. */
+  labelsEnabled: boolean;
   /** `verdict:`, `review.human_review.cap_approval` and `review.suggestions`; see docs/adr/0028 and 0033. */
   verdictPolicy: VerdictPolicy;
   /** `review.lanes` after the built-in diff lane, which is always first (docs/adr/0023). */
@@ -199,8 +206,9 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
     'lanes', 'suggestions', 'linked_issues', 'max_findings', 'max_words_per_finding', 'max_total_words', 'first_party_paths',
-    'linked_repositories',
+    'linked_repositories', 'mode_by_label', 'label_rules',
   ],
+  'review.label_rules[]': ['paths', 'label'],
   'review.human_review': [
     'max_decision_points', 'max_hunk_decision_points', 'sensitive_paths', 'sensitive_exempt_paths', 'test_paths',
     'generated_paths', 'cap_approval', 'structure', 'dependency_review',
@@ -208,7 +216,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   'review.human_review.structure': ['file_line_crossing', 'branch_growth', 'removed_controls'],
   'review.structure': ['max_file_lines', 'max_added_branches_per_function', 'simplify'],
   'review.lanes[]': ['name', 'agent', 'prefix', 'when', 'severity'],
-  'review.lanes[].when': ['min_changed_source_lines', 'paths', 'exclude_kinds', 'signals'],
+  'review.lanes[].when': ['min_changed_source_lines', 'paths', 'exclude_kinds', 'signals', 'labels'],
   'review.lanes[].severity': ['cap', 'escalate'],
   'review.lanes[].severity.escalate': ['to', 'requires'],
   ci: ['gate_checks', 'stuck_after_minutes', 'stuck_after_overrides', 'rerun_signatures', 'builtin_rerun_signatures'],
@@ -238,7 +246,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   outcomes: ['approval_window_days', 'approval_escape_warn', 'recover_from'],
   evaluate: ['stability_max_calls'],
   lenses: ['max_selected', 'max_bytes'],
-  writes: ['github_posting_enabled'],
+  writes: ['github_posting_enabled', 'labels_enabled'],
 };
 
 /**
@@ -344,6 +352,18 @@ function readCostMode(review: Record<string, unknown>, result: LoadedConfig): vo
     else result.costMode.mode = known;
   }
 
+  const byLabel = review['mode_by_label'];
+  if (byLabel !== undefined) {
+    const block = asRecord(byLabel);
+    if (block === null) result.warnings.push('review.mode_by_label must be a map of label to mode; ignoring it.');
+    for (const [label, value] of Object.entries(block ?? {})) {
+      const known = LABEL_MODES.find((candidate) => candidate === value);
+      if (known === undefined || label.trim() === '') {
+        result.warnings.push(`review.mode_by_label.${label} must be one of ${LABEL_MODES.join(', ')}; ignoring it.`);
+      } else result.modeByLabel.push({ label, mode: known });
+    }
+  }
+
   const models = review['models'];
   if (models === undefined) return;
   const block = asRecord(models);
@@ -403,6 +423,11 @@ function parseLane(entry: unknown, taken: readonly Lane[], path: string, warning
       }
       when.signals = signals as LaneSignal[];
     }
+    const labels = rule['labels'];
+    if (labels !== undefined) {
+      if (!Array.isArray(labels) || !labels.every((label) => typeof label === 'string' && label.trim() !== '')) return 'when.labels must be a list of label names';
+      when.labels = labels as string[];
+    }
   }
 
   const severity: Lane['severity'] = {};
@@ -447,6 +472,28 @@ function readEnvPassthrough(value: unknown, key: string, result: LoadedConfig): 
     else result.warnings.push(`${key}: ${JSON.stringify(entry)} is not a variable name; skipping it.`);
   }
   return names;
+}
+
+/** The modes a label may choose; `auto` is what a label overrides, so it is not one. */
+const LABEL_MODES: readonly Mode[] = ['fast', 'standard', 'thorough'];
+
+/** An invalid rule is reported and dropped; the rest still load. */
+function readLabelRules(value: unknown, result: LoadedConfig): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    result.warnings.push('review.label_rules must be a list; ignoring it.');
+    return;
+  }
+  value.forEach((entry, index) => {
+    const block = section(entry, `review.label_rules[${index}]`, result.warnings);
+    const paths = block?.['paths'];
+    const label = block?.['label'];
+    if (!Array.isArray(paths) || paths.length === 0 || !paths.every((path) => typeof path === 'string' && path.length > 0)) {
+      result.warnings.push(`review.label_rules[${index}]: paths must be a list of globs; dropping the rule.`);
+    } else if (typeof label !== 'string' || label.trim() === '') {
+      result.warnings.push(`review.label_rules[${index}]: label must be a label name; dropping the rule.`);
+    } else result.labelRules.push({ paths: paths as string[], label });
+  });
 }
 
 /** An invalid lane is reported and dropped; the rest still load. */
@@ -1400,6 +1447,9 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
 
   const writes = section(doc['writes'], 'writes', result.warnings);
   result.postingEnabled = writes?.['github_posting_enabled'] === true;
+  const labelsEnabled = writes?.['labels_enabled'];
+  if (typeof labelsEnabled === 'boolean') result.labelsEnabled = labelsEnabled;
+  else if (labelsEnabled !== undefined) result.warnings.push('writes.labels_enabled must be true or false; using false.');
 
   const ci = section(doc['ci'], 'ci', result.warnings);
   const gateChecks = Array.isArray(ci?.['gate_checks']) ? (ci['gate_checks'] as unknown[]) : [];
@@ -1503,6 +1553,7 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     readCostMode(review, result);
     readThresholds(review, result);
     readLanes(review['lanes'], result);
+    readLabelRules(review['label_rules'], result);
     // On the verdict policy, as cap_approval is, so verdict, post and the
     // watcher read it without plumbing of their own (docs/adr/0033).
     const suggestions = review['suggestions'];
@@ -1606,6 +1657,9 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     },
     structure: { ...DEFAULT_STRUCTURE },
     costMode: { mode: 'auto', models: {} },
+    modeByLabel: [],
+    labelRules: [],
+    labelsEnabled: false,
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},

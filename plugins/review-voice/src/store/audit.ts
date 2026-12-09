@@ -30,6 +30,10 @@ export type AuditAction =
   | 'review_reply_sent'
   | 'review_reply_refused'
   | 'review_reply_failed'
+  // Labels `review.label_rules` suggested, added after a sent review under writes.labels_enabled (docs/adr/0046);
+  // under review_post_ so retention keeps them with the review they followed.
+  | 'review_post_labels_added'
+  | 'review_post_labels_failed'
   // An unchanged scope whose owner approval stands: nothing was posted (docs/adr/0028).
   | 'review_carried'
   // A review that could not complete: ids, the exit code, the stage and the failure mode (docs/adr/0022).

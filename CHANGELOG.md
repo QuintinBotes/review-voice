@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `precision_breakdown.by_lens`, precheck hits are `lens_signal` evidence, and
   `lenses export --format review|copilot|cursor|bugbot` writes them as other
   reviewers' rule files (#591, ADR 0044, docs/LENSES.md).
+- Routing by pull request label and CODEOWNERS, with no model call. `diff --pr`
+  keeps the pull request's labels in `files.json` from the read it already
+  makes. `review.mode_by_label` chooses the mode from a label (first match wins
+  over `review.mode` and auto; `--mode` still wins, and the plan's reason names
+  the label); `review.lanes[].when.labels` wakes a lane; a lens's
+  `triggers.labels` and `triggers.owners` now fire, the latter from CODEOWNERS
+  at the base commit. `review.label_rules` names a label the changed paths
+  imply and the pull request lacks in a local note, and with
+  `writes.labels_enabled: true` (off by default) a confirmed post adds it after
+  the review is sent (#592, ADR 0046).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`

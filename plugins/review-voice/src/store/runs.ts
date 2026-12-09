@@ -612,6 +612,8 @@ export interface RecordRunInput {
   exclusions?: ExclusionSummary | undefined;
   /** The manifest's files the review left out by its own rules, so a follow-up does not call them covered. */
   leftOut?: readonly string[] | undefined;
+  /** Labels `review.label_rules` suggested and the pull request lacked, from the manifest (docs/adr/0046). */
+  suggestedLabels?: readonly string[] | undefined;
   /** The static signals of `evidence.json`, with repository-relative paths, for each finding's `toolSignal`. */
   toolSignals?: readonly EvidenceSignal[] | undefined;
   /** The convention documents `conventions` returned, for each finding's `conventionQuotes`. */
@@ -1334,6 +1336,7 @@ export function recordRun(
         ...(input.structure === undefined ? {} : { structure: input.structure }),
         ...(input.exclusions === undefined ? {} : { exclusions: input.exclusions }),
         ...(input.leftOut === undefined ? {} : { leftOut: input.leftOut }),
+        ...(input.suggestedLabels === undefined ? {} : { suggestedLabels: input.suggestedLabels }),
       }),
       new Date().toISOString(),
       JSON.stringify(input.stages ?? []),
@@ -1403,6 +1406,8 @@ export interface RunDetail {
   exclusions: ExclusionSummary | null;
   /** The paths the review left out by its own rules. Null for rows recorded before the list was kept, or without a file list. */
   leftOut: string[] | null;
+  /** Labels the run suggested; empty when none, and for rows recorded before suggestions were kept. */
+  suggestedLabels: string[];
 }
 
 function storedComplexity(raw: unknown): ComplexityAssessment | null {
@@ -1490,6 +1495,7 @@ export function runDetail(db: Database, reviewRunId?: string): RunDetail | null 
     structure?: unknown;
     exclusions?: unknown;
     leftOut?: unknown;
+    suggestedLabels?: unknown;
   };
 
   return {
@@ -1517,6 +1523,7 @@ export function runDetail(db: Database, reviewRunId?: string): RunDetail | null 
     structure: storedStructure(parsed.structure),
     exclusions: parseExclusions(parsed.exclusions),
     leftOut: Array.isArray(parsed.leftOut) && parsed.leftOut.every((path) => typeof path === 'string') ? (parsed.leftOut as string[]) : null,
+    suggestedLabels: Array.isArray(parsed.suggestedLabels) ? parsed.suggestedLabels.filter((label): label is string => typeof label === 'string') : [],
     // Older rows predate the column, so absence is normal rather than an error.
     stages: ((): StageTiming[] => {
       const raw = row['stages_json'];

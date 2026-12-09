@@ -164,6 +164,9 @@ repositories:
 
 review:
   mode: auto                         # fast | standard | thorough | auto (ADR 0025)
+  mode_by_label: { 'risk:high': thorough }   # ADR 0046; a label beats mode, --mode beats a label
+  label_rules:                       # ADR 0046; a missing implied label is suggested in the report
+    - { paths: ['**/migrations/**'], label: 'area:database' }
   models:                            # optional per-stage overrides of the mode table
     analyst: sonnet
     challenge: opus
@@ -219,6 +222,7 @@ watch:                               # ADR 0027
 
 writes:
   github_posting_enabled: false      # unchanged; still required to post
+  labels_enabled: false              # ADR 0046; true adds suggested labels after a sent review
 ```
 
 `review.lanes` is opt-in. The structure lane above is an example, and the

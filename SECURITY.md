@@ -58,7 +58,7 @@ valuable bug report, not an embarrassment.
 Prompt injection is an open research problem. These defences reduce risk
 substantially; they do not eliminate it.
 
-### Two writes, behind guards
+### Three writes, behind guards
 
 The GitHub client that reads review history sends REST requests only as GET.
 Its one POST is a GraphQL read of review-thread state: only a document that is
@@ -76,8 +76,12 @@ green. The same writer has one more path, `RV reply`: a single reply under one
 of this tool's own inline comments that a person asked a question on, with
 exactly `{ body }`, its text rendered by code from the recorded run, and the
 same switch, confirmation, idempotency key and audit rows
-([ADR 0035](docs/adr/0035-one-bounded-reply-per-own-finding.md)). It never
-merges, dismisses reviews, resolves threads or sets a status.
+([ADR 0035](docs/adr/0035-one-bounded-reply-per-own-finding.md)). The third,
+off unless `writes.labels_enabled` is also true, adds the labels
+`review.label_rules` suggested to the pull request a confirmed post just went
+to, with exactly `{ labels }` and audit rows; it never removes or replaces a
+label ([ADR 0046](docs/adr/0046-routing-by-label-and-codeowners-is-a-lookup.md)).
+It never merges, dismisses reviews, resolves threads or sets a status.
 
 ### Static analysis commands are opt-in
 

@@ -5,6 +5,8 @@ import type { TreeReader } from '../conventions/tree.ts';
 import { parseHunks } from '../diff/hunks.ts';
 import type { EvidenceSignal } from '../evidence/types.ts';
 import { LANE_SIGNALS, LANE_TIERS, signalPaths, type LaneSignal } from '../review/lanes.ts';
+import { hasLabel, manifestLabels } from '../review/labels.ts';
+import { CODEOWNERS_PATHS, codeownersOwners, parseCodeowners, type CodeownersEntry } from '../queue/relevance.ts';
 import type { Tier } from '../review/plan.ts';
 import { isMappedCategory, MAPPED_CATEGORIES } from '../scoring/severity.ts';
 
@@ -31,9 +33,9 @@ const MAX_EVIDENCE_POINTS = 200;
 export interface LensTriggers {
   paths: string[];
   addedLinePatterns: string[];
-  /** Matched against the manifest's `labels` when it carries them (#592); absent labels match nothing. */
+  /** Matched against the manifest's `labels`, exactly and ignoring case; a manifest without labels matches nothing. */
   labels: string[];
-  /** Parsed and validated only: CODEOWNERS routing (#592) matches them. */
+  /** Teams matched against CODEOWNERS at the trusted tree: any reviewed file one of them owns fires the lens. */
   owners: string[];
   signals: LaneSignal[];
 }
@@ -52,8 +54,8 @@ export interface Lens {
 }
 
 export interface FiredTrigger {
-  kind: 'paths' | 'added_line_patterns' | 'labels' | 'signals';
-  /** The glob, pattern, label or signal that fired. */
+  kind: 'paths' | 'added_line_patterns' | 'labels' | 'owners' | 'signals';
+  /** The glob, pattern, label, team or signal that fired. */
   value: string;
   files: string[];
 }
@@ -220,16 +222,21 @@ function manifestView(manifest: unknown): ManifestView {
   const files = (Array.isArray(record['files']) ? record['files'] : [])
     .filter((file): file is Record<string, unknown> => isRecord(file) && typeof file['path'] === 'string' && file['reviewed'] !== false)
     .map((file) => file['path'] as string);
-  const labels = Array.isArray(record['labels']) ? record['labels'].filter((label): label is string => typeof label === 'string') : [];
-  return { files, labels, structure: record['structure'] };
+  return { files, labels: manifestLabels(record), structure: record['structure'] };
 }
 
 /**
  * The lenses this change fires, each with every trigger that fired and the
  * files it names. Triggers are alternatives: any one selects the lens. Only
  * reviewed files count, so a lock file or generated output fires nothing.
+ * `codeowners` is CODEOWNERS as the trusted tree holds it; without it an owners trigger fires nothing.
  */
-export function selectLenses(lenses: readonly Lens[], manifest: unknown, diff: string): Omit<SelectedLens, 'precheck'>[] {
+export function selectLenses(
+  lenses: readonly Lens[],
+  manifest: unknown,
+  diff: string,
+  codeowners: readonly CodeownersEntry[] = [],
+): Omit<SelectedLens, 'precheck'>[] {
   const view = manifestView(manifest);
   const reviewed = new Set(view.files);
   const added = [...parseHunks(diff)].filter(([path]) => reviewed.has(path));
@@ -246,7 +253,13 @@ export function selectLenses(lenses: readonly Lens[], manifest: unknown, diff: s
       if (files.length > 0) fired.push({ kind: 'added_line_patterns', value: source, files });
     }
     for (const label of lens.triggers.labels) {
-      if (view.labels.includes(label)) fired.push({ kind: 'labels', value: label, files: [...view.files] });
+      if (hasLabel(view.labels, label)) fired.push({ kind: 'labels', value: label, files: [...view.files] });
+    }
+    for (const team of lens.triggers.owners) {
+      // CODEOWNERS spells a team `@org/team`; a lens may write it with or without the `@`, in any case.
+      const wanted = `@${team.replace(/^@/, '')}`.toLowerCase();
+      const files = view.files.filter((path) => (codeownersOwners(codeowners, path) ?? []).some((owner) => owner.toLowerCase() === wanted));
+      if (files.length > 0) fired.push({ kind: 'owners', value: team, files });
     }
     for (const signal of lens.triggers.signals) {
       const files = [...new Set(signalPaths(view.structure, signal))].filter((path) => reviewed.has(path));
@@ -302,6 +315,13 @@ export function grepSignals(lens: { id: string; files: readonly string[] }, need
   return signals;
 }
 
+/** CODEOWNERS from the first of GitHub's locations the tree holds, as `queue` reads it; none when absent or too large. */
+async function readCodeowners(reader: TreeReader): Promise<CodeownersEntry[]> {
+  const path = CODEOWNERS_PATHS.find((candidate) => reader.isFile(candidate));
+  if (path === undefined || reader.size(path) > MAX_FILE_BYTES) return [];
+  return parseCodeowners((await reader.read(path)).toString('utf8'));
+}
+
 /**
  * The report `lenses` prints: the selection with each precheck resolved
  * against the trusted tree, the fixed-string hits, and what was skipped.
@@ -313,7 +333,7 @@ export async function lensReport(
   limits: { maxLenses: number; maxBytes: number },
 ): Promise<LensReport | { problem: string; skipped: { path: string; reason: string }[] }> {
   const loaded = await loadLenses(reader);
-  const selected = selectLenses(loaded.lenses, manifest, diff);
+  const selected = selectLenses(loaded.lenses, manifest, diff, await readCodeowners(reader));
   const problem = capProblem(selected, limits);
   if (problem !== null) return { problem, skipped: loaded.skipped };
   const byId = new Map(loaded.lenses.map((lens) => [lens.id, lens]));

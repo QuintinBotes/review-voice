@@ -44,9 +44,15 @@ generated output fires nothing):
 
 - `paths`: globs, as in `review.lanes[].when.paths`.
 - `added_line_patterns`: regular expressions, case-sensitive, tested on each added line.
-- `labels`: pull request labels. They match only when the diff manifest carries
-  labels, which it does not yet (#592); until then a label trigger never fires.
-- `owners`: teams from CODEOWNERS. Validated now; routing by owner (#592) matches them.
+- `labels`: pull request labels, matched exactly and ignoring case. `diff --pr`
+  keeps the pull request's labels in `files.json`; a local diff has none, so a
+  label trigger fires only on a pull request review.
+- `owners`: teams, `org/team` with or without the `@`. Fires when CODEOWNERS
+  names the team as an owner of a reviewed file, by the last matching line as
+  GitHub reads it. CODEOWNERS is read from the same tree as the lenses (the
+  base commit on a pull request, from `.github/`, the root or `docs/`), so a
+  pull request cannot make itself owned. See
+  [ADR 0046](adr/0046-routing-by-label-and-codeowners-is-a-lookup.md).
 - `signals`: the structural signals a lane wakes on: `removed-controls`,
   `risk-markers`, `type-escapes`, `branch-growth`, `size-crossing`.
 

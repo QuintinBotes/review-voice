@@ -22,7 +22,7 @@ import { terminalSafeDeep } from '../terminal.ts';
 
 type WatchSettings = Pick<
   LoadedConfig,
-  'allowlist' | 'queue' | 'watch' | 'warnings' | 'postingEnabled' | 'ciGateChecks' | 'ciRules' | 'ownerReviewer' | 'verdictPolicy'
+  'allowlist' | 'queue' | 'watch' | 'warnings' | 'postingEnabled' | 'labelsEnabled' | 'ciGateChecks' | 'ciRules' | 'ownerReviewer' | 'verdictPolicy'
 > &
   // Optional so a settings reader that predates the block still gets the documented defaults.
   Partial<Pick<LoadedConfig, 'retention' | 'outcomes'>>;
@@ -454,6 +454,7 @@ async function verdict(options: PassOptions, client: GitHubClient, db: Database,
     confirm: true,
     event: output.event ?? undefined,
     postingEnabled: config.postingEnabled,
+    labelsEnabled: config.labelsEnabled,
     // On under watch (docs/adr/0028): an unattended post must not talk over a person.
     recheckThread: true,
   });

@@ -25,6 +25,7 @@ interface RawPull {
   commits: number;
   additions: number;
   deletions: number;
+  labels?: unknown;
 }
 
 const STATUS: Record<string, ChangedFile['status']> = {
@@ -227,6 +228,8 @@ export interface PullRequestDiff extends DiffResult {
   suspectedWrongBase: SuspectedWrongBase | null;
   /** Set when listed files already match the base tip and were excluded; null when none or not checkable. */
   squashedParentSuspected: SquashedParentSuspected | null;
+  /** The pull request's label names, from the same read that names its head (#592). */
+  labels: string[];
 }
 
 export interface SquashedParentSuspected {
@@ -587,5 +590,8 @@ export async function acquirePullRequestDiff(options: {
     refs,
     suspectedWrongBase: await detectWrongBase(client, options.repository, pull),
     squashedParentSuspected: squashedParent(files.filter((file) => file.excludedBecause === SAME_AS_BASE_TIP).length, pull.base.ref),
+    labels: (Array.isArray(pull.labels) ? pull.labels : [])
+      .map((label: unknown) => (typeof label === 'object' && label !== null ? (label as { name?: unknown }).name : undefined))
+      .filter((name): name is string => typeof name === 'string'),
   };
 }

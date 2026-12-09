@@ -26,6 +26,14 @@ review:
   # Which stages run and on which model (docs/adr/0025): fast, standard,
   # thorough, or auto, which picks from the diff. `--mode` beats this.
   mode: auto
+  # A pull request label that chooses the mode, matched exactly and ignoring
+  # case (docs/adr/0046). The first entry whose label the pull request carries
+  # wins over `mode`; `--mode` still wins over both. Values: fast, standard, thorough.
+  # mode_by_label: { 'risk:high': thorough, 'docs-only': fast }
+  # Labels a pull request's paths imply. One it lacks is named in the report
+  # as a suggestion; it is added only with writes.labels_enabled.
+  # label_rules:
+  #   - { paths: ['**/migrations/**'], label: 'area:database' }
   # Also read the issues the description closes (`Closes #12`; same repository,
   # at most five). A quote from an issue is checked like one from the description.
   linked_issues: false
@@ -57,6 +65,7 @@ review:
   # the verifier sets blocker_confirmed and traced the impact at confidence of
   # at least 0.85. An invalid lane is reported and dropped.
   # `when.signals` (removed-controls, risk-markers, type-escapes, branch-growth, size-crossing) wakes a lane on a signal, or on an explicit minimum (docs/adr/0023).
+  # `when.labels` wakes a lane, as a signal does, on a pull request label (docs/adr/0046), e.g. when: { labels: ['risk:high'] }.
   # lanes:
   #   - name: structure
   #     agent: structure-analyst
@@ -453,3 +462,6 @@ writes:
   # Review Voice is read-only through v1. This exists so the setting is visible,
   # not because flipping it does anything yet.
   github_posting_enabled: false
+  # With posting on, a confirmed post also adds the labels review.label_rules
+  # suggested, after the review is sent (docs/adr/0046). Adds only; never removes.
+  labels_enabled: false

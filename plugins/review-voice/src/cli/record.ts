@@ -212,6 +212,7 @@ export async function recordCommand(argv: string[]): Promise<number> {
   let structure: RecordedStructure | undefined;
   let exclusions: ExclusionSummary | undefined;
   let leftOut: string[] | undefined;
+  let suggestedLabels: string[] | undefined;
   const knownPaths = new Set<string>();
   // The pull request's own file list, a rename under both names; empty when the manifest carries none.
   const pullFiles = new Set<string>();
@@ -246,6 +247,12 @@ export async function recordCommand(argv: string[]): Promise<number> {
       if (manifest.structure !== undefined && manifest.structure !== null) {
         structure = recordedStructure(manifest.structure) ?? undefined;
         if (structure === undefined) console.error(`The structure signals in ${filesFile} are malformed; recording without them.`);
+      }
+      // Kept with the run so a confirmed post can add them under writes.labels_enabled (docs/adr/0046).
+      if (Array.isArray(manifest.labelSuggestions)) {
+        suggestedLabels = manifest.labelSuggestions
+          .map((entry) => (typeof entry === 'object' && entry !== null ? (entry as { label?: unknown }).label : undefined))
+          .filter((label): label is string => typeof label === 'string' && label.trim() !== '');
       }
       if (manifest.exclusions !== undefined && manifest.exclusions !== null) {
         exclusions = parseExclusions(manifest.exclusions) ?? undefined;
@@ -727,6 +734,7 @@ export async function recordCommand(argv: string[]): Promise<number> {
       ...(structure === undefined ? {} : { structure }),
       ...(exclusions === undefined ? {} : { exclusions }),
       ...(leftOut === undefined ? {} : { leftOut }),
+      ...(suggestedLabels === undefined || suggestedLabels.length === 0 ? {} : { suggestedLabels }),
       toolSignals,
       conventions,
       provenance: {

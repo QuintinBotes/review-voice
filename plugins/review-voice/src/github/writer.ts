@@ -48,6 +48,16 @@ const REVIEW_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Z
  */
 const REPLY_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/comments\/([1-9][0-9]*)\/replies$/;
 
+/**
+ * The third, only under `writes.labels_enabled`: adding labels to the pull
+ * request a confirmed post went to (docs/adr/0046). Adding only; nothing may
+ * follow `labels`, so no label is removed or replaced.
+ */
+const LABELS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/issues\/([1-9][0-9]*)\/labels$/;
+
+/** GitHub's longest label name. */
+const LABEL_MAX_LENGTH = 50;
+
 /** The longest reply body; the renderer holds the same bound. */
 export const REPLY_MAX_LENGTH = 600;
 
@@ -59,11 +69,12 @@ const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  * Kept apart from `GitHubClient` on purpose. That client still refuses every
  * non-GET request, and its test still says so; widening it would have turned
  * one permitted write into a general capability that every reader holds. This
- * class can make exactly two requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`
- * and `POST /repos/{owner}/{repo}/pulls/{n}/comments/{id}/replies`, and checks
- * that in code before anything reaches the network.
+ * class can make exactly three requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`,
+ * `POST /repos/{owner}/{repo}/pulls/{n}/comments/{id}/replies` and, only under
+ * `writes.labels_enabled`, `POST /repos/{owner}/{repo}/issues/{n}/labels`, and
+ * checks that in code before anything reaches the network.
  *
- * It never retries. Neither request is idempotent, so a retry after a timeout
+ * It never retries. A review or a reply is not idempotent, so a retry after a timeout
  * is how one review becomes two; the caller's audit log is what decides
  * whether another attempt is safe.
  */
@@ -120,19 +131,28 @@ export class ReviewWriter {
     };
   }
 
+  /** Adds labels to a pull request, with exactly `{ labels }`; GitHub keeps the labels it already has. */
+  async addLabels(repository: string, pullNumber: number, labels: string[]): Promise<void> {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused labels on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    await this.request('POST', `/repos/${repository}/issues/${pullNumber}/labels`, { labels });
+  }
+
   /**
-   * Every request goes through here, and here admits one method and two paths.
+   * Every request goes through here, and here admits one method and three paths.
    * Public so the refusal can be tested directly rather than inferred.
    */
   async request(method: string, path: string, body: unknown): Promise<unknown> {
     if (method !== 'POST') {
-      throw new WriteViolation(`Review Voice writes two things, a review and a reply to its own comment; refused a ${method} to ${path}.`);
+      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment and opted-in labels; refused a ${method} to ${path}.`);
     }
-    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path);
+    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path);
     if (match === null) {
-      throw new WriteViolation(`Review Voice writes two things, a review and a reply to its own comment; refused a POST to ${path}.`);
+      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment and opted-in labels; refused a POST to ${path}.`);
     }
     if (REPLY_PATH.test(path)) assertReplyBody(body);
+    if (LABELS_PATH.test(path)) assertLabelsBody(body);
     const repository = `${match[1]}/${match[2]}`;
     if (!this.allowlist.has(repository.toLowerCase())) {
       throw new NotAllowlisted(`${repository} is not a repository this writer may post to.`);
@@ -214,6 +234,20 @@ function assertPayload(payload: ReviewPayload): void {
   const keys = Object.keys(payload).sort().join(',');
   if (keys !== 'body,comments,commit_id,event') {
     throw new WriteViolation(`Refused a review with unexpected fields: ${keys}.`);
+  }
+}
+
+/** Labels are `{ labels }` and nothing else: one to ten label names. */
+function assertLabelsBody(body: unknown): void {
+  const labels = typeof body === 'object' && body !== null ? (body as { labels?: unknown }).labels : undefined;
+  if (
+    Object.keys(body ?? {}).join(',') !== 'labels' ||
+    !Array.isArray(labels) ||
+    labels.length === 0 ||
+    labels.length > 10 ||
+    !labels.every((label) => typeof label === 'string' && label.trim() !== '' && label.length <= LABEL_MAX_LENGTH)
+  ) {
+    throw new WriteViolation('Refused a label write that is not { labels } with one to ten label names.');
   }
 }
 
