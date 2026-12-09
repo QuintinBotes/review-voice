@@ -55,6 +55,8 @@ export interface StoredFinding {
   lane?: string | undefined;
   /** The candidate's claimed blocker class, when it claimed one. */
   blockerClass?: string | undefined;
+  /** The team lens the candidate was raised under (docs/adr/0044); `evaluate` measures it as `by_lens`. */
+  lensId?: string | undefined;
   /**
    * What kind of finding this is: `category:lane` or `category:lane:blocker_class`
    * (docs/adr/0032). Absent when no candidate classified it, because a rule
@@ -329,6 +331,8 @@ export interface CandidateHint {
   evidence?: unknown;
   /** True for a scored candidate that was held back; absent on runs from before #486, which stored only eligible ones. */
   held?: boolean | undefined;
+  /** The team lens the candidate answers, as the analyst gave it. */
+  lens_id?: unknown;
 }
 
 export const ORIGINS = ['driver', 'interactive', 'watch', 'action'] as const;
@@ -614,6 +618,65 @@ export interface RecordRunInput {
   conventions?: readonly { path: string; content: string }[] | undefined;
   /** What the `reproduce` stage did, without the output; see `recordedReproductions`. Absent when the run was not given it. */
   reproductions?: RecordedReproduction[] | undefined;
+  /** The team lenses `lenses` selected, each with the analyst's answer when given; see `recordedLenses`. */
+  lenses?: RecordedLens[] | undefined;
+}
+
+/** One selected team lens as the store keeps it (docs/adr/0044): no checklist text, which the base commit holds. */
+export interface RecordedLens {
+  id: string;
+  version: number;
+  path: string;
+  triggers: { kind: string; value: string; files: string[] }[];
+  files: string[];
+  /** The analyst's answer; absent when the run was recorded without one. */
+  check?: { status: string; line: string };
+}
+
+const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
+
+/** One stored lens, or null when it is not the shape `lenses` writes. */
+function lensOf(entry: unknown): RecordedLens | null {
+  const r = asRecord(entry);
+  if (r === null || typeof r['id'] !== 'string' || !Number.isInteger(r['version']) || typeof r['path'] !== 'string' || !isStringList(r['files'])) return null;
+  if (!Array.isArray(r['triggers'])) return null;
+  const triggers: RecordedLens['triggers'] = [];
+  for (const raw of r['triggers']) {
+    const t = asRecord(raw);
+    if (t === null || typeof t['kind'] !== 'string' || typeof t['value'] !== 'string' || !isStringList(t['files'])) return null;
+    triggers.push({ kind: t['kind'], value: t['value'], files: t['files'] });
+  }
+  const check = asRecord(r['check']);
+  return {
+    id: r['id'],
+    version: r['version'] as number,
+    path: r['path'],
+    triggers,
+    files: r['files'],
+    ...(check !== null && typeof check['status'] === 'string' && typeof check['line'] === 'string' ? { check: { status: check['status'], line: check['line'] } } : {}),
+  };
+}
+
+/**
+ * The lenses of a `lenses.json`, each with its answer from the analyst's
+ * `lens_checks` when given. Throws on a report `lenses` does not write.
+ */
+export function recordedLenses(report: unknown, checks: unknown): RecordedLens[] {
+  const value = asRecord(report);
+  if (value === null || !Array.isArray(value['lenses'])) throw new Error('the lenses report has no lenses list');
+  const answers = new Map(
+    (Array.isArray(checks) ? checks : []).flatMap((entry) => {
+      const c = asRecord(entry);
+      return c !== null && typeof c['lens_id'] === 'string' && typeof c['status'] === 'string' && typeof c['line'] === 'string'
+        ? [[c['lens_id'], { status: c['status'], line: c['line'] }] as const]
+        : [];
+    }),
+  );
+  return value['lenses'].map((entry, index) => {
+    const lens = lensOf({ ...asRecord(entry), check: answers.get(String(asRecord(entry)?.['id'])) });
+    if (lens === null) throw new Error(`lenses entry ${index} is not a lens lenses writes`);
+    return lens;
+  });
 }
 
 /**
@@ -1152,6 +1215,7 @@ function assignIds(
       // A malformed one is not stored: nothing could render it.
       const patch = suggestedPatchOf(hint?.suggested_patch);
       const blockerClass = blockerClassOf(hint);
+      const lensId = typeof hint?.lens_id === 'string' ? hint.lens_id : undefined;
       const ruleId = ruleIdFor(hint?.category, laneOf(hint), blockerClass);
       const toolSignal = toolSignalFor(anchor, facts.toolSignals ?? []);
       const conventionQuotes = conventionQuotesFor(hint?.evidence, facts.conventions ?? []);
@@ -1166,6 +1230,7 @@ function assignIds(
         category: hint?.category,
         lane: laneOf(hint),
         ...(blockerClass === undefined ? {} : { blockerClass }),
+        ...(lensId === undefined ? {} : { lensId }),
         // Null when there is no category: a finding nothing classified has no rule.
         ...(ruleId === null ? {} : { ruleId }),
         // Stated so a disagreement between what the analyst cited and what
@@ -1265,6 +1330,7 @@ export function recordRun(
         ...(input.followUps === undefined || input.followUps.length === 0 ? {} : { followUps: input.followUps }),
         ...(input.checks === undefined ? {} : { checks: input.checks }),
         ...(input.reproductions === undefined ? {} : { reproductions: markHeld(input.reproductions, input.held ?? []) }),
+        ...(input.lenses === undefined ? {} : { lenses: input.lenses }),
         ...(input.structure === undefined ? {} : { structure: input.structure }),
         ...(input.exclusions === undefined ? {} : { exclusions: input.exclusions }),
         ...(input.leftOut === undefined ? {} : { leftOut: input.leftOut }),
@@ -1329,6 +1395,8 @@ export interface RunDetail {
   checks: RecordedChecks | null;
   /** Null for rows recorded before reproductions were kept, or recorded without `--reproductions`. */
   reproductions: RecordedReproduction[] | null;
+  /** Null for rows recorded before lenses existed, or recorded without `--lenses`. */
+  lenses: RecordedLens[] | null;
   /** Null for rows recorded before the structure was kept, or from a manifest without one. */
   structure: RecordedStructure | null;
   /** Null when the review read every changed file, and for rows recorded before the count was kept. */
@@ -1418,6 +1486,7 @@ export function runDetail(db: Database, reviewRunId?: string): RunDetail | null 
     bodyFindings?: unknown;
     checks?: unknown;
     reproductions?: unknown;
+    lenses?: unknown;
     structure?: unknown;
     exclusions?: unknown;
     leftOut?: unknown;
@@ -1444,6 +1513,7 @@ export function runDetail(db: Database, reviewRunId?: string): RunDetail | null 
     bodyFindings: Array.isArray(parsed.bodyFindings) ? (parsed.bodyFindings as VerifiedSimplification[]) : [],
     checks: storedChecks(parsed.checks),
     reproductions: storedReproductions(parsed.reproductions),
+    lenses: Array.isArray(parsed.lenses) ? parsed.lenses.map(lensOf).filter((lens): lens is RecordedLens => lens !== null) : null,
     structure: storedStructure(parsed.structure),
     exclusions: parseExclusions(parsed.exclusions),
     leftOut: Array.isArray(parsed.leftOut) && parsed.leftOut.every((path) => typeof path === 'string') ? (parsed.leftOut as string[]) : null,

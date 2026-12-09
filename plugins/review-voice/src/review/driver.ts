@@ -11,6 +11,7 @@ import { seriousNotCarried, type NotCarriedFinding } from '../diff/carry.ts';
 import type { ComplexityAssessment } from '../diff/complexity.ts';
 import { parseHunks } from '../diff/hunks.ts';
 import { stopCommands } from '../evidence/run.ts';
+import { readLensPrechecks, withLensPrechecks } from '../lenses/prechecks.ts';
 import type { GitHubClient } from '../github/client.ts';
 import { descriptionOf, linkedIssuesOf } from '../intent.ts';
 import { blockingContext, isSuppressionExempt, type MissingContext } from '../scoring/score.ts';
@@ -191,6 +192,8 @@ interface Run {
   notes: string[];
   intent: boolean;
   followUps: boolean;
+  /** Whether `lenses` selected a team lens, which the diff lane must answer (docs/adr/0044). */
+  lenses: boolean;
   kept: Json[];
   survivors: Json[];
   setAside: Json[];
@@ -393,7 +396,7 @@ export function providerUnavailable(error: string): boolean {
   return PROVIDER_UNAVAILABLE.test(error);
 }
 
-const files = (run: Run): prompts.RunFiles => ({ dir: run.dir, intent: run.intent, followUps: run.followUps, reproductionRunners: null });
+const files = (run: Run): prompts.RunFiles => ({ dir: run.dir, intent: run.intent, followUps: run.followUps, lenses: run.lenses, reproductionRunners: null });
 
 /**
  * The runners the verifier may write a reproduction for, from the context the
@@ -467,19 +470,31 @@ async function prep(run: Run): Promise<void> {
   writeFileSync(at(run, 'context.json'), (await must(run, ['context'])).stdout);
   const comparison = (run.deps.env ?? process.env)['REVIEW_VOICE_COMPARISON_REPORT'];
   const context = readJson(at(run, 'context.json'));
+  // Team lenses come from the base, as conventions do, so a pull request cannot
+  // choose its own checklists (docs/adr/0044). Over the cap, `lenses` exits 1 and the run stops.
+  if (run.base === null) {
+    run.notes.push('Lenses were not read: the base commit is not in this clone, and the checkout may be the pull request\'s own head.');
+    writeJson(at(run, 'lenses.json'), { lenses: [], signals: [], skipped: [] });
+  } else {
+    writeFileSync(at(run, 'lenses.json'), (await must(run, ['lenses', '--files', at(run, 'files.json'), '--diff-file', at(run, 'diff.patch'), '--ref', run.base])).stdout);
+  }
+  const lensInput = readLensPrechecks(readFileSync(at(run, 'lenses.json'), 'utf8'));
+  run.lenses = lensInput.lenses.length > 0;
   if (noCommands(run)) {
     run.notes.push('REVIEW_VOICE_NO_COMMANDS=1, so the static evidence commands were not run.');
     // The `evidence` command is never called here, so the configured names come
     // from the context just written; a watcher-run review can then say which
     // checks it skipped instead of implying there were none.
     const configured = isRecord(context) && isRecord(context['staticEvidence']) ? list(context['staticEvidence']['commands']) : [];
-    writeJson(at(run, 'evidence.json'), {
+    const notRun: EvidenceReport = {
       enabled: false,
       signals: [],
       commands: [],
       didNotRun: configured.map((command) => command['name']).filter((name): name is string => typeof name === 'string'),
       skipped: 'REVIEW_VOICE_NO_COMMANDS',
-    });
+    };
+    // A lens's grep hits need no command; its semgrep run is named as not run.
+    writeJson(at(run, 'evidence.json'), await withLensPrechecks(notRun, lensInput, { cwd: process.cwd(), run: false }));
   } else {
     // The checks read the tree under review, as the analysts do; the caller's
     // checkout is usually the base (issue 262). The commands themselves come
@@ -490,9 +505,13 @@ async function prep(run: Run): Promise<void> {
     // run that later carries an earlier one pays for the worktree too, since
     // the checks must read the head whether or not the review is new.
     const staticEvidence = isRecord(context) && isRecord(context['staticEvidence']) ? context['staticEvidence'] : {};
-    const willRun = staticEvidence['enabled'] === true && list(staticEvidence['commands']).length > 0;
+    const lensSemgrep = lensInput.lenses.some((lens) => isRecord(lens.precheck) && 'semgrep' in lens.precheck && lens.files.length > 0);
+    const willRun = (staticEvidence['enabled'] === true && list(staticEvidence['commands']).length > 0) || lensSemgrep;
     const where = willRun ? ['--cwd', prepareWorkspace(run)] : [];
-    writeFileSync(at(run, 'evidence.json'), (await must(run, ['evidence', ...where, '--diff-file', at(run, 'diff.patch')])).stdout);
+    writeFileSync(
+      at(run, 'evidence.json'),
+      (await must(run, ['evidence', ...where, '--diff-file', at(run, 'diff.patch'), '--lenses', at(run, 'lenses.json')])).stdout,
+    );
   }
   if (comparison) {
     const path = at(run, 'evidence.json');
@@ -726,8 +745,9 @@ async function intent(run: Run): Promise<void> {
 }
 
 /** The schema check alone; exit 1 (anchors, lanes, intent) is the merged check's to report. */
-async function candidateShape(run: Run, output: unknown): Promise<string | null> {
-  const checked = await cli(run, ['check-candidates'], JSON.stringify(withoutCounts(output)));
+async function candidateShape(run: Run, output: unknown, lenses = false): Promise<string | null> {
+  // The diff lane's first answer must also answer every selected lens; a re-anchor returns candidates only.
+  const checked = await cli(run, ['check-candidates', ...(lenses ? ['--lenses', at(run, 'lenses.json')] : [])], JSON.stringify(withoutCounts(output)));
   return checked.code === 2 ? checked.stderr.trim() || 'check-candidates refused the shape' : null;
 }
 
@@ -741,13 +761,16 @@ async function lanes(run: Run): Promise<void> {
     .map((entry) => entry.lane);
   const modelOf = (lane: Lane): string => (lane.name === 'diff' ? plan.laneModels.diff : (plan.laneModels.others ?? plan.laneModels.diff));
   const results = await inParallel(running, (lane) =>
-    agent(run, laneStage(lane), lane.agent, modelOf(lane), prompts.SCHEMAS.candidates, prompts.lanePrompt(files(run), lane), (output) => candidateShape(run, output)),
+    agent(run, laneStage(lane), lane.agent, modelOf(lane), prompts.SCHEMAS.candidates, prompts.lanePrompt(files(run), lane), (output) =>
+      candidateShape(run, output, run.lenses && lane.name === 'diff'),
+    ),
   );
   const output = new Map<string, Json[]>();
   results.forEach((result, index) => {
     const lane = running[index]!;
     if (!result.ok) throw new Stop(7, `The ${lane.name} lane failed twice: ${firstLines(result.error)}`);
     output.set(lane.name, list(withoutCounts(result.output)['candidates']));
+    if (lane.name === 'diff' && run.lenses) writeJson(at(run, 'lens-checks.json'), { lens_checks: withoutCounts(result.output)['lens_checks'] ?? [] });
   });
 
   const prior = isRecord(run.summary['prior']) ? run.summary['prior']['runId'] : null;
@@ -1342,6 +1365,8 @@ async function record(run: Run, extra: string[]): Promise<void> {
         : []),
       // So a convention quote the analyst cited is stored only when the document holds it.
       ...(existsSync(at(run, 'conventions.json')) ? ['--conventions', at(run, 'conventions.json')] : []),
+      ...(existsSync(at(run, 'lenses.json')) ? ['--lenses', at(run, 'lenses.json')] : []),
+      ...(existsSync(at(run, 'lens-checks.json')) ? ['--lens-checks', at(run, 'lens-checks.json')] : []),
       '--origin',
       run.options.origin ?? 'driver',
       ...(run.plan?.mode === undefined ? [] : ['--mode', run.plan.mode]),
@@ -1605,6 +1630,7 @@ export async function runReview(options: ReviewOptions, deps: ReviewDeps): Promi
     notes: [],
     intent: false,
     followUps: false,
+    lenses: false,
     kept: [],
     survivors: [],
     setAside: [],

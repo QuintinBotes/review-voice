@@ -267,7 +267,7 @@ The stage graph, in order. A stage the plan turns off is recorded as skipped.
 
 | # | Stage | Kind | On failure |
 |---|---|---|---|
-| 1 | `diff`, `thread`, `context`, `evidence`, `conventions`, `symbols`, `follow-ups` | CLI | stop, exit 2 |
+| 1 | `diff`, `thread`, `context`, `lenses`, `evidence`, `conventions`, `symbols`, `follow-ups` | CLI | stop, exit 2 |
 | 2 | unchanged scope: `carry`, then `validate-output`, `record`, verdict | CLI | stop |
 | 3 | `intent` (intent-extractor), then `check-intent` | agent | carry on without intent |
 | 4 | `lanes`, every eligible lane in parallel, then merge and `check-candidates` | agent | relaunch once with the refusal, then exit 7 |

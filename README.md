@@ -77,6 +77,12 @@ the verifier, and so do the rule files written for other reviewers
 instructions to the reviewer. Precedent cannot cover this ground: the better a
 convention is observed, the fewer review comments it leaves behind.
 
+**Your team can add checks of its own.** A lens in `.review-voice/lenses/` is a
+short checklist with triggers ("when data-access code changes, check for a
+query per item"). Code selects the lenses a change fires, the analyst must
+answer each one, and `evaluate` measures precision per lens. See
+[docs/LENSES.md](docs/LENSES.md).
+
 **Every finding is verified before it ships**, optionally a second time by a
 command you configure. A claim that something does not exist is checked with
 `git grep` against the ref under review, because that is the cheapest claim to

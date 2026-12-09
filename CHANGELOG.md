@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Team lenses: versioned checklists under `.review-voice/lenses/` with trigger
+  frontmatter (paths, added-line patterns, labels, structural signals) and an
+  optional semgrep or fixed-string precheck. `review-voice lenses` selects them
+  by code from the change at the base commit and writes `lenses.json`; more than
+  `lenses.max_selected` (8) or `lenses.max_bytes` (12000) fails the review
+  rather than trimming. The diff analyst must answer every selected lens in
+  `lens_checks`, and `check-candidates --lenses` refuses a missing answer so the
+  analyst is asked once more before the run fails. Candidates carry `lens_id`,
+  `explain` shows lenses and answers, `evaluate --json` adds
+  `precision_breakdown.by_lens`, precheck hits are `lens_signal` evidence, and
+  `lenses export --format review|copilot|cursor|bugbot` writes them as other
+  reviewers' rule files (#591, ADR 0044, docs/LENSES.md).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`

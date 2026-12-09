@@ -1066,6 +1066,8 @@ interface Placement {
   severity: string;
   lane: string;
   rule: string;
+  /** The team lens the finding was raised under; null for one raised under none. */
+  lens: string | null;
 }
 
 /**
@@ -1094,13 +1096,14 @@ function findingPlacer(db: Database): (runId: string, findingId: string) => Plac
               typeof finding['ruleId'] === 'string' && finding['ruleId'].length > 0
                 ? finding['ruleId']
                 : (ruleIdFor(typeof finding['category'] === 'string' ? finding['category'] : null, lane) ?? 'unknown'),
+            lens: typeof finding['lensId'] === 'string' ? finding['lensId'] : null,
           });
         }
       } catch {
         // A run that will not parse leaves its findings unplaced, not uncounted.
       }
     }
-    return known.get(findingId) ?? { severity: 'unknown', lane: 'diff', rule: 'unknown' };
+    return known.get(findingId) ?? { severity: 'unknown', lane: 'diff', rule: 'unknown', lens: null };
   };
 }
 
@@ -1157,13 +1160,26 @@ function precisionOf(rows: { action: string }[]): PrecisionStats {
 }
 
 /**
- * The owner's labels by the finding's lane and rule, placed as `postedBreakdown`
- * places outcomes. `keep` and `rewrite` are kept and `dismiss` is dismissed;
+ * The owner's labels by the finding's lane, rule and team lens, placed as `postedBreakdown`
+ * places outcomes. A finding raised under no lens is not in `byLens`. `keep` and `rewrite` are kept and `dismiss` is dismissed;
  * `never_flag` and any later action are not labels for this figure, as they are
  * not for the global metric, and an unlabelled finding appears nowhere because
  * silence is never a label. `since` windows by the run's creation time.
  */
-export function precisionBreakdown(db: Database, { since }: { since?: string } = {}): { byLane: Record<string, PrecisionStats>; byRule: Record<string, PrecisionStats> } {
+export function precisionBreakdown(db: Database, window: { since?: string } = {}): { byLane: Record<string, PrecisionStats>; byRule: Record<string, PrecisionStats> } {
+  const { byLane, byRule } = labelBreakdown(db, window);
+  return { byLane, byRule };
+}
+
+/** The same labels by the team lens each finding was raised under (docs/adr/0044), `evaluate`'s `by_lens`. */
+export function precisionByLens(db: Database, window: { since?: string } = {}): Record<string, PrecisionStats> {
+  return labelBreakdown(db, window).byLens;
+}
+
+function labelBreakdown(
+  db: Database,
+  { since }: { since?: string },
+): { byLane: Record<string, PrecisionStats>; byRule: Record<string, PrecisionStats>; byLens: Record<string, PrecisionStats> } {
   const labels = `f.action IN ('keep', 'rewrite', 'dismiss')`;
   const rows = (
     since === undefined
@@ -1178,10 +1194,12 @@ export function precisionBreakdown(db: Database, { since }: { since?: string } =
   const place = findingPlacer(db);
   const byLane = new Map<string, typeof rows>();
   const byRule = new Map<string, typeof rows>();
+  const byLens = new Map<string, typeof rows>();
   for (const row of rows) {
     const info = place(row.review_run_id, row.finding_id);
     byLane.set(info.lane, [...(byLane.get(info.lane) ?? []), row]);
     byRule.set(info.rule, [...(byRule.get(info.rule) ?? []), row]);
+    if (info.lens !== null) byLens.set(info.lens, [...(byLens.get(info.lens) ?? []), row]);
   }
-  return { byLane: collect(byLane, precisionOf), byRule: collect(byRule, precisionOf) };
+  return { byLane: collect(byLane, precisionOf), byRule: collect(byRule, precisionOf), byLens: collect(byLens, precisionOf) };
 }

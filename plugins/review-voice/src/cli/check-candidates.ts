@@ -29,6 +29,8 @@ import {
 } from '../scoring/score.ts';
 import { readStdin, flag, repositoryConfig, realExistingPath } from './shared.ts';
 import { jsonInReply } from '../agents/reply-json.ts';
+import { lensCheckProblems } from '../lenses/lenses.ts';
+import { readLensPrechecks } from '../lenses/prechecks.ts';
 import { anchorFor, deletedFileCheck, configuredOwner } from './score.ts';
 
 /** A held finding of an earlier run, at its line in the head now being reviewed. */
@@ -226,6 +228,8 @@ function matchSignal(candidate: Candidate, signals: EvidenceSignal[]): EvidenceS
   // The anchor checks accept `./src/a.ts`, so the comparison must too.
   const path = posix.normalize(candidate.path.split('\\').join('/')).replace(/^\.\//, '');
   for (const signal of signals) {
+    // A lens precheck is posted nowhere on its own, so a candidate restating it repeats nothing.
+    if (signal.kind === 'lens_signal') continue;
     if (signal.path !== path || signal.line === null || Math.abs(signal.line - candidate.line) > 2) continue;
     const message = `${signal.claim} ${signal.evidence.join(' ')}`;
     // The words that carry a tool message's identity are the names it quotes
@@ -287,12 +291,14 @@ function markSiblings(kept: Record<string, unknown>[]): void {
  */
 export async function checkCandidatesCommand(argv: string[]): Promise<number> {
   let raw: unknown[];
+  let lensChecks: unknown;
   try {
     // The analyst's reply as it came: prose or a fence around the JSON is left out (#417).
     const reply = jsonInReply(readStdin());
     if (reply === undefined) throw new Error('no JSON');
     const parsed = reply.value as { candidates?: unknown[] } | unknown[];
     raw = Array.isArray(parsed) ? parsed : (parsed.candidates ?? []);
+    lensChecks = Array.isArray(parsed) ? undefined : (parsed as { lens_checks?: unknown }).lens_checks;
   } catch {
     console.error('Expected {"candidates": [...]} on stdin.');
     return 2;
@@ -320,6 +326,23 @@ export async function checkCandidatesCommand(argv: string[]): Promise<number> {
         return [];
       }
     });
+    // Every selected team lens is answered, refused like a wrong shape so the
+    // analyst is asked once more and the run then fails (docs/adr/0044).
+    if (argv.includes('--lenses')) {
+      const lensesFile = flag(argv, '--lenses');
+      if (lensesFile === null) {
+        console.error('--lenses needs the lenses.json that `lenses` wrote.');
+        return 2;
+      }
+      let selected: string[];
+      try {
+        selected = readLensPrechecks(readFileSync(lensesFile, 'utf8')).lenses.map((lens) => lens.id);
+      } catch (error) {
+        console.error(`Cannot read ${lensesFile}: ${error instanceof Error ? error.message : String(error)}`);
+        return 2;
+      }
+      malformed.push(...lensCheckProblems(selected, lensChecks, raw).map((problem) => `lens check: ${problem}`));
+    }
     if (malformed.length > 0) throw new MalformedCandidate(malformed.join('\n'));
     assertUniqueCandidateIds(candidates);
 

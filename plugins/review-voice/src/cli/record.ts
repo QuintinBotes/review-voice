@@ -39,6 +39,8 @@ import {
   PROVENANCE_MODES,
   recordedChecks,
   recordedReproductions,
+  recordedLenses,
+  type RecordedLens,
   recordedStructure,
   storedPolicyVersions,
   type PolicyVersionRef,
@@ -474,6 +476,28 @@ export async function recordCommand(argv: string[]): Promise<number> {
     }
   }
 
+  // The team lenses the run selected, each with the analyst's answer (docs/adr/0044).
+  const lensesFile = flag(argv, '--lenses');
+  const lensChecksFile = flag(argv, '--lens-checks');
+  let lenses: RecordedLens[] | undefined;
+  if (argv.includes('--lens-checks') && (lensChecksFile === null || lensesFile === null)) {
+    console.error('--lens-checks needs a file, and --lenses beside it.');
+    return 2;
+  }
+  if (argv.includes('--lenses')) {
+    if (lensesFile === null) {
+      console.error('--lenses needs the lenses.json that `lenses` wrote.');
+      return 2;
+    }
+    try {
+      const checks = lensChecksFile === null ? undefined : (JSON.parse(readFileSync(lensChecksFile, 'utf8')) as { lens_checks?: unknown } | null)?.lens_checks;
+      lenses = recordedLenses(JSON.parse(readFileSync(lensesFile, 'utf8')) as unknown, checks);
+    } catch (error) {
+      console.error(`Cannot read lenses from ${lensesFile}: ${error instanceof Error ? error.message : String(error)}.`);
+      return 2;
+    }
+  }
+
   // What settles an earlier run's partly-addressed follow-up: its comment
   // thread resolved on the thread this run read, or the verifier's ruling.
   const followUpThreadFile = flag(argv, '--thread');
@@ -699,6 +723,7 @@ export async function recordCommand(argv: string[]): Promise<number> {
       stages,
       ...(checks === undefined ? {} : { checks }),
       ...(reproductions === undefined ? {} : { reproductions }),
+      ...(lenses === undefined ? {} : { lenses }),
       ...(structure === undefined ? {} : { structure }),
       ...(exclusions === undefined ? {} : { exclusions }),
       ...(leftOut === undefined ? {} : { leftOut }),

@@ -95,9 +95,9 @@ evidence block), `precision_breakdown` (below), `stage_seconds`,
 `rule_effectiveness` (below), `by_family` (below) and `approval_breakdown`
 (below). The text output is unchanged.
 
-#### Precision by lane and rule
+#### Precision by lane, rule and lens
 
-`precision_breakdown` carries `by_lane` and `by_rule`, each a map of key to
+`precision_breakdown` carries `by_lane`, `by_rule` and `by_lens`, each a map of key to
 `{ kept, dismissed, precision }`. The rows are the owner's labels from the
 `feedback` table. `keep` and `rewrite` count as kept and `dismiss` as
 dismissed, exactly as `owner_accepted_precision` counts them; `never_flag` and
@@ -106,7 +106,9 @@ appears nowhere, because silence is never a label. Each label is placed by its
 finding's lane (`diff` when none) and rule id (the stored `ruleId`, else the
 one derived from its category and lane, else `unknown`), through the same
 lookup `posted_breakdown` uses, so the two breakdowns can never place one
-finding differently. `precision` is `kept / (kept + dismissed)` and null with
+finding differently. `by_lens` places a label by the finding's `lensId`, the
+team lens (docs/LENSES.md) its candidate was raised under; a finding raised
+under no lens is not in it. `precision` is `kept / (kept + dismissed)` and null with
 no labelled finding.
 
 #### Suppressions since approval

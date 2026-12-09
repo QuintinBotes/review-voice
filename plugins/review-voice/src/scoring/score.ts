@@ -5,6 +5,7 @@ import { ESCALATION_CONFIDENCE, verifierConfidence } from './confidence.ts';
 import { SEVERITIES } from '../contract/limits.ts';
 import { posix } from 'node:path';
 import { DIFF_LANE, type Lane } from '../review/lanes.ts';
+import { LENS_ID } from '../lenses/lenses.ts';
 import { governsAny } from '../conventions/globs.ts';
 import type { Suppression } from '../policy/schema.ts';
 import { categoryOfRuleId, ruleIdFor } from '../policy/rules.ts';
@@ -49,6 +50,8 @@ export interface RawCandidate {
   lane?: unknown;
   blocker_class?: unknown;
   blockerClass?: unknown;
+  /** See `Candidate.lensId`. */
+  lens_id?: unknown;
 }
 
 /** The one anchor a candidate may declare; see `classifyStaleConsumer`. */
@@ -111,6 +114,8 @@ export interface Candidate {
   lane?: string | undefined;
   /** The concrete blocker a lane analyst claims, for the verifier to confirm. */
   blockerClass?: string | null | undefined;
+  /** The team lens the candidate answers (docs/adr/0044), measured as `precision_breakdown.by_lens`. */
+  lensId?: string | undefined;
 }
 
 /** Where an earlier comment on the pull request sits, and who wrote it. */
@@ -1450,6 +1455,9 @@ export function normaliseCandidate(raw: RawCandidate, index: number): Candidate 
   if (blockerClass !== undefined && blockerClass !== null && typeof blockerClass !== 'string') {
     problems.push(`${candidateId}: blocker_class must be a string or null when supplied`);
   }
+  if (raw.lens_id !== undefined && (typeof raw.lens_id !== 'string' || !LENS_ID.test(raw.lens_id))) {
+    problems.push(`${candidateId}: lens_id must be a lens id when supplied`);
+  }
   if (raw.severity !== undefined && !(SEVERITIES as readonly string[]).includes(raw.severity as string)) {
     problems.push(`${candidateId}: severity must be one of ${SEVERITIES.join(', ')}, not ${JSON.stringify(raw.severity)}`);
   }
@@ -1478,6 +1486,7 @@ export function normaliseCandidate(raw: RawCandidate, index: number): Candidate 
     ...(ownComment === null ? {} : { ownComment }),
     ...(raw.lane === undefined ? {} : { lane: raw.lane as string }),
     ...(blockerClass === undefined ? {} : { blockerClass: blockerClass as string | null }),
+    ...(raw.lens_id === undefined ? {} : { lensId: raw.lens_id as string }),
   };
 }
 

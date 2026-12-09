@@ -76,13 +76,18 @@ export interface LaneEligibility {
  * block, a missing key, a non-list or an entry without a path counts as none.
  */
 function signalCount(structure: unknown, signal: LaneSignal, paths: readonly string[] | undefined): number {
-  if (typeof structure !== 'object' || structure === null) return 0;
+  return signalPaths(structure, signal).filter((path) => paths === undefined || governsAny(paths, [path])).length;
+}
+
+/** The path of each entry of one signal in the manifest's `structure` block, read as `signalCount` reads it; a lens trigger reads it too. */
+export function signalPaths(structure: unknown, signal: LaneSignal): string[] {
+  if (typeof structure !== 'object' || structure === null) return [];
   const entries = (structure as Record<string, unknown>)[LANE_SIGNAL_KEYS[signal]];
-  if (!Array.isArray(entries)) return 0;
-  return entries.filter((entry) => {
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry) => {
     const path = typeof entry === 'object' && entry !== null ? (entry as { path?: unknown }).path : undefined;
-    return typeof path === 'string' && (paths === undefined || governsAny(paths, [path]));
-  }).length;
+    return typeof path === 'string' ? [path] : [];
+  });
 }
 
 /**

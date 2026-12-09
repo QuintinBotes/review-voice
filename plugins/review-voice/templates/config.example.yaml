@@ -442,6 +442,13 @@ outcomes:
 evaluate:
   stability_max_calls: 200
 
+# Team lenses under .review-voice/lenses/ (docs/LENSES.md). A review that fires
+# more lenses, or more checklist bytes, than this stops and says so; nothing is
+# trimmed. A pull request review reads lenses and this cap at the base commit.
+lenses:
+  max_selected: 8
+  max_bytes: 12000
+
 writes:
   # Review Voice is read-only through v1. This exists so the setting is visible,
   # not because flipping it does anything yet.

@@ -158,6 +158,44 @@
               "null"
             ],
             "description": "The concrete blocker a lane analyst claims, for the verifier to confirm with blocker_confirmed. A lane escalate rule reads it; null or absent claims none."
+          },
+          "lens_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+            "description": "The selected team lens (lenses.json) this candidate answers. Its lens_checks entry must say finding."
+          }
+        }
+      }
+    },
+    "lens_checks": {
+      "type": "array",
+      "description": "One answer per team lens selected in lenses.json, required when any lens is selected. Absent or empty when none is.",
+      "items": {
+        "type": "object",
+        "required": [
+          "lens_id",
+          "status",
+          "line"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "lens_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+          },
+          "status": {
+            "enum": [
+              "clear",
+              "finding",
+              "not_applicable"
+            ],
+            "description": "clear: checked and nothing found; finding: one or more candidates carry this lens_id; not_applicable: the checklist does not apply to what changed."
+          },
+          "line": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "One sentence saying what was checked, or why it does not apply."
           }
         }
       }

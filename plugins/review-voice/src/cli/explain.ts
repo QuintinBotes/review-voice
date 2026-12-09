@@ -149,6 +149,7 @@ export function explainCommand(argv: string[]): number {
       }
       console.log(`  category          ${finding.category ?? 'not recorded'}`);
       console.log(`  rule id           ${finding.ruleId ?? 'not recorded'}`);
+      if (finding.lensId !== undefined) console.log(`  lens              ${finding.lensId}`);
       if (score?.ownerQuestion === true) console.log('  owner             posted this as a question');
       if (score?.technicalConfidence !== undefined) {
         console.log(`  technical         ${score.technicalConfidence.toFixed(2)}`);
@@ -232,6 +233,16 @@ export function explainCommand(argv: string[]): number {
         console.log(`  tool signal       ${finding.toolSignal.tool} line ${finding.toolSignal.line}: ${finding.toolSignal.text}`);
       }
       for (const entry of finding.conventionQuotes ?? []) console.log(`  convention        ${entry.path} "${entry.quote}"`);
+      console.log('');
+    }
+
+    // Which team lenses the run answered, why each fired, and what the analyst said (docs/adr/0044).
+    if (detail.lenses !== null && detail.lenses.length > 0 && wanted === undefined) {
+      console.log(`Lenses (${detail.lenses.length}):`);
+      for (const lens of detail.lenses) {
+        console.log(`  ${lens.id} v${lens.version}  ${lens.check === undefined ? 'no answer recorded' : `${lens.check.status} - ${lens.check.line}`}`);
+        for (const trigger of lens.triggers) console.log(`      ${trigger.kind} ${trigger.value}: ${trigger.files.join(', ')}`);
+      }
       console.log('');
     }
 

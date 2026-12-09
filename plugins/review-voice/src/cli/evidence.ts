@@ -5,6 +5,7 @@ import { parseHunks } from '../diff/hunks.ts';
 import { loadConfig } from '../policy/load.ts';
 import { collectEvidence, notRunReport } from '../evidence/run.ts';
 import { withComparisons } from '../evidence/comparisons.ts';
+import { readLensPrechecks, withLensPrechecks, type LensPrecheckInput } from '../lenses/prechecks.ts';
 import { flag } from './shared.ts';
 
 export async function evidenceCommand(argv: string[]): Promise<number> {
@@ -41,6 +42,21 @@ export async function evidenceCommand(argv: string[]): Promise<number> {
       return 2;
     }
   }
+  // The selected lenses' prechecks, run beside the configured checks (docs/adr/0044).
+  const lensesFile = flag(argv, '--lenses');
+  if (argv.includes('--lenses') && lensesFile === null) {
+    console.error('--lenses needs the lenses.json that `lenses` wrote.');
+    return 2;
+  }
+  let lenses: LensPrecheckInput | null = null;
+  if (lensesFile !== null) {
+    try {
+      lenses = readLensPrechecks(readFileSync(lensesFile, 'utf8'));
+    } catch (error) {
+      console.error(`Cannot read ${lensesFile}: ${error instanceof Error ? error.message : String(error)}`);
+      return 2;
+    }
+  }
   try {
     const root = repositoryRoot(process.cwd());
     const config = loadConfig(root);
@@ -62,7 +78,8 @@ export async function evidenceCommand(argv: string[]): Promise<number> {
             envPassthrough: config.staticEvidence.envPassthrough,
             ...(changed === undefined ? {} : { changed }),
           });
-    const report = collected.enabled ? { ...collected, cwd } : collected;
+    const configured = collected.enabled ? { ...collected, cwd } : collected;
+    const report = lenses === null ? configured : await withLensPrechecks(configured, lenses, { cwd, run: process.env['REVIEW_VOICE_NO_COMMANDS'] !== '1' });
     const artifact = process.env['REVIEW_VOICE_COMPARISON_REPORT'];
     const output = artifact && dir ? await withComparisons(report, artifact, dir, config.firstPartyPaths) : report;
     console.log(JSON.stringify(output, null, 2));

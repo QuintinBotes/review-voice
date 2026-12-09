@@ -5,7 +5,7 @@ import { countWords } from '../contract/words.ts';
 import { splitFindings, parseFinding } from '../contract/parse.ts';
 import { hashDiff, storedFamilies } from '../store/runs.ts';
 import { FAMILIES } from '../agents/types.ts';
-import { missedStats, postedBreakdown, postedStats, precisionBreakdown, replyStats, type PostedStats, type PrecisionStats } from '../store/outcomes.ts';
+import { missedStats, postedBreakdown, postedStats, precisionBreakdown, precisionByLens, replyStats, type PostedStats, type PrecisionStats } from '../store/outcomes.ts';
 import { approvalBasis, approvalBreakdown, approvalStats, type ApprovalStats } from '../store/approvals.ts';
 import { activeSuppressions } from '../policy/versions.ts';
 import { POLICY_SUPPRESSED_PREFIX } from '../scoring/score.ts';
@@ -475,7 +475,8 @@ export interface EvaluationReport {
     /** S15's split by whether the posted comments carried an evidence block. */
     by_evidence_block: { with: PostedStats; without: PostedStats; unknown: PostedStats };
   };
-  precision_breakdown: { by_lane: Record<string, PrecisionStats>; by_rule: Record<string, PrecisionStats> };
+  /** `by_lens` places a label by the team lens its finding was raised under (docs/adr/0044). */
+  precision_breakdown: { by_lane: Record<string, PrecisionStats>; by_rule: Record<string, PrecisionStats>; by_lens: Record<string, PrecisionStats> };
   stage_seconds: Record<string, StageSeconds>;
   rule_effectiveness: RuleEffectiveness[];
   /** Per model family (docs/adr/0034), as `byFamily` returns it. */
@@ -502,7 +503,7 @@ export function evaluationReport(db: Database, metrics: Metric[], options: Compu
     window_days: options.windowDays ?? DEFAULT_WINDOW_DAYS,
     metrics,
     posted_breakdown: { by_severity: bySeverity, by_lane: byLane, by_rule: byRule, by_evidence_block: byEvidenceBlock },
-    precision_breakdown: { by_lane: precision.byLane, by_rule: precision.byRule },
+    precision_breakdown: { by_lane: precision.byLane, by_rule: precision.byRule, by_lens: precisionByLens(db) },
     stage_seconds: stageSeconds(db),
     rule_effectiveness: ruleEffectiveness(db),
     by_family: byFamily(db),

@@ -357,6 +357,21 @@ repository under review and the ones `repositories.include` lists.
 
 Keep `claudeCodeVersion` for step 6.
 
+## Step 1b2 - Select the team's lenses
+
+Run `RV lenses --files <tmpdir>/files.json --diff-file <tmpdir>/diff.patch --ref <ref> > <tmpdir>/lenses.json`,
+with the same `<ref>` step 1d uses, so the lenses come from the base commit and
+a pull request cannot change the checklists that review it. Omit `--ref` for
+working-tree and staged runs. On a pull-request review whose base is not
+readable, skip it as step 1d says and write `{"lenses": [], "signals": [], "skipped": []}`
+to the file instead.
+
+A lens is a team checklist under `.review-voice/lenses/` (docs/LENSES.md).
+The command selects by code: each entry of `lenses` names the triggers that
+fired and its files. Exit 1 means more lenses fired than the cap allows: stop
+and report its message; never drop a lens to fit. Report each `skipped` lens
+once in the notes.
+
 ## Step 1c - Collect static evidence
 
 **Check the head out first on a `--pr` run.** When `refs.head.available` is
@@ -369,6 +384,10 @@ holds. The configuration that names the checks is the one step 0 resolved,
 never the head's. On any other run, or when the head is not readable, run
 `RV evidence --diff-file <tmpdir>/diff.patch > <tmpdir>/evidence.json`; the `refs.note` you print already says
 the head was missing.
+
+Add `--lenses <tmpdir>/lenses.json` to either form when step 1b2 wrote it, so
+each selected lens's precheck runs: a `grep` hit or a `semgrep` result on the
+lens's files becomes a `lens_signal`, evidence and never a finding on its own.
 
 Keep the file for step 6, which records what the checks did; it is written
 even when static evidence is off, as a report that says nothing ran.
@@ -496,6 +515,13 @@ rests on it.
 It returns JSON matching `schemas/candidate.schema.json`. `{"candidates": []}`
 is a correct and common answer.
 
+**When `lenses.json` lists any lens, give it to the `diff-analyst` too,** and
+tell it to answer every one in `lens_checks`: one `{"lens_id", "status",
+"line"}` per lens, status `clear`, `finding` or `not_applicable`, and
+`lens_id` on each candidate a checklist led to. Lenses are not convention
+documents and are not cut for the conventions budget. Only the diff lane
+answers them.
+
 **Run the other analyst lanes the configuration names.** Run
 `RV lanes --files <tmpdir>/files.json --diff-file <tmpdir>/diff.patch`. It
 prints one entry per configured lane with `eligible` and the `reason`. The
@@ -518,6 +544,10 @@ match a configured lane.
 `--base <ref> --head <head sha>` on a pull-request or `--base` review. With
 both, a candidate on a file the change deleted is accepted at a line its base
 copy has; it has no new-side line, so it posts in the review body.
+
+When `lenses.json` lists any lens, also add `--lenses <tmpdir>/lenses.json`.
+A missing or inconsistent lens answer exits 2 like a wrong shape, so relaunch
+once as below, then stop. Keep the analyst's output file for step 6.
 
 When step 1c wrote `evidence.json`, add `--evidence <tmpdir>/evidence.json`.
 This flag alone selects the full report with `kept`, `droppedAsRepeat`,
@@ -1219,7 +1249,8 @@ stray directory and another project's notes took the reviewed count from 11 to
   the `held` mark is still accepted and is read as eligible only:
   `RV record --repository <owner/repo> --base <ref> --head <sha> --candidates <file>
   --diff-file <tmpdir>/diff.patch --files <tmpdir>/files.json --stages <file>
-  --evidence <tmpdir>/evidence.json --symbols <tmpdir>/symbols.json --conventions <tmpdir>/conventions.json --origin interactive` with the validated output on
+  --evidence <tmpdir>/evidence.json --symbols <tmpdir>/symbols.json --conventions <tmpdir>/conventions.json
+  --lenses <tmpdir>/lenses.json --lens-checks <the analyst's output file> --origin interactive` with the validated output on
   stdin. `--origin interactive` is the default and is spelled out so the record says what it means:
   this review ran inside your own Claude Code session, which may be the session that wrote the
   change, so it is stored as not independent. `explain` and `status` show it.

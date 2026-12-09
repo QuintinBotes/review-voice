@@ -20,7 +20,11 @@ export const SCHEMAS = {
     type: 'object',
     required: ['candidates'],
     additionalProperties: false,
-    properties: { candidates: { $ref: 'candidate.schema.json#/properties/candidates' }, ...COUNTS },
+    properties: {
+      candidates: { $ref: 'candidate.schema.json#/properties/candidates' },
+      lens_checks: { $ref: 'candidate.schema.json#/properties/lens_checks' },
+      ...COUNTS,
+    },
   },
   verification: {
     type: 'object',
@@ -71,6 +75,8 @@ export interface RunFiles {
   dir: string;
   intent: boolean;
   followUps: boolean;
+  /** Whether `lenses` selected any team lens, which the diff lane must then answer (docs/adr/0044). */
+  lenses?: boolean;
   /** The configured reproduction runners, set only when the plan's `reproduce` stage runs (S16). */
   reproductionRunners: { name: string; run: string; extension: string }[] | null;
 }
@@ -106,13 +112,23 @@ export function intentPrompt(run: RunFiles, title: string, issues: readonly numb
 
 export function lanePrompt(run: RunFiles, lane: { name: string; prefix: string }): string {
   const tag = lane.name === 'diff' ? '' : ` and sets "lane": "${lane.name}"`;
+  const lenses = lane.name === 'diff' && run.lenses === true;
   return [
     `Generate candidate defects for the ${lane.name} lane. Every candidate_id starts with ${lane.prefix}${tag}.`,
     '',
-    ...context(run, [file(run, 'evidence.json', 'static evidence; its signals support a candidate, never make one')]),
+    ...context(run, [
+      file(run, 'evidence.json', 'static evidence; its signals support a candidate, never make one'),
+      ...(lenses ? [file(run, 'lenses.json', "the team's lenses selected for this change; answer every one")] : []),
+    ]),
     '',
     'Return {"candidates": [...]} matching schemas/candidate.schema.json, plus toolCalls and filesRead. ' +
       '{"candidates": []} is a correct and common answer.',
+    ...(lenses
+      ? [
+          'Also return "lens_checks": one {"lens_id", "status", "line"} per lens in lenses.json, status clear, finding or not_applicable. ' +
+            'A candidate a lens checklist led to sets "lens_id"; a lens answered finding needs one. An answer missing is refused.',
+        ]
+      : []),
   ].join('\n');
 }
 

@@ -57,6 +57,7 @@ import { purgeCommand } from './cli/purge.ts';
 import { policyCommand } from './cli/policy.ts';
 import { evaluateCommand } from './cli/evaluate.ts';
 import { conventionsCommand } from './cli/conventions.ts';
+import { lensesCommand } from './cli/lenses.ts';
 import { checkIntentCommand } from './cli/check-intent.ts';
 import { recallCommand } from './cli/recall.ts';
 import { importBenchmarkCommand } from './cli/import-benchmark.ts';
@@ -314,6 +315,9 @@ async function dispatch(argv: string[]): Promise<number> {
 
     case 'conventions':
       return await conventionsCommand(argv.slice(1));
+
+    case 'lenses':
+      return await lensesCommand(argv.slice(1));
 
     case 'evidence':
       return await whileStoppable(() => evidenceCommand(argv.slice(1)));

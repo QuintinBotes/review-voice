@@ -34,6 +34,7 @@ import { defaultReproduction, type ReproductionConfig, type ReproductionRunner }
 import { DEFAULT_AGENT_TIMEOUT_MS, FAMILIES, type ExternalFamily, type Family } from '../agents/types.ts';
 import { DEFAULT_OUTCOMES, type OutcomesConfig } from '../store/approvals.ts';
 import { DEFAULT_THRESHOLDS } from '../scoring/score.ts';
+import { DEFAULT_MAX_LENS_BYTES, DEFAULT_MAX_LENSES } from '../lenses/lenses.ts';
 
 /** One `runners.<family>` block: the argv that runs an agent on that family (docs/adr/0021, amended). */
 export interface ConfiguredRunner {
@@ -89,6 +90,8 @@ export interface LoadedConfig {
   outcomes: OutcomesConfig;
   /** `evaluate:`; `stability_max_calls` is the model calls `evaluate calibration --stability` runs without `--confirm` (#484). */
   evaluate: { stabilityMaxCalls: number };
+  /** `lenses:`, the cap on the team lenses one review answers (docs/adr/0044). */
+  lenses: { maxLenses: number; maxBytes: number };
   staticEvidence: {
     enabled: boolean;
     commands: { name: string; run: string; timeoutSeconds?: number; version?: string; coverage?: string }[];
@@ -190,7 +193,7 @@ function positiveInt(value: unknown): number | undefined {
  * exactly these. review.models is a map of stages, checked against MODEL_KEYS.
  */
 export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
-  '': ['identity', 'repositories', 'review', 'ci', 'verdict', 'static_evidence', 'reproduction', 'runners', 'verification', 'queue', 'watch', 'retention', 'outcomes', 'evaluate', 'writes'],
+  '': ['identity', 'repositories', 'review', 'ci', 'verdict', 'static_evidence', 'reproduction', 'runners', 'verification', 'queue', 'watch', 'retention', 'outcomes', 'evaluate', 'lenses', 'writes'],
   identity: ['owner_reviewer', 'reviewers'],
   repositories: ['include'],
   review: [
@@ -234,6 +237,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   retention: ['runs_days', 'audit_days'],
   outcomes: ['approval_window_days', 'approval_escape_warn', 'recover_from'],
   evaluate: ['stability_max_calls'],
+  lenses: ['max_selected', 'max_bytes'],
   writes: ['github_posting_enabled'],
 };
 
@@ -1113,6 +1117,20 @@ function readEvaluate(block: Record<string, unknown> | null, result: LoadedConfi
   else result.warnings.push(`evaluate.stability_max_calls must be a whole number above zero; using ${DEFAULT_STABILITY_MAX_CALLS}.`);
 }
 
+/** `lenses:` (docs/adr/0044). A bad value warns and keeps the default. */
+function readLenses(block: Record<string, unknown> | null, result: LoadedConfig): void {
+  if (block === null) {
+    result.warnings.push('lenses must be a mapping; using the defaults.');
+    return;
+  }
+  for (const [key, field, fallback] of [['max_selected', 'maxLenses', DEFAULT_MAX_LENSES], ['max_bytes', 'maxBytes', DEFAULT_MAX_LENS_BYTES]] as const) {
+    const value = block[key];
+    if (value === undefined) continue;
+    if (typeof value === 'number' && Number.isInteger(value) && value > 0) result.lenses[field] = value;
+    else result.warnings.push(`lenses.${key} must be a whole number above zero; using ${fallback}.`);
+  }
+}
+
 function contentHash(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16);
 }
@@ -1346,6 +1364,7 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
   if (doc['retention'] !== undefined) readRetention(section(doc['retention'], 'retention', result.warnings), result);
   if (doc['outcomes'] !== undefined) readOutcomes(section(doc['outcomes'], 'outcomes', result.warnings), result);
   if (doc['evaluate'] !== undefined) readEvaluate(section(doc['evaluate'], 'evaluate', result.warnings), result);
+  if (doc['lenses'] !== undefined) readLenses(section(doc['lenses'], 'lenses', result.warnings), result);
 
   const staticEvidence = section(doc['static_evidence'], 'static_evidence', result.warnings);
   if (staticEvidence !== null) {
@@ -1572,6 +1591,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     retention: { ...DEFAULT_RETENTION },
     outcomes: { ...DEFAULT_OUTCOMES, recoverFrom: [...DEFAULT_OUTCOMES.recoverFrom] },
     evaluate: { stabilityMaxCalls: DEFAULT_STABILITY_MAX_CALLS },
+    lenses: { maxLenses: DEFAULT_MAX_LENSES, maxBytes: DEFAULT_MAX_LENS_BYTES },
     staticEvidence: { enabled: false, commands: [], envPassthrough: [] },
     reproduction: defaultReproduction(),
     runners: { external: {}, use: { challenge: 'claude', agentAuthoredChallenge: null } },

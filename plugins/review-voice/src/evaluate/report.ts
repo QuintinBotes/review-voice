@@ -70,7 +70,9 @@ export function renderEvaluationHtml(report: EvaluationReport): string {
   const anyPosted =
     Object.keys(posted.by_severity).length + Object.keys(posted.by_lane).length + Object.keys(posted.by_rule).length > 0 ||
     blocks.with.tracked + blocks.without.tracked + blocks.unknown.tracked > 0;
-  const anyLabel = Object.keys(precision.by_lane).length + Object.keys(precision.by_rule).length > 0;
+  // A report built before lenses existed carries no by_lens.
+  const byLens = precision.by_lens ?? {};
+  const anyLabel = Object.keys(precision.by_lane).length + Object.keys(precision.by_rule).length + Object.keys(byLens).length > 0;
   return [
     `<h2>Review Voice evaluation</h2>\n`,
     p(
@@ -99,7 +101,8 @@ export function renderEvaluationHtml(report: EvaluationReport): string {
       : p('no data; no posted finding has a recorded outcome'),
     h3('Owner labels'),
     anyLabel
-      ? p('Unlabelled findings are excluded; silence is never a label.') + labelTable('lane', precision.by_lane) + labelTable('rule', precision.by_rule)
+      ? p('Unlabelled findings are excluded; silence is never a label.') + labelTable('lane', precision.by_lane) + labelTable('rule', precision.by_rule) +
+        (Object.keys(byLens).length === 0 ? '' : labelTable('lens', byLens))
       : p('no data; no finding has been labelled'),
     h3('Suppressions since approval'),
     tableOrNone(

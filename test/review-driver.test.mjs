@@ -2555,3 +2555,34 @@ test('the PR driver exposes trusted comparisons, indexed definitions and co-chan
     }
   }
 });
+
+// #591: a lens the base selects must be answered by the diff analyst; a missing answer is refused and retried once.
+const APP_LENS = ['---', 'id: totals', 'version: 2', 'category: correctness', 'triggers:', "  paths: ['src/**']", '---', 'Does every item contribute to the total?', ''].join('\n');
+const LENS_ANSWER = { lens_id: 'totals', status: 'clear', line: 'Every item is summed once.' };
+
+test('#591 a selected lens unanswered is refused and retried once, and the answer is recorded with the run', async (t) => {
+  const repo = repository(t, { 'src/app.ts': APP_HEAD }, { '.review-voice/lenses/totals.md': APP_LENS });
+  const fakeDir = fakes(t, { 'diff-analyst': [{ candidates: [] }, { candidates: [], lens_checks: [LENS_ANSWER] }] });
+  const { report, data } = await review(t, repo, fakeDir, fakeGitHub(repo));
+  assert.equal(report.exitCode, 0, report.error);
+  const calls = callsOf(fakeDir, 'diff-analyst');
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((call) => call.prompt.includes(join(report.runDir, 'lenses.json'))));
+  assert.ok(calls.some((call) => call.prompt.includes('lens totals has no answer in lens_checks')));
+  const db = openDatabase(join(data, 'review-voice.db'));
+  try {
+    const [lens] = runDetail(db).lenses;
+    assert.deepEqual([lens.id, lens.version, lens.check], ['totals', 2, { status: 'clear', line: 'Every item is summed once.' }]);
+  } finally {
+    db.close();
+  }
+});
+
+test('#591 a selected lens unanswered twice fails the run with exit 7', async (t) => {
+  const repo = repository(t, { 'src/app.ts': APP_HEAD }, { '.review-voice/lenses/totals.md': APP_LENS });
+  const fakeDir = fakes(t, { 'diff-analyst': [{ candidates: [] }, { candidates: [] }] });
+  const { report, data } = await review(t, repo, fakeDir, fakeGitHub(repo));
+  assert.equal(report.exitCode, 7);
+  assert.match(report.error, /diff lane failed twice/);
+  assert.equal(runCount(data), 0);
+});
