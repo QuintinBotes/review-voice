@@ -39,11 +39,11 @@ const candidate = (over = {}) => ({
 });
 const REPEAT = { candidate_id: 'cand_001', verified: true, technical_confidence: 0.9, is_repeat: true };
 
-function score(raw, verification) {
+function score(raw, verification, args = []) {
   const dir = mkdtempSync(join(tmpdir(), 'rv-586-'));
   try {
     writeFileSync(join(dir, 'verification.json'), JSON.stringify([verification]));
-    const r = spawnSync(process.execPath, [bundle, 'score', '--verification', join(dir, 'verification.json'), '--min-score', '0'], {
+    const r = spawnSync(process.execPath, [bundle, 'score', '--verification', join(dir, 'verification.json'), '--min-score', '0', ...args], {
       cwd: dir,
       encoding: 'utf8',
       input: JSON.stringify({ candidates: [raw] }),
@@ -74,6 +74,14 @@ test('a verified thread repeat the verifier marked is held in repeats, not eligi
   assert.equal(held.source, 'verifier');
   assert.equal(held.path, 'OWNERS');
   assert.equal(held.line, 4);
+});
+
+test('the owner can --promote a finding the verifier wrongly marked as a repeat', () => {
+  const out = score(candidate(), REPEAT, ['--promote', 'cand_001']);
+  assert.equal(out.eligible.length, 1);
+  assert.deepEqual(out.repeats, []);
+  assert.equal(out.scores[0].ownerPromotion.gate, 'repeat');
+  assert.match(out.scores[0].ownerPromotion.heldBecause, /same point as acme-bot's comment/);
 });
 
 test('is_repeat is ignored on a candidate with no possibleRepeatOf', () => {

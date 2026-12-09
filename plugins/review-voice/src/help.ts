@@ -531,7 +531,7 @@ export const COMMAND_HELP: Record<string, CommandHelp> = {
       '                            (default 0.68); a verified verifier-sourced claim reports its',
       '                            score without gating on it',
       '  --severity <id>=<tier>    Owner downgrade, or a raise up to the requested tier when reach is unknown (repeatable)',
-      '  --promote <id>            Owner posts a belowGate or suppressed[] finding past its gate (repeatable)',
+      '  --promote <id>            Owner posts a belowGate, suppressed[] or repeats[] finding past its gate (repeatable)',
       '  --as-question <id>        Owner posts a verified minor or nit as a question, past its gate as --promote',
       '                            would (repeatable); refuses blocking, important, a question, or verified not true',
       '  --allow-unverifiable      With --promote or --as-question: also lift the unverifiable cap; needs --owner-note',

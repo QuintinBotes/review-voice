@@ -788,7 +788,7 @@ export interface ScoreBreakdown {
    * (docs/adr/0032).
    */
   ownerPromotion?: {
-    gate: 'score' | 'confidence' | 'unverifiable' | 'policy' | 'materiality' | 'owner-precedent';
+    gate: 'score' | 'confidence' | 'unverifiable' | 'policy' | 'materiality' | 'owner-precedent' | 'repeat';
     heldBecause: string;
     ownerNote?: string;
     ruleId?: string;

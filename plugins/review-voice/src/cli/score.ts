@@ -205,7 +205,7 @@ function ownerSeverityOverrides(argv: string[], candidates: readonly Candidate[]
 /**
  * Reads repeatable `--promote candidate_id` owner decisions: post a verified
  * finding that the score or confidence gate alone held back, or one an
- * approved suppression held back. `--as-question` ids are read the same way.
+ * approved suppression or the verifier's repeat mark held back. `--as-question` ids are read the same way.
  */
 function ownerPromotions(argv: string[], candidates: readonly Candidate[], option: string = '--promote'): Set<string> | string {
   const promotions = new Set<string>();
@@ -246,7 +246,7 @@ function ownerQuestionProblem(breakdown: ScoreBreakdown, verification: Verificat
 }
 
 /**
- * Applies one promotion. Only what `belowGate` or `suppressed` would list
+ * Applies one promotion. Only what `belowGate`, `suppressed` or `repeats` would list
  * qualifies: the verifier confirmed it and one gate, which is preference,
  * stopped it. Anything else was stopped by a check of the claim itself.
  */
@@ -273,6 +273,15 @@ function applyOwnerPromotion(breakdown: ScoreBreakdown, ownerNote: string | null
   // question kept eligible under the unverifiable cap is still postable.
   if (gate === 'policy') {
     breakdown.ownerPromotion = { gate, heldBecause: breakdown.rejectedBecause!, ruleId: breakdown.rejectedBecause!.slice(POLICY_SUPPRESSED_PREFIX.length) };
+    breakdown.eligible = true;
+    breakdown.gate = null;
+    breakdown.rejectedBecause = null;
+    return null;
+  }
+  // The verifier's repeat mark, like a suppression, holds only an eligible
+  // candidate, so the owner can post one it wrongly marked (#586).
+  if (breakdown.gate === 'repeat') {
+    breakdown.ownerPromotion = { gate: 'repeat', heldBecause: breakdown.rejectedBecause! };
     breakdown.eligible = true;
     breakdown.gate = null;
     breakdown.rejectedBecause = null;

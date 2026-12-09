@@ -108,7 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `possibleRepeatOf` (kind `thread`), and the verifier could say "repeat" only
   in its free-text reason. The verifier now answers `is_repeat: true`, and
   `score` holds such a candidate in a new `repeats` list (gate `repeat`), which
-  `record --held` and the Action record as `repeat` held entries. The mark is
+  `record --held` and the Action record as `repeat` held entries, and which
+  the owner can post with `--promote` when the mark is wrong. The mark is
   read only on a candidate linked to a `thread` comment, and never holds a
   security, authorization, authentication, data_integrity or trust_boundary
   finding. `check-verification` refuses an `is_repeat` that is not a boolean
