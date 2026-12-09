@@ -57,6 +57,7 @@ import { purgeCommand } from './cli/purge.ts';
 import { policyCommand } from './cli/policy.ts';
 import { evaluateCommand } from './cli/evaluate.ts';
 import { conventionsCommand } from './cli/conventions.ts';
+import { lensesCommand } from './cli/lenses.ts';
 import { checkIntentCommand } from './cli/check-intent.ts';
 import { recallCommand } from './cli/recall.ts';
 import { importBenchmarkCommand } from './cli/import-benchmark.ts';
@@ -67,6 +68,7 @@ import { threadCommand } from './cli/thread.ts';
 import { symbolsCommand } from './cli/symbols.ts';
 import { planCommand, lanesCommand } from './cli/plan.ts';
 import { verdictCommand, postCommand } from './cli/verdict.ts';
+import { claimCommand } from './cli/claim.ts';
 import { consentPlanCommand, syncCommand } from './cli/sync.ts';
 import { outcomesCommand } from './cli/outcomes.ts';
 import { replyCommand } from './cli/reply.ts';
@@ -236,6 +238,9 @@ async function dispatch(argv: string[]): Promise<number> {
     case 'post':
       return await postCommand(argv.slice(1));
 
+    case 'claim':
+      return await claimCommand(argv.slice(1));
+
     case 'record-post':
       return recordPostCommand(argv.slice(1));
 
@@ -298,7 +303,7 @@ async function dispatch(argv: string[]): Promise<number> {
       return calibrateCommand();
 
     case 'policy':
-      return policyCommand(argv.slice(1));
+      return await policyCommand(argv.slice(1));
 
     case 'check-candidates':
       return await checkCandidatesCommand(argv.slice(1));
@@ -314,6 +319,9 @@ async function dispatch(argv: string[]): Promise<number> {
 
     case 'conventions':
       return await conventionsCommand(argv.slice(1));
+
+    case 'lenses':
+      return await lensesCommand(argv.slice(1));
 
     case 'evidence':
       return await whileStoppable(() => evidenceCommand(argv.slice(1)));
@@ -520,6 +528,7 @@ async function reviewCommand(argv: string[]): Promise<number> {
       expectHead: flag(argv, '--expect-head'),
       config: flag(argv, '--config'),
       origin: reviewOrigin,
+      fresh: argv.includes('--fresh'),
     },
     {
       command: (args, stdin) => runInProcess(args, { stdin }),

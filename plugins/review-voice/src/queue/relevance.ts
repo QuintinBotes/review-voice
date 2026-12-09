@@ -207,7 +207,7 @@ type CodeownersRead =
  * contents endpoint will not inline as text, is unreadable rather than
  * missing. Neither is an error for the check.
  */
-async function readCodeowners(client: GitHubClient, repository: string, baseSha: string): Promise<CodeownersRead> {
+export async function readCodeowners(client: GitHubClient, repository: string, baseSha: string): Promise<CodeownersRead> {
   // An empty ref would read the default branch, which is not the base the
   // pull request was opened against, so say unknown instead of reading it.
   if (baseSha === '') return { kind: 'unreadable', detail: 'the pull request named no base commit' };

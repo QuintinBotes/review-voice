@@ -52,7 +52,7 @@ test('the issue repro warns for each misspelt nested key through the CLI', () =>
 test('an unknown key in every section the loader parses is named by its full dotted key', () => {
   const config = [
     'bogus_top: 1',
-    'identity: { owner_reviewer: your-github-login, bogus: 1 }',
+    'identity: { owner_reviewer: your-github-login, team_reviewers: [a-teammate], bogus: 1 }',
     'repositories: { include: [], bogus: 1 }',
     'writes: { github_posting_enabled: false, bogus: 1 }',
     'verdict: { never_approve: true, bogus: 1 }',
@@ -62,14 +62,15 @@ test('an unknown key in every section the loader parses is named by its full dot
     'outcomes: { approval_window_days: 14, bogus: 1 }',
     'review:',
     '  bogus: 1',
-    '  human_review: { cap_approval: true, bogus: 1, structure: { branch_growth: false, bogus: 1 } }',
+    '  human_review: { cap_approval: true, bogus: 1, structure: { branch_growth: false, bogus: 1 }, route: [{ paths: [db], owners: [a], bogus: 1 }] }',
     '  structure: { simplify: false, bogus: 1 }',
+    '  label_rules: [{ paths: [db], label: area, bogus: 1 }]',
     '  lanes:',
     '    - name: extra',
     '      agent: structure-analyst',
     '      prefix: ex_',
     '      bogus: 1',
-    '      when: { pathz: [src], min_changed_source_lines: 1 }',
+    '      when: { pathz: [src], min_changed_source_lines: 1, labels: [risk] }',
     '      severity: { capp: minor, escalate: { to: important, requires: blocker_confirmed, bogus: 1 } }',
     'ci:',
     '  bogus: 1',
@@ -83,12 +84,13 @@ test('an unknown key in every section the loader parses is named by its full dot
     '  runners: [{ name: node-test, run: "node --test {file}", extension: .test.mjs, bogus: 1 }]',
     'queue:',
     '  bogus: 1',
+    '  claim_ttl_minutes: 30',
     '  skip: { drafts: true, bogus: 1, approved_at_head_by: { logins: [], bogus: 1 } }',
     '  relevance: { bogus: 1, discover: { bogus: 1 } }',
     '',
   ].join('\n');
   withRepo(config, (dir) => {
-    const { warnings, verdictPolicy, lanes } = loadConfig(dir, NO_BASELINE);
+    const { warnings, verdictPolicy, lanes, teamReviewers, queue } = loadConfig(dir, NO_BASELINE);
     const named = warnings.filter((warning) => warning.endsWith('is not a setting Review Voice reads; ignoring it.'));
     assert.deepEqual(named.sort(), [
       'bogus_top',
@@ -103,7 +105,9 @@ test('an unknown key in every section the loader parses is named by its full dot
       'review.bogus',
       'review.human_review.bogus',
       'review.human_review.structure.bogus',
+      'review.human_review.route[0].bogus',
       'review.structure.bogus',
+      'review.label_rules[0].bogus',
       'review.lanes[0].bogus',
       'review.lanes[0].when.pathz',
       'review.lanes[0].severity.capp',
@@ -124,6 +128,8 @@ test('an unknown key in every section the loader parses is named by its full dot
     // Known keys beside the unknown ones still apply.
     assert.equal(verdictPolicy.neverApprove, true);
     assert.equal(lanes.length, 2);
+    assert.deepEqual(teamReviewers, ['a-teammate']);
+    assert.equal(queue.claimTtlMinutes, 30);
   });
 });
 
@@ -156,7 +162,7 @@ test('the loader reads exactly the keys CONFIG_KEYS lists for each section', () 
   // Every section present, and each list entry valid enough that its reader reaches every key.
   const doc = parseYaml(
     [
-      'identity: {}',
+      'identity: { team_reviewers: [a-teammate] }',
       'repositories: {}',
       'writes: {}',
       'verdict: {}',
@@ -164,10 +170,12 @@ test('the loader reads exactly the keys CONFIG_KEYS lists for each section', () 
       'watch: {}',
       'retention: {}',
       'evaluate: { stability_max_calls: 50 }',
+      'lenses: {}',
       'outcomes: { approval_window_days: 14, approval_escape_warn: 0.05 }',
       'review:',
-      '  human_review: { structure: {} }',
+      '  human_review: { structure: {}, route: [{ paths: [db], owners: [a] }] }',
       '  structure: {}',
+      '  label_rules: [{ paths: [db], label: area }]',
       '  lanes:',
       '    - name: extra',
       '      agent: structure-analyst',
@@ -190,8 +198,10 @@ test('the loader reads exactly the keys CONFIG_KEYS lists for each section', () 
       '  gemini: { command: [gemini] }',
       '  use: {}',
       'queue:',
-      '  skip: { approved_at_head_by: {} }',
+      '  skip: { approved_at_head_by: {}, reviewed_at_head_by: {} }',
       '  relevance: { discover: {} }',
+      '  wait_for_reviews_from: {}',
+      '  rank: { weights: {} }',
       '',
     ].join('\n'),
   );

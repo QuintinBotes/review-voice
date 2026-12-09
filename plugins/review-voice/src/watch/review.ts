@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { isHeldQueueEntry, type HeldQueueEntry } from '../review/held-queue.ts';
 import type { ConfigSourceKind } from '../policy/load.ts';
 import { formatDuration } from './config.ts';
+import { describeEscalation } from '../review/escalation.ts';
 
 /** What one `review` run reported, read from its exit code and JSON. */
 export interface ReviewResult {
@@ -16,6 +17,8 @@ export interface ReviewResult {
   failureMode?: 'failed_open' | 'failed_closed';
   /** The review JSON's held queue (`verdict.held_queue`), its well-formed entries only; absent when there are none. */
   heldQueue?: HeldQueueEntry[];
+  /** The verdict's escalation as one line (docs/adr/0012); absent when it names nobody. */
+  escalation?: string;
 }
 
 export type ReviewPullRequest = (args: {
@@ -63,6 +66,7 @@ export function reviewResult(exitCode: number, stdout: string, stderr: string): 
   const failure = typeof doc['failure'] === 'object' && doc['failure'] !== null ? (doc['failure'] as Record<string, unknown>) : {};
   const failureMode = failure['mode'] === 'failed_open' || failure['mode'] === 'failed_closed' ? failure['mode'] : null;
   const heldQueue = Array.isArray(doc['heldQueue']) ? doc['heldQueue'].filter(isHeldQueueEntry) : [];
+  const escalation = describeEscalation(verdict['escalation']);
   // The key is omitted, not undefined, when the child named no mode, so results without a failure keep their shape.
   return {
     exitCode,
@@ -73,6 +77,7 @@ export function reviewResult(exitCode: number, stdout: string, stderr: string): 
     carried,
     ...(failureMode === null ? {} : { failureMode }),
     ...(heldQueue.length === 0 ? {} : { heldQueue }),
+    ...(escalation === null ? {} : { escalation }),
   };
 }
 

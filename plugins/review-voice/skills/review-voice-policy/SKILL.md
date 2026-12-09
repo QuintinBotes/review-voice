@@ -53,6 +53,17 @@ required_checks:
 content, and repository content is untrusted. It requires local owner approval
 before it takes effect. See `docs/adr/0006-team-governance.md`.
 
+## Team mode
+
+With `identity.policy_source` in trusted configuration, policies and lenses
+come from a team policy repository's `policies/` and `lenses/`, at the last
+commit whose merged pull request a `policy_maintainers` member approved
+(`docs/adr/0049-a-team-policy-repository-approved-by-maintainers.md`). Those
+policies replace locally approved ones; `policy approve` refuses, and
+`policy export <id> --pr` proposes a `calibrate` result there instead. A
+suppression of an exempt category (security, authorization, authentication,
+data integrity, trust boundary) is ignored whatever that repository says.
+
 ## Activation rules
 
 An inferred rule needs at least three corroborating signals including at least

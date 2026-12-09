@@ -17,6 +17,7 @@ import {
   type ComplexityAssessment,
 } from '../diff/complexity.ts';
 import { collectStructure, type StructureSignals } from '../diff/structure.ts';
+import { labelNote, labelSuggestions, type LabelSuggestion } from '../review/labels.ts';
 import {
   acquirePullRequestDiff,
   applyReviewScope,
@@ -227,6 +228,12 @@ interface EmittedDiff {
   prior?: PriorResolution;
   /** On `--pr`: the repository the diff was read for, so `record --files` can store it. */
   repository?: string;
+  /** On `--pr`: the pull request's labels, from the read that names its head (#592). */
+  labels?: string[];
+  /** Added by `emitDiff` on `--pr`: labels `review.label_rules` implies and the pull request lacks. */
+  labelSuggestions?: LabelSuggestion[];
+  /** Added by `emitDiff`: the suggestions as one local note; never posted. */
+  labelNote?: string | null;
 }
 
 /** The compact metadata a command runner needs after `diff --out`. */
@@ -262,6 +269,8 @@ export function diffSummary(result: EmittedDiff): {
   complexity: ComplexityAssessment | null;
   humanReviewNote: string | null;
   dependencyNote: string | null;
+  /** Labels `review.label_rules` suggests for the pull request; null when none. */
+  labelNote: string | null;
   structure: StructureSignals | null;
   truncated: boolean;
   truncationNote: string | null;
@@ -322,6 +331,7 @@ export function diffSummary(result: EmittedDiff): {
     complexity: result.complexity ?? null,
     humanReviewNote: result.humanReviewNote ?? null,
     dependencyNote: result.dependencyNote ?? null,
+    labelNote: result.labelNote ?? null,
     structure: result.structure ?? null,
     truncated: result.truncated ?? false,
     truncationNote: result.truncationNote ?? null,
@@ -399,12 +409,15 @@ export async function emitDiff(acquired: EmittedDiff, outDir: string | null): Pr
     assessed.level = 'high';
   }
   const complexity = applyStructureHumanReviewCap(assessed, structure, config?.humanReview);
+  // Only a pull request has labels to lack; read over all its files, since a label names the change, not this run's scope.
+  const suggestions = acquired.labels === undefined ? [] : labelSuggestions(config?.labelRules ?? [], (acquired.files ?? []).map((file) => file.path), acquired.labels);
   const result: EmittedDiff = {
     ...emitted,
     complexity,
     humanReviewNote: humanReviewNote(complexity),
     dependencyNote: dependencyCheck.note,
     structure,
+    ...(acquired.labels === undefined ? {} : { labelSuggestions: suggestions, labelNote: labelNote(suggestions) }),
   };
 
   if (outDir === null) {

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../plugins/review-voice/src/store/db.ts';
 import { recordRun } from '../plugins/review-voice/src/store/runs.ts';
 import { recordFeedback } from '../plugins/review-voice/src/store/feedback.ts';
-import { postedBreakdown, precisionBreakdown, saveOutcome } from '../plugins/review-voice/src/store/outcomes.ts';
+import { postedBreakdown, precisionBreakdown, precisionByLens, saveOutcome } from '../plugins/review-voice/src/store/outcomes.ts';
 import { approvalBreakdown } from '../plugins/review-voice/src/store/approvals.ts';
 import { byFamily,
   computeMetrics,
@@ -525,7 +525,7 @@ test('evaluate --json prints the EvaluationReport shape, with every key equal to
       const { bySeverity, byLane, byRule, byEvidenceBlock } = postedBreakdown(db);
       assert.deepEqual(parsed.posted_breakdown, { by_severity: bySeverity, by_lane: byLane, by_rule: byRule, by_evidence_block: byEvidenceBlock });
       const precision = precisionBreakdown(db);
-      assert.deepEqual(parsed.precision_breakdown, { by_lane: precision.byLane, by_rule: precision.byRule });
+      assert.deepEqual(parsed.precision_breakdown, { by_lane: precision.byLane, by_rule: precision.byRule, by_lens: precisionByLens(db) });
       assert.deepEqual(parsed.rule_effectiveness, ruleEffectiveness(db));
       assert.deepEqual(parsed.by_family, byFamily(db));
       const approvals = approvalBreakdown(db);

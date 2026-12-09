@@ -7,6 +7,7 @@ import { computeVerdict, postReview, type VerdictOptions } from '../publish/post
 import { buildQueue, type QueueEntry } from '../queue/queue.ts';
 import type { QueueConfig, QueueSource } from '../queue/config.ts';
 import { heldQueueLines } from '../review/held-queue.ts';
+import { describeEscalation } from '../review/escalation.ts';
 import { MODES } from '../review/plan.ts';
 import type { Database } from '../store/db.ts';
 import { checkOutcomes } from '../store/outcomes.ts';
@@ -22,10 +23,10 @@ import { terminalSafeDeep } from '../terminal.ts';
 
 type WatchSettings = Pick<
   LoadedConfig,
-  'allowlist' | 'queue' | 'watch' | 'warnings' | 'postingEnabled' | 'ciGateChecks' | 'ciRules' | 'ownerReviewer' | 'verdictPolicy'
+  'allowlist' | 'queue' | 'watch' | 'warnings' | 'postingEnabled' | 'labelsEnabled' | 'ciGateChecks' | 'ciRules' | 'ownerReviewer' | 'verdictPolicy'
 > &
   // Optional so a settings reader that predates the block still gets the documented defaults.
-  Partial<Pick<LoadedConfig, 'retention' | 'outcomes'>>;
+  Partial<Pick<LoadedConfig, 'retention' | 'outcomes' | 'escalation' | 'requestReviewersEnabled' | 'humanReview' | 'costMode' | 'modeByLabel' | 'firstPartyPaths'>>;
 
 export interface WatchCommandDeps {
   /** The config file watch was started with (`watchConfigSource`); null when there is none. */
@@ -79,7 +80,7 @@ export function reviewSpawnOptions(dataDir: string, config: { source: ConfigSour
  * A row to write, or null when the head moved and the next pass retries it.
  * `held` is the review's held queue as report lines, when it carried one.
  */
-type Outcome = { row: Omit<WatchHead, 'attempts' | 'updatedAt'>; held?: string[] } | { row: null; detail: string };
+type Outcome = { row: Omit<WatchHead, 'attempts' | 'updatedAt'>; held?: string[]; escalation?: string | null } | { row: null; detail: string };
 
 interface PassOptions {
   deps: WatchCommandDeps;
@@ -257,6 +258,7 @@ async function runPass(options: PassOptions, json: boolean): Promise<boolean> {
       now: deps.now(),
       maxAttemptsPerHead: config.watch.maxAttemptsPerHead,
       allowlist: config.allowlist,
+      rankContext: { humanReview: config.humanReview, costMode: config.costMode, modeByLabel: config.modeByLabel, firstPartyPaths: config.firstPartyPaths },
     });
     const rows: WatchHead[] = [];
     const lines: string[] = [];
@@ -264,7 +266,7 @@ async function runPass(options: PassOptions, json: boolean): Promise<boolean> {
     const surfaced: string[] = [];
     const counts = new Map<string, number>();
     for (const entry of queue.entries) {
-      const summary = `${entry.repository}#${entry.pull}: ${entry.action.kind}`;
+      const summary = `${entry.repository}#${entry.pull}: ${entry.action.kind}${entry.action.kind === 'review' && entry.action.note !== undefined ? ` ${entry.action.note}` : ''}`;
       // A surfaced pull request is report-only (docs/adr/0038): printed in
       // the pass output and never reviewed, posted or recorded as handled,
       // so it writes no row and a later pass may surface it again while it
@@ -274,6 +276,19 @@ async function runPass(options: PassOptions, json: boolean): Promise<boolean> {
         lines.push(text);
         surfaced.push(text);
         counts.set('surfaced', (counts.get('surfaced') ?? 0) + 1);
+        continue;
+      }
+      // A waiting pull request writes no row either, so the next pass reads it
+      // again and reviews it once the awaited review is in or the wait ran out (#593).
+      if (entry.action.kind === 'wait') {
+        lines.push(terminalSafeDeep(`${summary} (for ${entry.action.logins.join(', ')})`));
+        counts.set('waiting', (counts.get('waiting') ?? 0) + 1);
+        continue;
+      }
+      // A claimed head writes no row: a teammate's claim may lapse or be cancelled, and the next pass reads it again (docs/adr/0048).
+      if (entry.action.kind === 'claimed') {
+        lines.push(terminalSafeDeep(`${summary} (claimed-by ${entry.action.login})`));
+        counts.set('claimed', (counts.get('claimed') ?? 0) + 1);
         continue;
       }
       // A detail quotes the review child's stderr or a check run's name, either of which the pull request can choose.
@@ -289,6 +304,7 @@ async function runPass(options: PassOptions, json: boolean): Promise<boolean> {
       counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
       const event = row.event === null ? '' : ` ${row.event}`;
       lines.push(`${summary}${event} (${row.status} ${row.reviewUrl ?? row.detail ?? ''})`.replace(/ \)$/, ')'));
+      if (typeof outcome.escalation === 'string') lines.push(`  ${outcome.escalation}`);
       const listed = (outcome.held ?? []).map((line) => `  ${line}`);
       lines.push(...listed);
       held.push(...listed);
@@ -343,6 +359,10 @@ async function handle(options: PassOptions, client: GitHubClient, db: Database, 
         // Unreachable: runPass prints a surface entry and handles nothing
         // else for it. Kept so no other caller can record one as handled.
         return { row: null, detail: 'report-only' };
+      case 'wait':
+      case 'claimed':
+        // Unreachable for the same reason: a waiting or claimed head is never recorded as handled.
+        return { row: null, detail: entry.action.kind === 'wait' ? 'waiting' : 'claimed' };
       case 'skip':
         return {
           row: {
@@ -409,6 +429,7 @@ async function review(options: PassOptions, entry: QueueEntry): Promise<Outcome>
       detail: isFailure(status) ? `${status === 'failed-closed' ? 'failed_closed: ' : ''}${result.detail ?? `review exited ${result.exitCode}`}` : result.detail,
     },
     ...(held.length === 0 ? {} : { held }),
+    escalation: result.escalation ?? null,
   };
 }
 
@@ -432,9 +453,11 @@ async function verdict(options: PassOptions, client: GitHubClient, db: Database,
     ciRules: config.ciRules,
     owner: config.ownerReviewer,
     policy: config.verdictPolicy,
+    escalation: config.escalation,
   };
   const computed = await computeVerdict({ ...target, recheck });
   const { exitCode, output } = computed;
+  const escalation = describeEscalation(output.escalation);
   const waiting = (code: number): HeadStatus | null => (code === 4 || code === 5 ? 'waiting-ci' : code === 6 ? 'held' : null);
   if (exitCode === 3) return { row: null, detail: 'head moved' };
   const paused = waiting(exitCode);
@@ -444,7 +467,7 @@ async function verdict(options: PassOptions, client: GitHubClient, db: Database,
     return { row: { ...base, event: output.event, status: 'posted', detail: 'approval is left to a person by policy' } };
   }
   if (exitCode !== 0) return { row: { ...base, event: output.event, status: 'failed', detail: output.reasons.join('; ') || `verdict exited ${exitCode}` } };
-  if (!options.post) return { row: { ...base, event: output.event, status: 'reviewed', detail: null } };
+  if (!options.post) return { row: { ...base, event: output.event, status: 'reviewed', detail: null }, escalation };
   // postReview's writer is built from the run's repository; the allowlist as it is now must still cover it.
   if (run.repository === null || !client.allows(run.repository)) return { row: { ...base, event: output.event, status: 'skipped', detail: NOT_ALLOWED } };
 
@@ -454,6 +477,8 @@ async function verdict(options: PassOptions, client: GitHubClient, db: Database,
     confirm: true,
     event: output.event ?? undefined,
     postingEnabled: config.postingEnabled,
+    labelsEnabled: config.labelsEnabled,
+    requestReviewersEnabled: config.requestReviewersEnabled ?? false,
     // On under watch (docs/adr/0028): an unattended post must not talk over a person.
     recheckThread: true,
   });
@@ -462,7 +487,7 @@ async function verdict(options: PassOptions, client: GitHubClient, db: Database,
     return { row: { ...base, event: null, reviewUrl: result.reviewUrl ?? null, status: 'carried', detail: null } };
   }
   if (sent.exitCode === 0 && result.status === 'sent') {
-    return { row: { ...base, event: result.verdict?.event ?? output.event, reviewUrl: result.review?.url ?? null, status: 'posted', detail: null } };
+    return { row: { ...base, event: result.verdict?.event ?? output.event, reviewUrl: result.review?.url ?? null, status: 'posted', detail: null }, escalation };
   }
   if (sent.exitCode === 3) return { row: null, detail: result.reasons.join('; ') || 'head moved' };
   const status = waiting(sent.exitCode) ?? 'failed';

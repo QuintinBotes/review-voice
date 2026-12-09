@@ -9,6 +9,111 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A team policy repository: `identity.policy_source` (`owner/repo`), with
+  `policy_ref` and `policy_maintainers`, read only from trusted configuration
+  (the base commit, `--config`, `REVIEW_VOICE_CONFIG` or the Action input).
+  `policy fetch`, run by the review driver and the slash command, reads its
+  `policies/` and `lenses/` at the resolved commit, and takes it only when it
+  is the merge of a pull request into that branch whose final head a
+  maintainer who wrote none of it approved; otherwise
+  the last approved commit stays. Its policies layer where locally approved
+  ones did, its lenses join the repository's own (the repository's lens wins
+  on an id clash), and the run records the commit. Exempt categories stay
+  unsuppressible. `policy export <id> --pr --confirm` opens a `calibrate`
+  proposal as one pull request there through the writer, and in team mode
+  `policy approve` and `rollback` refuse (#594, ADR 0049, amending 0006 and
+  0008).
+- `queue.rank` ranks what a pass would review by risk instead of age: one read
+  of each entry's file list with patches gives a score from production lines,
+  decision points, sensitive paths, removed controls and age, weighted by
+  `queue.rank.weights` (bad weights warn and keep their defaults), with the
+  parts printed under each entry beside the mode a review would plan and the
+  lenses it would select. No model is called; max reach is left out, as it
+  needs the head tree. Ties fall to repository and number. Off by default
+  (#593, ADR 0038 amendment).
+- `review` returns the recorded result, with a `cached` note, when a completed
+  run had the same inputs: the diff, the selected lenses and their versions,
+  the approved policy versions, the mode and model per stage, the plugin
+  version, the config and whether commands ran (a pull request review also needs
+  the same head). It is then judged and posted as a new run would be. `--fresh`
+  reviews again; `recall` and the benchmark always do. A run a stage did not
+  complete, or a challenger did not judge, is not reused. In `thorough` mode
+  the diff lane runs `review.samples` times (1 to 5; the default, 1, does not
+  sample), candidates on
+  one path within 3 lines merge, each carries `sample_agreement`, and the union
+  is verified; agreement is evidence for the verifier, never a score. A lens
+  precheck with `promote: true` turns each hit into a `source: precheck`
+  candidate that still goes through verification, the challenge and the
+  confidence floor. `recall --samples <k>` (and `plan --samples`) set the
+  sample count, and the weekly `Recall` workflow runs a second pass with
+  `--samples 2`, reporting recall with and without sampling side by side in the
+  job summary and the artifact. `EVALUATION.md` explains the benchmark's `posted-elsewhere`
+  misses: mostly findings on another listed issue of the same pull request, so
+  the matching is unchanged (#597, ADR 0047). `review.sample_above` (a risk
+  score above 0 and at most 1) makes any mode sample, at least twice, once the
+  change's queue risk score reaches it; the plan JSON records
+  `sampledByRisk` (#597, ADR 0047 amendment).
+- Team lenses: versioned checklists under `.review-voice/lenses/` with trigger
+  frontmatter (paths, added-line patterns, labels, structural signals) and an
+  optional semgrep or fixed-string precheck (semgrep only with
+  `static_evidence.enabled: true`). `review-voice lenses` selects them
+  by code from the change at the base commit and writes `lenses.json`; more than
+  `lenses.max_selected` (8) or `lenses.max_bytes` (12000) fails the review
+  rather than trimming. The diff analyst must answer every selected lens in
+  `lens_checks`, and `check-candidates --lenses` refuses a missing answer so the
+  analyst is asked once more before the run fails. Candidates carry `lens_id`,
+  `explain` shows lenses and answers, `evaluate --json` adds
+  `precision_breakdown.by_lens`, precheck hits are `lens_signal` evidence, and
+  `lenses export --format review|copilot|cursor|bugbot` writes them as other
+  reviewers' rule files (#591, ADR 0044, docs/LENSES.md).
+- Routing by pull request label and CODEOWNERS, with no model call. `diff --pr`
+  keeps the pull request's labels in `files.json` from the read it already
+  makes. Under auto, `review.mode_by_label` lets a label raise the mode but
+  never lower auto's choice (first match; `--mode` and a configured
+  `review.mode` win over every label, and the plan's reason names the label
+  when it raised the mode); `review.lanes[].when.labels` wakes a lane; a lens's
+  `triggers.labels` and `triggers.owners` now fire, the latter from CODEOWNERS
+  at the base commit. `review.label_rules` names a label the changed paths
+  imply and the pull request lacks in a local note, and with
+  `writes.labels_enabled: true` (off by default) a confirmed post adds it after
+  the review is sent (#592, ADR 0046).
+- A change the approval cap holds for a person names who, by rule only.
+  `review.human_review.route` lists routes that each match on paths, signals,
+  labels or fired lenses and name owners (logins or `org/team`); the first
+  match is the verdict's `escalation: { owners, rule }`, printed by the review
+  report, the watcher and the Action job summary, and named in one posted line
+  that gives the rule, never a path, and mentions nobody. With no route
+  matching, `route_fallback: codeowners` names the CODEOWNERS owners, at the
+  base commit, of the files that tripped the cap. With
+  `writes.request_reviewers_enabled: true` (off by default) a confirmed post
+  also requests them as reviewers, users and teams split (#596, ADRs 0012,
+  0020).
+- A team sees who is reviewing what, and pools what it learns.
+  `review --pr --post`, with posting on, claims the head with a `review-voice`
+  check run in progress, titled with the reviewer's login, and completes it
+  when the review ends. `queue` reads it at each head it would review and lists
+  another login's live claim as `CLAIMED claimed-by <login>`, skipped unless
+  `--include-claimed`; a claim in progress longer than
+  `queue.claim_ttl_minutes` (default 60) or a cancelled one is ignored, and a
+  failed read is no claim. Creating a check run needs a GitHub App's token
+  with `checks: write`; when GitHub refuses it (a personal or OAuth token), the
+  claim is a `review-voice:claimed-by:<login>` label instead, removed when the
+  review ends, and `queue` times it from the issue timeline's `labeled` event
+  against the same TTL. `sync --team` records the posted reviews of every login in
+  `identity.team_reviewers` and their outcomes in the local store, as
+  `outcomes --recover` does for the Action's, so `evaluate` shows the same
+  precision on every teammate's machine (#594, docs/adr/0048).
+- The queue can wait for another reviewer, such as a review bot:
+  `queue.wait_for_reviews_from` lists a pull request with no review from a
+  listed login at its head as `WAITING` with the login named, until
+  `max_wait_minutes` (default 90) after the head commit, then lists it for
+  review with the note `waited-out`. The watcher records nothing for a waiting
+  pull request, so each pass checks it again.
+  `queue.skip.reviewed_at_head_by` skips what a listed login or a member of a
+  listed team already reviewed at the head, in the configured states and
+  sources; `approved_at_head_by` behaves as before. `queue --report` adds, per
+  repository, how many team-requested pull requests touch mostly code the team
+  does not own, from the owned share of `queue.relevance` (#593).
 - A per-stage effort level: `review.efforts` (the `review.models` keys, values
   `low`, `medium`, `high`, `xhigh`, `max`) is passed to `claude` as
   `--effort <level>` and recorded as `effort` on the run's stage, beside its

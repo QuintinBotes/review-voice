@@ -58,7 +58,7 @@ valuable bug report, not an embarrassment.
 Prompt injection is an open research problem. These defences reduce risk
 substantially; they do not eliminate it.
 
-### Two writes, behind guards
+### Six writes, behind guards
 
 The GitHub client that reads review history sends REST requests only as GET.
 Its one POST is a GraphQL read of review-thread state: only a document that is
@@ -76,8 +76,46 @@ green. The same writer has one more path, `RV reply`: a single reply under one
 of this tool's own inline comments that a person asked a question on, with
 exactly `{ body }`, its text rendered by code from the recorded run, and the
 same switch, confirmation, idempotency key and audit rows
-([ADR 0035](docs/adr/0035-one-bounded-reply-per-own-finding.md)). It never
-merges, dismisses reviews, resolves threads or sets a status.
+([ADR 0035](docs/adr/0035-one-bounded-reply-per-own-finding.md)). The third,
+off unless `writes.labels_enabled` is also true, adds the labels
+`review.label_rules` suggested to the pull request a confirmed post just went
+to, with exactly `{ labels }` and audit rows; it never removes or replaces a
+label ([ADR 0046](docs/adr/0046-routing-by-label-and-codeowners-is-a-lookup.md)).
+The fourth, off unless `writes.request_reviewers_enabled` is also true, asks
+the owners a capped change is escalated to for a review, on the pull request a
+confirmed post just went to, with exactly `{ reviewers, team_reviewers }`
+naming one to fifteen logins or team slugs, and audit rows. The owners come
+from `review.human_review.route` or CODEOWNERS at the base commit, never from a
+model, and a team of another organisation is left out rather than asked by its
+slug ([ADR 0012](docs/adr/0012-complex-changes-need-human-approval.md)).
+The fifth is the claim: `RV review --pr --post`, with the same switch on,
+creates one check run named `review-voice` at the head, in progress and titled with the
+reviewer's login, before the first stage, and completes that same run when the
+review ends, so a teammate's queue skips the head. The writer checks the name,
+the full head, the status, the conclusion (`neutral` or `cancelled`) and every
+field, and updates only a run by its id
+([ADR 0048](docs/adr/0048-claims-through-the-check-run-and-pooled-outcomes.md)).
+GitHub creates check runs only for a GitHub App's token with `checks: write`;
+when it refuses one (403 or 404), the claim is instead the label
+`review-voice:claimed-by:<login>`, added through the labels path with exactly
+`{ labels }`, and removed when the review ends with a DELETE the writer admits
+only on `/repos/{o}/{r}/issues/{n}/labels/review-voice:claimed-by:<login>`, with
+no body, so no other label can be removed. The sixth
+is `RV policy export <id> --pr --confirm`, with the same switch on and
+`identity.policy_source` read from trusted configuration: in the policy
+repository only, it creates one branch named `review-voice/policy-<id>`
+(`{ ref, sha }`), writes one `policies/<name>.yaml` file on that branch
+(`{ message, content, branch, sha? }`) and opens one pull request from it
+(`{ title, head, base, body }`), each payload checked exactly and audited
+([ADR 0049](docs/adr/0049-a-team-policy-repository-approved-by-maintainers.md)).
+It never merges, dismisses reviews, resolves threads or sets a commit status.
+
+A team policy repository is read, never trusted by name: a fetched commit is
+used only when it is the merge commit of a pull request into the pinned branch
+whose final head a member of `identity.policy_maintainers` approved, and that
+member wrote and committed none of its commits. Its suppressions can never
+reach the exempt categories (security, authorization, authentication, data
+integrity, trust boundary).
 
 ### Static analysis commands are opt-in
 

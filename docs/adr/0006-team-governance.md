@@ -1,6 +1,6 @@
 # 0006 - Team and policy governance
 
-**Status:** Accepted · **Date:** 2026-09-16
+**Status:** Accepted, amended 2026-12-09 by [0049](0049-a-team-policy-repository-approved-by-maintainers.md) · **Date:** 2026-09-16
 
 ## Context
 
@@ -45,7 +45,10 @@ are not policy.
   caught rather than inherited.
 - Multi-maintainer governance - where an organisation sets policy centrally -
   is deliberately not solved here. It needs a trust root this architecture does
-  not have, and would be a new ADR.
+  not have, and would be a new ADR. ADR 0049 is that ADR: in team mode
+  (`identity.policy_source`) a policy repository's merged pull request with a
+  maintainer's approving review is the approval, and the exempt categories stay
+  unsuppressible.
 
 ## Alternatives considered
 

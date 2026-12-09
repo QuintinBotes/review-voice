@@ -37,8 +37,8 @@ function describe(result: FixtureResult): string {
 }
 
 export async function recallCommand(argv: string[], runInProcess: InProcessRunner): Promise<number> {
-  const known = new Set(['--fixtures', '--class', '--runner', '--mode', '--out', '--only', '--keep', '--runs']);
-  const valued = new Set(['--fixtures', '--class', '--runner', '--mode', '--out', '--only', '--runs']);
+  const known = new Set(['--fixtures', '--class', '--runner', '--mode', '--out', '--only', '--keep', '--runs', '--samples']);
+  const valued = new Set(['--fixtures', '--class', '--runner', '--mode', '--out', '--only', '--runs', '--samples']);
   for (const [index, arg] of argv.entries()) {
     if (arg.startsWith('--') ? !known.has(arg) : !valued.has(argv[index - 1] ?? '')) {
       console.error(`Unexpected argument ${arg}.`);
@@ -82,6 +82,11 @@ export async function recallCommand(argv: string[], runInProcess: InProcessRunne
     console.error(`--runs takes a positive whole number up to ${MAX_RUNS}; ${runsText} is not one.`);
     return 2;
   }
+  const samplesText = flag(argv, '--samples');
+  if (samplesText !== null && !/^[1-5]$/.test(samplesText)) {
+    console.error(`--samples takes a whole number from 1 to 5; ${samplesText} is not one.`);
+    return 2;
+  }
   const out = resolve(flag(argv, '--out') ?? 'results.json');
   // A link at the output path would be written through to wherever it points,
   // and a dangling one looks like a missing file to every existence check.
@@ -112,7 +117,7 @@ export async function recallCommand(argv: string[], runInProcess: InProcessRunne
   try {
     mkdirSync(dirname(out), { recursive: true });
     run = await runRecall(
-      { fixtures, classes, runner, mode, only: flag(argv, '--only'), keep: argv.includes('--keep'), runs: Number(runsText) },
+      { fixtures, classes, runner, mode, only: flag(argv, '--only'), keep: argv.includes('--keep'), runs: Number(runsText), ...(samplesText === null ? {} : { samples: Number(samplesText) }) },
       {
         commandWith: (fetchImpl) => (args, stdin) => runInProcess(args, { stdin, fetchImpl }),
         onResult: (result) => console.log(`${result.name.padEnd(48)} ${describe(result)}`),

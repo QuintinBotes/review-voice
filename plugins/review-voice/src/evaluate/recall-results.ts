@@ -107,6 +107,8 @@ export interface RecallSummary {
 export interface RecallResults {
   pluginVersion: string;
   mode: string;
+  /** `recall --samples`; absent when each fixture's configuration decided. */
+  samples?: number;
   runner: string;
   fixtures: FixtureResult[];
   summary: RecallSummary;

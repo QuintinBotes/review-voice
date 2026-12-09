@@ -33,7 +33,7 @@ export const STAGES: readonly Stage[] = [
     name: 'prep',
     kind: 'cli',
     agents: [],
-    commands: ['diff', 'thread', 'context', 'evidence', 'conventions', 'symbols', 'follow-ups', 'plan', 'lanes'],
+    commands: ['diff', 'thread', 'context', 'lenses', 'evidence', 'conventions', 'symbols', 'follow-ups', 'plan', 'lanes'],
     onFailure: 'stop, exit 2',
   },
   { name: 'carry', kind: 'cli', agents: [], commands: ['carry', 'validate-output', 'record', 'verdict'], onFailure: 'stop' },

@@ -158,12 +158,16 @@ as it does today, except that `review` and `watch` exist.
 identity:
   owner_reviewer: your-github-login
   reviewers: [your-github-login, a-teammate-login]            # ADR 0030: pooled history for a team voice
+  team_reviewers: [your-github-login, a-teammate-login]       # ADR 0048: sync --team pools their posted reviews and outcomes
 
 repositories:
   include: [acme/api, acme/web, acme-labs/*]   # ADR 0026: globs allowed
 
 review:
   mode: auto                         # fast | standard | thorough | auto (ADR 0025)
+  mode_by_label: { 'risk:high': thorough }   # ADR 0046; under auto, raises and never lowers
+  label_rules:                       # ADR 0046; a missing implied label is suggested in the report
+    - { paths: ['**/migrations/**'], label: 'area:database' }
   models:                            # optional per-stage overrides of the mode table
     analyst: sonnet
     challenge: opus
@@ -193,6 +197,10 @@ review:
   # The challenge stage (ADR 0024) runs in standard and thorough mode and has no switch of its own.
   human_review:
     cap_approval: true               # ADR 0028; false lets a clean complex change approve
+    route:                           # ADR 0012; who a capped change is escalated to, first match wins
+      - { paths: ['**/migrations/**'], owners: [acme/data] }
+      - { signals: [removed-controls], owners: [security-lead-login] }
+    route_fallback: codeowners       # none by default; codeowners names the base CODEOWNERS owners
 
 verdict:                             # ADR 0028
   ci_pending: wait                   # wait | proceed
@@ -209,13 +217,23 @@ queue:                               # ADR 0026
   sources: [requested, assigned, follow-up, dismissed]
   teams: [acme/platform]             # adds team-review-requested
   max_per_pass: 20
+  claim_ttl_minutes: 60              # ADR 0048; a teammate's claim in progress longer than this is ignored
   skip:
     authors: [carol]                 # never review these authors
     author_patterns: ['\[bot\]$', '-bot$', '^renovate', '^dependabot']
     allow_bots_when_requested: true  # a bot PR that requests the owner personally is reviewed
     assigned_to: [carol]             # skip PRs assigned to these logins
     approved_at_head_by: { logins: [release-bot], sources: [team] }
+    reviewed_at_head_by:             # #593; approved_at_head_by is this with states: [APPROVED]
+      teams: [acme/platform]         # members count, except the author and the owner
+      states: [APPROVED, CHANGES_REQUESTED, COMMENTED]
+      sources: [team, requested]
     drafts: true
+  wait_for_reviews_from:             # #593; WAITING until one of these reviews the head
+    logins: ['some-review-bot[bot]']
+    max_wait_minutes: 90             # after the head commit's committer date; then waited-out
+  rank:                              # #593; ranks REVIEW entries by risk instead of age
+    weights: { lines: 1, decision_points: 1, sensitive_paths: 2, removed_controls: 2, age_days: 0.5 }
 
 watch:                               # ADR 0027
   workspace: ~/.local/share/review-voice/clones   # default: <dataDir>/clones
@@ -225,7 +243,15 @@ watch:                               # ADR 0027
 
 writes:
   github_posting_enabled: false      # unchanged; still required to post
+  labels_enabled: false              # ADR 0046; true adds suggested labels after a sent review
+  request_reviewers_enabled: false   # ADR 0012; true requests the escalation's owners after a sent review
 ```
+
+When the approval cap holds a change for a person, the pass output prints the
+escalation under the pull request's line, for example
+`  Escalated to acme/data by review.human_review.route[0] (paths)`. A route
+matches on exactly one of `paths`, `signals`, `labels` or `lenses`; no model
+decides who is named.
 
 `review.lanes` is opt-in. The structure lane above is an example, and the
 shipped configuration enables no extra lanes. A lane's `when.signals` accepts
@@ -273,7 +299,7 @@ The stage graph, in order. A stage the plan turns off is recorded as skipped.
 
 | # | Stage | Kind | On failure |
 |---|---|---|---|
-| 1 | `diff`, `thread`, `context`, `evidence`, `conventions`, `symbols`, `follow-ups` | CLI | stop, exit 2 |
+| 1 | `diff`, `thread`, `context`, `lenses`, `evidence`, `conventions`, `symbols`, `follow-ups` | CLI | stop, exit 2 |
 | 2 | unchanged scope: `carry`, then `validate-output`, `record`, verdict | CLI | stop |
 | 3 | `intent` (intent-extractor), then `check-intent` | agent | carry on without intent |
 | 4 | `lanes`, every eligible lane in parallel, then merge and `check-candidates` | agent | relaunch once with the refusal, then exit 7 |
@@ -287,14 +313,73 @@ The stage graph, in order. A stage the plan turns off is recorded as skipped.
 | 12 | `record`, then `verdict` | CLI | stop |
 | 13 | `post`, only with `--post` and posting enabled | CLI | per `post` exit codes |
 
+With `--post` and posting enabled, the review also claims its head before
+stage 1 (ADR 0048): `claim` creates a `review-voice` check run in progress,
+titled `claimed by <login>`, and the review completes it when it ends,
+`neutral` once a run was recorded and `cancelled` otherwise. A claim GitHub
+refuses (a token that is not a GitHub App's cannot create a check run) is a
+note, and the review goes on.
+
 ### `queue`
 
 ```
-review-voice queue [--json] [--source S]... [--max N]
+review-voice queue [--json] [--source S]... [--max N] [--settled] [--report] [--include-claimed]
 ```
 
-Lists `QueueEntry` rows, oldest first, one per line (or a JSON array). It reads
+Lists `QueueEntry` rows, oldest first (by risk with `queue.rank`), one per line (or a JSON array). It reads
 GitHub search and the local store. It writes nothing.
+
+With `queue.wait_for_reviews_from`, an entry that would be reviewed but has no
+submitted review from a listed login at its head is `WAITING` with the logins
+named. The wait runs from the head commit's committer date, read only for a
+waiting entry (the pull request's `updated_at` moves on every comment, so a
+busy one would never time out); after `max_wait_minutes` the entry is `REVIEW`
+with the note `waited-out`. `queue.skip.reviewed_at_head_by` skips an entry a
+listed login, or a member of a listed team, reviewed at its head in one of its
+`states`; each team's members are read once per pass. `--report` adds the
+ownership spread: per repository, how many team-requested entries have an
+owned share (from `queue.relevance`) below 0.50, how many have none it could
+tell, and how many it did not measure (#593).
+
+An entry the pass would review reads the `review-voice` check runs at its head,
+one request each (ADR 0048). Another login's run in progress that started inside
+`queue.claim_ttl_minutes` (default 60), or one completed other than
+`cancelled`, makes it `CLAIMED` with `claimed-by <login>`: not reviewed, no
+`max_per_pass` slot, and no watcher row, so the next pass reads it again. Your
+own run is no claim, and a run at an older head is not read. `--include-claimed`
+lists a claimed entry as `REVIEW` noted `claimed-by <login>`. A failed read is
+no claim: the entry is `REVIEW` noted `claims not read`, and the pass goes on.
+A reviewer whose token may not create check runs claims with the label
+`review-voice:claimed-by:<login>` instead, removed when the review ends. Such a
+label of another login is a claim the same way when the issue timeline says it
+was added inside `queue.claim_ttl_minutes`; the timeline is read only for an
+entry with that label, and a failed read is no claim, noted `claim labels not
+read`.
+
+With `queue.rank`, each `REVIEW` entry reads its file list with patches once
+(one paginated request, at most 300 files) and the pass orders them by a risk
+score instead of age, so `max_per_pass` cuts the least risky. The score adds,
+for each figure, its weight times the figure over its scale (capped at 1),
+over the sum of the weights: production lines changed (scale 150, as `auto`
+counts them), decision points added (`review.human_review.max_decision_points`),
+sensitive paths (3), removed controls (3) and age in days (14). Equal scores
+fall to repository and number; every other entry follows the ranked ones. The
+line adds the score, the mode `plan` would choose (with `review.mode` and
+`review.mode_by_label`) and the lenses the base branch's `.review-voice/lenses`
+would select, read once per repository and branch; the parts follow on the next
+line:
+
+```
+REVIEW acme/api#812 1a2b3c4 @alice [requested] risk 0.41 thorough lenses: authz-checks
+  182 production lines +0.15, 1 decision points +0.00, 1 sensitive paths +0.10, 1 removed controls +0.10, 1 days old +0.01
+```
+
+No model is called. Max reach is left out of the score: `score` measures it
+from the head tree with a search per changed symbol, which the queue does not
+have. A figure that is missing does not count its weight. A review whose file
+list cannot be read is listed before every scored one, noted `files not read`,
+since its risk is unknown. Weights are numbers of zero or more; a bad one warns and keeps
+its default, and all zero falls back to the defaults.
 
 ### `watch`
 
@@ -322,6 +407,8 @@ Each pass runs `queue`, then for every entry:
   green.
 - `carry`: runs the unchanged-scope path.
 - `skip`: records the skip and does nothing else.
+- `wait`: prints the line and records nothing, so the next pass reads the pull
+  request again (#593).
 
 It then writes a `WatchHead` row and prints one report line per pull request,
 in the format `owner/repo#n: <summary> (<status> <url>)`, where `<status>` is
@@ -406,6 +493,13 @@ does not fail the pass. Every read is a GET inside the allowlist; nothing is
 written to GitHub. `docs/EVALUATION.md` documents the figure `evaluate`
 derives from the rows.
 
+`sync --team` (ADR 0048) pools a team's reviews: every login in
+`identity.team_reviewers` is recovered as `outcomes --recover` recovers the
+Action's (ADR 0042), each posted Review Voice review on an allowlisted pull
+request updated inside `--since` (default 30d) recorded here as a run, and then
+every run's outcome is checked. Two stores fed the same pull requests then show
+the same precision in `evaluate`. No server is involved.
+
 ## Verdict policy
 
 ADR 0028 makes seven verdict behaviours configurable. The defaults keep today's
@@ -485,9 +579,10 @@ The threat model's boundaries do not move.
 - **Search is a read outside one repository.** ADR 0026 allows exactly one
   search endpoint, and every result is filtered against the allowlist before
   anything else reads it.
-- **The writer has two paths, both checked in code.** It creates a review, or
-  replies under one of this tool's own inline comments (ADR 0035), and refuses
-  every other method and path before the network. `watch` and the Action reach
+- **The writer's paths are all checked in code.** It creates a review, replies
+  under one of this tool's own inline comments (ADR 0035), or creates and
+  completes its own `review-voice` claim check run (ADR 0048), and refuses
+  every other method, path and field before the network. `watch` and the Action reach
   it only through `post`, with its idempotency key, head re-read and CI guards.
   Neither replies, since only `reply --confirm` sends the reply.
 - **The Action** runs on `pull_request`, never `pull_request_target` with a

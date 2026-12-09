@@ -77,6 +77,12 @@ the verifier, and so do the rule files written for other reviewers
 instructions to the reviewer. Precedent cannot cover this ground: the better a
 convention is observed, the fewer review comments it leaves behind.
 
+**Your team can add checks of its own.** A lens in `.review-voice/lenses/` is a
+short checklist with triggers ("when data-access code changes, check for a
+query per item"). Code selects the lenses a change fires, the analyst must
+answer each one, and `evaluate` measures precision per lens. See
+[docs/LENSES.md](docs/LENSES.md).
+
 **Every finding is verified before it ships**, optionally a second time by a
 command you configure. A claim that something does not exist is checked with
 `git grep` against the ref under review, because that is the cheapest claim to
@@ -217,7 +223,9 @@ that provider's host: `bedrock-runtime.<region>.amazonaws.com`,
 `<resource>.services.ai.azure.com` (see [docs/ACTION.md](docs/ACTION.md#credentials)).
 The agents' process gets no `GITHUB_TOKEN`, `GH_TOKEN` or `REVIEW_VOICE_*`
 variable. The only GitHub writes are `post` (including `review --post` and
-`watch --post`) and `reply`, both behind `writes.github_posting_enabled`.
+`watch --post`) and `reply`, both behind `writes.github_posting_enabled`, and
+the labels a post adds under `writes.labels_enabled` and the reviewers it
+requests under `writes.request_reviewers_enabled` (both off by default).
 
 ## Contributing
 

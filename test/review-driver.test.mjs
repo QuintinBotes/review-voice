@@ -518,6 +518,46 @@ for (const enabled of [true, false]) {
   });
 }
 
+test('#594: with a token that may not create check runs, the review claims with a label and removes it when it ends', async (t) => {
+  const repo = repository(t, { 'src/app.ts': APP_HEAD }, { '.review-voice/config.yaml': 'writes:\n  github_posting_enabled: true\n' });
+  const fakeDir = fakes(t, {
+    'diff-analyst': [{ candidates: [CANDIDATE] }],
+    'evidence-verifier': [{ verifications: [VERIFIED] }],
+    challenger: [{ verdicts: [confirmed] }],
+    'concise-editor': [{ text: '[minor] `src/app.ts:3` - The total multiplies by qty, which is undefined for items created before qty existed.' }],
+  });
+  const base = fakeGitHub(repo);
+  const bodies = [];
+  const github = async (url, init = {}) => {
+    const path = new URL(String(url)).pathname;
+    const method = init.method ?? 'GET';
+    if (method === 'POST' && path.endsWith('/check-runs')) {
+      base.calls.push({ method, path });
+      return json({ message: 'Resource not accessible by personal access token' }, 403);
+    }
+    if (method === 'POST' && path.endsWith('/labels')) bodies.push(JSON.parse(init.body));
+    if (method === 'DELETE') {
+      base.calls.push({ method, path });
+      bodies.push(init.body);
+      return new Response(null, { status: 204 });
+    }
+    return base(url, init);
+  };
+  github.calls = base.calls;
+  const { report } = await review(t, repo, fakeDir, github, { post: true });
+  assert.equal(report.exitCode, 0, `${report.error} ${JSON.stringify(report.notes)}`);
+  assert.equal(report.posted, true);
+  const writes = base.calls.filter((call) => call.method !== 'GET' && call.path !== '/graphql').map((call) => `${call.method} ${call.path}`);
+  assert.deepEqual(writes, [
+    `POST /repos/${REPO}/check-runs`,
+    `POST /repos/${REPO}/issues/${PR}/labels`,
+    `POST /repos/${REPO}/pulls/${PR}/reviews`,
+    `DELETE /repos/${REPO}/issues/${PR}/labels/review-voice%3Aclaimed-by%3Ayour-github-login`,
+  ]);
+  assert.deepEqual(bodies, [{ labels: ['review-voice:claimed-by:your-github-login'] }, undefined]);
+  assert.ok(!report.notes.some((note) => /claim not/.test(note)), JSON.stringify(report.notes));
+});
+
 test('--post sends the verdict once posting is enabled, and the JSON report keeps its shape', async (t) => {
   const repo = repository(t, { 'src/app.ts': APP_HEAD }, { '.review-voice/config.yaml': 'writes:\n  github_posting_enabled: true\n' });
   const fakeDir = fakes(t, {
@@ -533,6 +573,9 @@ test('--post sends the verdict once posting is enabled, and the JSON report keep
   assert.equal(report.reviewUrl, `https://github.com/${REPO}/pull/${PR}#pullrequestreview-9`);
   assert.equal(github.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/reviews')).length, 1);
   assert.match(readFileSync(join(report.runDir, 'commands.log'), 'utf8'), /\$ review-voice post .* --recheck-thread/, 'the thread re-check is on by default');
+  // #594: the head is claimed before the review and the same check run is completed after it (docs/adr/0048).
+  const writes = github.calls.filter((call) => call.method !== 'GET' && call.path !== '/graphql').map((call) => `${call.method} ${call.path}`);
+  assert.deepEqual(writes, [`POST /repos/${REPO}/check-runs`, `POST /repos/${REPO}/pulls/${PR}/reviews`, `PATCH /repos/${REPO}/check-runs/9`]);
 
   // A watcher and the Action parse these names.
   for (const key of ['runId', 'head', 'scope', 'plan', 'findings', 'held', 'verdict', 'posted', 'carried', 'reviewUrl', 'costUsd', 'seconds', 'stages']) {
@@ -870,6 +913,7 @@ test('issue 507: --post with posting off at the base config reviews, posts nothi
   assert.equal(report.posted, false);
   assert.equal(github.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/reviews')).length, 0);
   assert.ok(report.notes.some((note) => /not posted: writes\.github_posting_enabled is false/.test(note)), JSON.stringify(report.notes));
+  assert.ok(!github.calls.some((call) => call.path.endsWith('/check-runs') && call.method !== 'GET'), 'no claim with posting off (#594)');
 });
 
 test('exit 8 from post, a point raised on the thread during the run, surfaces as exit 8', async (t) => {
@@ -2554,4 +2598,35 @@ test('the PR driver exposes trusted comparisons, indexed definitions and co-chan
       if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
     }
   }
+});
+
+// #591: a lens the base selects must be answered by the diff analyst; a missing answer is refused and retried once.
+const APP_LENS = ['---', 'id: totals', 'version: 2', 'category: correctness', 'triggers:', "  paths: ['src/**']", '---', 'Does every item contribute to the total?', ''].join('\n');
+const LENS_ANSWER = { lens_id: 'totals', status: 'clear', line: 'Every item is summed once.' };
+
+test('#591 a selected lens unanswered is refused and retried once, and the answer is recorded with the run', async (t) => {
+  const repo = repository(t, { 'src/app.ts': APP_HEAD }, { '.review-voice/lenses/totals.md': APP_LENS });
+  const fakeDir = fakes(t, { 'diff-analyst': [{ candidates: [] }, { candidates: [], lens_checks: [LENS_ANSWER] }] });
+  const { report, data } = await review(t, repo, fakeDir, fakeGitHub(repo));
+  assert.equal(report.exitCode, 0, report.error);
+  const calls = callsOf(fakeDir, 'diff-analyst');
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((call) => call.prompt.includes(join(report.runDir, 'lenses.json'))));
+  assert.ok(calls.some((call) => call.prompt.includes('lens totals has no answer in lens_checks')));
+  const db = openDatabase(join(data, 'review-voice.db'));
+  try {
+    const [lens] = runDetail(db).lenses;
+    assert.deepEqual([lens.id, lens.version, lens.check], ['totals', 2, { status: 'clear', line: 'Every item is summed once.' }]);
+  } finally {
+    db.close();
+  }
+});
+
+test('#591 a selected lens unanswered twice fails the run with exit 7', async (t) => {
+  const repo = repository(t, { 'src/app.ts': APP_HEAD }, { '.review-voice/lenses/totals.md': APP_LENS });
+  const fakeDir = fakes(t, { 'diff-analyst': [{ candidates: [] }, { candidates: [] }] });
+  const { report, data } = await review(t, repo, fakeDir, fakeGitHub(repo));
+  assert.equal(report.exitCode, 7);
+  assert.match(report.error, /diff lane failed twice/);
+  assert.equal(runCount(data), 0);
 });

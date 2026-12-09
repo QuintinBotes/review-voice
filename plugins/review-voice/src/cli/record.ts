@@ -39,6 +39,8 @@ import {
   PROVENANCE_MODES,
   recordedChecks,
   recordedReproductions,
+  recordedLenses,
+  type RecordedLens,
   recordedStructure,
   storedPolicyVersions,
   type PolicyVersionRef,
@@ -57,6 +59,7 @@ import { repositoryRoot } from '../diff/acquire.ts';
 import { SAFE_GIT } from '../review/worktree.ts';
 import { GIT_READ_TIMEOUT_MS, boundedGit } from '../git-exec.ts';
 import type { EvidenceSignal } from '../evidence/types.ts';
+import { manifestLabels } from '../review/labels.ts';
 
 /** A path as the diff spells it. A held entry keeps the analyst's spelling, `./src/app.ts` included, so both sides of a comparison go through here. */
 const plainPath = (path: string): string => posix.normalize(path.split('\\').join('/')).replace(/^\.\//, '');
@@ -210,6 +213,8 @@ export async function recordCommand(argv: string[]): Promise<number> {
   let structure: RecordedStructure | undefined;
   let exclusions: ExclusionSummary | undefined;
   let leftOut: string[] | undefined;
+  let suggestedLabels: string[] | undefined;
+  let labels: string[] | undefined;
   const knownPaths = new Set<string>();
   // The pull request's own file list, a rename under both names; empty when the manifest carries none.
   const pullFiles = new Set<string>();
@@ -245,6 +250,14 @@ export async function recordCommand(argv: string[]): Promise<number> {
         structure = recordedStructure(manifest.structure) ?? undefined;
         if (structure === undefined) console.error(`The structure signals in ${filesFile} are malformed; recording without them.`);
       }
+      // Kept with the run so a confirmed post can add them under writes.labels_enabled (docs/adr/0046).
+      if (Array.isArray(manifest.labelSuggestions)) {
+        suggestedLabels = manifest.labelSuggestions
+          .map((entry) => (typeof entry === 'object' && entry !== null ? (entry as { label?: unknown }).label : undefined))
+          .filter((label): label is string => typeof label === 'string' && label.trim() !== '');
+      }
+      // Kept with the run so a label route can name who a capped change is escalated to (docs/adr/0012).
+      if (Array.isArray(manifest.labels)) labels = manifestLabels(manifest);
       if (manifest.exclusions !== undefined && manifest.exclusions !== null) {
         exclusions = parseExclusions(manifest.exclusions) ?? undefined;
         if (exclusions === undefined) console.error(`The excluded file counts in ${filesFile} are malformed; recording without them.`);
@@ -474,6 +487,28 @@ export async function recordCommand(argv: string[]): Promise<number> {
     }
   }
 
+  // The team lenses the run selected, each with the analyst's answer (docs/adr/0044).
+  const lensesFile = flag(argv, '--lenses');
+  const lensChecksFile = flag(argv, '--lens-checks');
+  let lenses: RecordedLens[] | undefined;
+  if (argv.includes('--lens-checks') && (lensChecksFile === null || lensesFile === null)) {
+    console.error('--lens-checks needs a file, and --lenses beside it.');
+    return 2;
+  }
+  if (argv.includes('--lenses')) {
+    if (lensesFile === null) {
+      console.error('--lenses needs the lenses.json that `lenses` wrote.');
+      return 2;
+    }
+    try {
+      const checks = lensChecksFile === null ? undefined : (JSON.parse(readFileSync(lensChecksFile, 'utf8')) as { lens_checks?: unknown } | null)?.lens_checks;
+      lenses = recordedLenses(JSON.parse(readFileSync(lensesFile, 'utf8')) as unknown, checks);
+    } catch (error) {
+      console.error(`Cannot read lenses from ${lensesFile}: ${error instanceof Error ? error.message : String(error)}.`);
+      return 2;
+    }
+  }
+
   // What settles an earlier run's partly-addressed follow-up: its comment
   // thread resolved on the thread this run read, or the verifier's ruling.
   const followUpThreadFile = flag(argv, '--thread');
@@ -699,9 +734,12 @@ export async function recordCommand(argv: string[]): Promise<number> {
       stages,
       ...(checks === undefined ? {} : { checks }),
       ...(reproductions === undefined ? {} : { reproductions }),
+      ...(lenses === undefined ? {} : { lenses }),
       ...(structure === undefined ? {} : { structure }),
       ...(exclusions === undefined ? {} : { exclusions }),
       ...(leftOut === undefined ? {} : { leftOut }),
+      ...(suggestedLabels === undefined || suggestedLabels.length === 0 ? {} : { suggestedLabels }),
+      ...(labels === undefined || labels.length === 0 ? {} : { labels }),
       toolSignals,
       conventions,
       provenance: {

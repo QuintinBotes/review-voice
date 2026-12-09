@@ -11,6 +11,21 @@ identity:
   # reviewers:
   #   - your-github-login
   #   - teammate-login
+  # Optional. Logins whose posted Review Voice reviews, and their outcomes,
+  # `sync --team` records in this store, so precedent and precision are the
+  # team's (docs/adr/0048). Not a list of logins: ignored with a warning.
+  # team_reviewers:
+  #   - your-github-login
+  #   - teammate-login
+  # Optional, team mode (docs/adr/0049). A repository holding policies/ and
+  # lenses/ that every reviewer's run applies, at its last commit whose merged
+  # pull request one of policy_maintainers approved. Read only from trusted
+  # configuration (the base commit, --config, an absolute REVIEW_VOICE_CONFIG or
+  # the Action input); a pull request's own config naming it is ignored. Quote
+  # a commit sha. In team mode `policy export <id> --pr` replaces `policy approve`.
+  # policy_source: your-org/review-policies
+  # policy_ref: main                 # default: the default branch's head
+  # policy_maintainers: [your-org/policy-maintainers, a-maintainer-login]
 
 repositories:
   # Review Voice never scans every
@@ -26,6 +41,29 @@ review:
   # Which stages run and on which model (docs/adr/0025): fast, standard,
   # thorough, or auto, which picks from the diff. `--mode` beats this.
   mode: auto
+  # A pull request label that chooses the mode, matched exactly and ignoring
+  # case (docs/adr/0046). Only with `mode: auto`, and only upward: the first
+  # entry whose label the pull request carries is used when it is higher than
+  # auto's choice (fast < standard < thorough); a label never lowers it. A
+  # `mode` set here, or `--mode`, wins over every label. Values: standard, thorough
+  # (fast is accepted but can never raise a mode).
+  # mode_by_label: { 'risk:high': thorough }
+  # Labels a pull request's paths imply. One it lacks is named in the report
+  # as a suggestion; it is added only with writes.labels_enabled.
+  # label_rules:
+  #   - { paths: ['**/migrations/**'], label: 'area:database' }
+  # How many times a thorough review runs the diff lane, 1 to 5 (docs/adr/0047).
+  # Candidates on one path within 3 lines merge, each with sample_agreement,
+  # and the union is verified. Each sample is one more analyst call. Only
+  # thorough samples, unless sample_above is set.
+  # The default, 1, does not sample; 2 adds one analyst call where risk is high.
+  # samples: 2
+  # A queue risk score (0 to 1; docs/WATCHER.md) at which a review samples in
+  # any mode: the diff lane runs `samples` times, at least 2. The score is
+  # computed from the change's production lines, decision points, sensitive
+  # paths and removed controls, weighted by queue.rank.weights; age is left out.
+  # Unset, only thorough samples.
+  # sample_above: 0.5
   # Also read the issues the description closes (`Closes #12`; same repository,
   # at most five). A quote from an issue is checked like one from the description.
   linked_issues: false
@@ -89,6 +127,7 @@ review:
   # the verifier sets blocker_confirmed and traced the impact at confidence of
   # at least 0.85. An invalid lane is reported and dropped.
   # `when.signals` (removed-controls, risk-markers, type-escapes, branch-growth, size-crossing) wakes a lane on a signal, or on an explicit minimum (docs/adr/0023).
+  # `when.labels` wakes a lane, as a signal does, on a pull request label (docs/adr/0046), e.g. when: { labels: ['risk:high'] }.
   # lanes:
   #   - name: structure
   #     agent: structure-analyst
@@ -192,6 +231,25 @@ review:
     # marked `linguist-generated` in .gitattributes, and these globs (none by
     # default), e.g. what a generator in this repository writes.
     generated_paths: []
+    # Who a change held for a human is escalated to, by rule only; no model
+    # decides (docs/adr/0012). The first route that matches names its owners in
+    # the verdict's `escalation`, the report, the watcher and the job summary,
+    # and the posted review gains one line naming them and the rule, never a
+    # path. Each route matches on exactly one of paths (changed paths), signals
+    # (removed-controls, risk-markers, type-escapes, branch-growth,
+    # size-crossing), labels (pull request labels, ignoring case) or lenses
+    # (lens ids the run selected). Owners are logins or org/team names.
+    # route:
+    #   - paths: ['**/migrations/**']
+    #     owners: [your-org/data-team]
+    #   - signals: [removed-controls]
+    #     owners: [security-lead-login]
+    #   - lenses: [authz-checks]
+    #     owners: [your-org/security]
+    # codeowners: with no route matching, name the CODEOWNERS owners, at the
+    # base commit, of the files that raised the change. none (the default)
+    # names nobody.
+    # route_fallback: codeowners
 
 ci:
   # Checks that fail by design until something else happens. `name` is a glob
@@ -409,6 +467,9 @@ queue:
   teams: []                          # example: [your-org/your-team]
   max_per_pass: 20                   # REVIEW entries per pass; the rest are not reached
   follow_up_days: 30                 # how far back a recorded run counts for a follow-up
+  # A teammate's review-voice check run claims a head (docs/adr/0048); one still
+  # in progress after this many minutes is ignored. queue --include-claimed lists claimed ones.
+  claim_ttl_minutes: 60
   skip:
     authors: []                      # never review these logins
     author_patterns: ['\[bot\]$', '-bot$', '^renovate', '^dependabot']  # Bot accounts are skipped by type too
@@ -416,7 +477,22 @@ queue:
     assigned_to: []                  # skip pull requests assigned to any of these logins
     # Skip a team request one of these logins already approved at the current head.
     approved_at_head_by: { logins: [], sources: [team] }
+    # The same for any review state, and for members of a team (the author and
+    # you do not count). Off unless this block is present; approved_at_head_by
+    # is this rule with states: [APPROVED].
+    # reviewed_at_head_by:           # example
+    #   logins: []
+    #   teams: [your-org/your-team]
+    #   states: [APPROVED, CHANGES_REQUESTED, COMMENTED]  # default: all three
+    #   sources: [team, requested]                        # default: [team]
     drafts: true
+  # Wait for another reviewer, such as a review bot, to review the current head
+  # first. Until one of logins submits a review at the head, a pull request is
+  # listed as WAITING; max_wait_minutes after the head commit it is listed for
+  # review with the note waited-out. Off unless this block is present.
+  # wait_for_reviews_from:           # example
+  #   logins: ['some-review-bot[bot]']
+  #   max_wait_minutes: 90           # default
   # Skip team-only requests that do not concern the team (docs/adr/0038).
   # Off unless this block is present; personal requests are never filtered.
   # relevance:                       # example
@@ -428,6 +504,19 @@ queue:
   #   authors: [teammate-login]
   #   keywords: [invoice]
   #   discover: { updated_within_hours: 24, max_pulls: 50 }  # list unrequested matches, report-only
+  # Rank what a pass would review by risk instead of age (#593). Each REVIEW
+  # entry reads its file list once and prints a score from 0 to 1, its parts,
+  # the mode a review would plan and the lenses it would select; no model is
+  # called. A figure stops adding risk at its scale (150 production lines,
+  # review.human_review.max_decision_points, 3 sensitive paths, 3 removed
+  # controls, 14 days). Off unless this block is present: oldest first.
+  # rank:                            # example
+  #   weights:                       # defaults; a bad value warns and keeps its default
+  #     lines: 1
+  #     decision_points: 1
+  #     sensitive_paths: 2
+  #     removed_controls: 2
+  #     age_days: 0.5
 
 # What `review-voice watch` does each pass (docs/adr/0027). Every key is
 # optional; the values below are the defaults unless marked as an example.
@@ -474,7 +563,21 @@ outcomes:
 evaluate:
   stability_max_calls: 200
 
+# Team lenses under .review-voice/lenses/ (docs/LENSES.md). A review that fires
+# more lenses, or more checklist bytes, than this stops and says so; nothing is
+# trimmed. A pull request review reads lenses and this cap at the base commit.
+lenses:
+  max_selected: 8
+  max_bytes: 12000
+
 writes:
   # Review Voice is read-only through v1. This exists so the setting is visible,
   # not because flipping it does anything yet.
   github_posting_enabled: false
+  # With posting on, a confirmed post also adds the labels review.label_rules
+  # suggested, after the review is sent (docs/adr/0046). Adds only; never removes.
+  labels_enabled: false
+  # With posting on, a confirmed post also requests the owners the escalation
+  # names as reviewers, after the review is sent (docs/adr/0012). Users and
+  # teams of this repository's organisation only; requests, never removes.
+  request_reviewers_enabled: false

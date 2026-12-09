@@ -227,7 +227,7 @@ runs:
         {
           echo "## Review Voice"
           if jq -e . "$report" > /dev/null 2>&1; then
-            jq -r '"Verdict: \(.verdict.event // .verdict.action // "none")", "Findings: \((.findings // []) | length) posted, \((.held // []) | length) held", "Posted: \(.posted // false)\(if .carried then " (carried)" else "" end)", "Review: \(.reviewUrl // "n/a")", "Mode: \(.plan.mode // "n/a")", "Cost: $\(.costUsd // "n/a") in \(.seconds // "n/a") s"' "$report"
+            jq -r '"Verdict: \(.verdict.event // .verdict.action // "none")", (.verdict.escalation // empty | select((.owners | type) == "array" and (.owners | length) > 0) | "Escalated to: \(.owners | map(tostring) | join(", ")) by \(.rule)"), "Findings: \((.findings // []) | length) posted, \((.held // []) | length) held", "Posted: \(.posted // false)\(if .carried then " (carried)" else "" end)", "Review: \(.reviewUrl // "n/a")", "Mode: \(.plan.mode // "n/a")", "Cost: $\(.costUsd // "n/a") in \(.seconds // "n/a") s"' "$report"
             echo
             echo '<details><summary>Report</summary>'
             echo

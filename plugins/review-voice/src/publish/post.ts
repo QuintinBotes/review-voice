@@ -51,6 +51,18 @@ import {
 } from './verdict.ts';
 import { fileAtRef, linesAt, unixLines } from './suggestion.ts';
 import { withEvidenceBlocks } from './evidence-block.ts';
+import { readCodeowners } from '../queue/relevance.ts';
+import {
+  codeownersFallback,
+  escalationLine,
+  FALLBACK_RULE,
+  firedSignals,
+  matchRoute,
+  reviewerRequest,
+  trippedPaths,
+  type Escalation,
+  type EscalationConfig,
+} from '../review/escalation.ts';
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -78,6 +90,8 @@ export interface VerdictOptions {
   owner?: string | null | undefined;
   /** `verdict:` and `review.human_review.cap_approval` from the config; unset keys keep the defaults (docs/adr/0028). */
   policy?: Partial<VerdictPolicy> | undefined;
+  /** `review.human_review.route` and `route_fallback`; none by default, so nobody is named. */
+  escalation?: EscalationConfig | undefined;
 }
 
 /** An earlier request for changes by the owner that a COMMENT will not replace. */
@@ -135,6 +149,12 @@ export interface VerdictOutput {
   withheldSuggestions: WithheldSuggestion[];
   /** With `verdict.evidence_block`, how many comments in the payload carry the evidence block; 0 otherwise. */
   evidenceBlocks: number;
+  /**
+   * Who the capped change is escalated to and the rule that named them, by
+   * `review.human_review.route` or `route_fallback`; null when the cap is not
+   * in force or no rule names anyone (docs/adr/0012).
+   */
+  escalation: Escalation | null;
 }
 
 function normalise(text: string): string {
@@ -228,6 +248,7 @@ function refusal(head: string, reason: string): { exitCode: number; output: Verd
       preview: null,
       withheldSuggestions: [],
       evidenceBlocks: 0,
+      escalation: null,
     },
   };
 }
@@ -555,6 +576,50 @@ async function ciNotOnThread(
 }
 
 /**
+ * Who a change the cap holds for a person is escalated to (docs/adr/0012
+ * amendment): the first `review.human_review.route` entry the run matches, by
+ * the pull request's changed paths, the run's structural signals, its labels
+ * or its lenses; else, under `route_fallback: codeowners`, the owners
+ * CODEOWNERS at the base commit names for the files that tripped the cap.
+ * GETs only, and only when a rule needs them. A lookup, never a model's choice.
+ */
+async function escalate(
+  options: VerdictOptions,
+  run: RunDetail,
+  complexity: ComplexityAssessment,
+  reasons: string[],
+): Promise<Escalation | null> {
+  const config = options.escalation;
+  if (config === undefined || (config.route.length === 0 && config.fallback === null)) return null;
+  let changed: string[] | null = null;
+  const changedPaths = async (): Promise<string[]> =>
+    (changed ??= (await readChangedPaths(options.client, options.repository, options.pullNumber, options.head.toLowerCase())).paths);
+  const routed = matchRoute(config.route, {
+    paths: config.route.some((route) => route.kind === 'paths') ? await changedPaths() : [],
+    signals: firedSignals(run.structure),
+    labels: run.labels,
+    lenses: (run.lenses ?? []).map((lens) => lens.id),
+  });
+  if (routed !== null || config.fallback === null) return routed;
+
+  // The base the pull request merges into now, so the change cannot name its own owners.
+  const { data } = await options.client.get<{ base?: { sha?: unknown } }>(`/repos/${options.repository}/pulls/${options.pullNumber}`);
+  const base = typeof data?.base?.sha === 'string' ? data.base.sha : '';
+  const read = await readCodeowners(options.client, options.repository, base);
+  if (read.kind !== 'found') {
+    reasons.push(`no route named an owner, and CODEOWNERS ${read.kind === 'missing' ? 'is not at the base' : `at the base could not be read (${read.detail})`}`);
+    return null;
+  }
+  const tripped = trippedPaths(complexity, run.structure);
+  const owners = codeownersFallback(read.entries, tripped.length > 0 ? tripped : await changedPaths());
+  if (owners.length === 0) {
+    reasons.push('no route named an owner, and CODEOWNERS names no login or team for the files that raised the change');
+    return null;
+  }
+  return { owners, rule: FALLBACK_RULE };
+}
+
+/**
  * Computes the verdict, read-only (`RV verdict`, and the first half of `RV post`).
  *
  * Head and CI are read live, never taken from an earlier preview.
@@ -637,6 +702,15 @@ export async function computeVerdict(
   }
   // Only a missing assessment is worth saying: a normal one changes nothing.
   if (complexity === null) decision.reasons.push('no complexity assessment was recorded for this run');
+  // Whenever the cap is in force for the change, whatever the findings map to: the approval is still a person's.
+  let escalation: Escalation | null = null;
+  if (needsHuman && policy.capApproval && !headMoved && complexity !== null) {
+    // A failed read names nobody and says so; it never stops the verdict, which does not depend on it.
+    escalation = await escalate(options, run, complexity, decision.reasons).catch((error: unknown) => {
+      decision.reasons.push(`nobody was named for the escalation: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`);
+      return null;
+    });
+  }
   // An approval replaces a request for changes, so only an approval that is
   // going ahead leaves none standing. Looked for on every other verdict, not
   // only one capped for a human: a re-review that found only a minor posts a
@@ -698,6 +772,8 @@ export async function computeVerdict(
     let body = full.body;
     if (policy.readingGuide) body = withScopeBlock(body, readingGuide(run));
     if (policy.scopeBlock) body = withScopeBlock(body, scopeBlock(run, planned, policy));
+    // After the key, as the blocks are: who is asked follows config and CODEOWNERS, not the review.
+    if (escalation !== null) body = withScopeBlock(body, escalationLine(escalation));
     payload = { ...full, body: withAnnotations(body, decision.annotations), comments: evidence.comments };
     preview = renderPreview({
       repository: options.repository,
@@ -744,6 +820,7 @@ export async function computeVerdict(
       preview,
       withheldSuggestions,
       evidenceBlocks,
+      escalation,
     },
   };
 }
@@ -761,6 +838,10 @@ export interface PostOptions extends VerdictOptions {
   event?: string | undefined;
   /** `writes.github_posting_enabled`. */
   postingEnabled: boolean;
+  /** `writes.labels_enabled`: a sent review is followed by the labels its run suggested (docs/adr/0046). Off unless true. */
+  labelsEnabled?: boolean | undefined;
+  /** `writes.request_reviewers_enabled`: a sent review is followed by a request for the escalation's owners. Off unless true. */
+  requestReviewersEnabled?: boolean | undefined;
   /** `--recheck-thread`; `verdict.recheck_thread_before_post` turns it on too. */
   recheckThread?: boolean | undefined;
 }
@@ -788,6 +869,14 @@ export interface PostOutput {
   /** Set with exit 8, when the thread re-read just before sending found a finding someone else raised. */
   refused?: 'thread-changed';
   findings?: RaisedFinding[];
+  /** Under `writes.labels_enabled`: the suggested labels added after the review was sent, or why they were not. */
+  labels?: { added: string[] } | { failed: string[]; error: string };
+  /**
+   * Under `writes.request_reviewers_enabled`: the escalation's owners asked to
+   * review, split as GitHub takes them, or why they were not. `leftOut` names a
+   * team of another organisation, which a slug cannot ask for, and the author.
+   */
+  reviewers?: { requested: { reviewers: string[]; team_reviewers: string[] }; leftOut: string[] } | { failed: string[]; error: string; leftOut: string[] };
 }
 
 /** The candidates the run was recorded with, as `check-candidates` read them; malformed ones are skipped. */
@@ -966,6 +1055,64 @@ export function claimKey(
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
+  }
+}
+
+/**
+ * The labels `review.label_rules` suggested for the run, added once the review
+ * is sent and only under `writes.labels_enabled` (docs/adr/0046). A failure is
+ * audited and reported, never a failed post: the review is already on GitHub.
+ */
+async function addSuggestedLabels(
+  options: PostOptions,
+  writer: ReviewWriter,
+  subject: { type: string; id: string },
+  labels: readonly string[],
+): Promise<PostOutput['labels'] | null> {
+  if (options.labelsEnabled !== true || labels.length === 0) return null;
+  try {
+    await writer.addLabels(options.repository, options.pullNumber, [...labels]);
+    recordAudit(options.db, 'review_post_labels_added', subject, { labels });
+    return { added: [...labels] };
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    recordAudit(options.db, 'review_post_labels_failed', subject, { labels, message });
+    return { failed: [...labels], error: message };
+  }
+}
+
+/**
+ * The escalation's owners requested as reviewers, once the review is sent and
+ * only under `writes.request_reviewers_enabled` (docs/adr/0012 amendment). As
+ * with labels, a failure is audited and reported, never a failed post.
+ */
+async function requestEscalationReviewers(
+  options: PostOptions,
+  writer: ReviewWriter,
+  subject: { type: string; id: string },
+  escalation: Escalation | null,
+): Promise<PostOutput['reviewers'] | null> {
+  if (options.requestReviewersEnabled !== true || escalation === null) return null;
+  let request = { reviewers: [] as string[], team_reviewers: [] as string[] };
+  let leftOut: string[] = [];
+  try {
+    // GitHub refuses the whole request when it names the author, whom CODEOWNERS often lists.
+    const { data } = await options.client.get<{ user?: { login?: unknown } }>(`/repos/${options.repository}/pulls/${options.pullNumber}`);
+    const author = typeof data?.user?.login === 'string' ? data.user.login.toLowerCase() : null;
+    ({ leftOut, ...request } = reviewerRequest(options.repository, escalation.owners.filter((owner) => owner.toLowerCase() !== author)));
+    leftOut.push(...escalation.owners.filter((owner) => owner.toLowerCase() === author));
+    if (request.reviewers.length + request.team_reviewers.length === 0) throw new Error('no owner can be requested on this pull request');
+    // Only the lists that name someone, so the body is exactly what the writer admits.
+    await writer.requestReviewers(options.repository, options.pullNumber, {
+      ...(request.reviewers.length === 0 ? {} : { reviewers: request.reviewers }),
+      ...(request.team_reviewers.length === 0 ? {} : { team_reviewers: request.team_reviewers }),
+    });
+    recordAudit(options.db, 'review_post_reviewers_requested', subject, { ...request, rule: escalation.rule, leftOut });
+    return { requested: request, leftOut };
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    recordAudit(options.db, 'review_post_reviewers_failed', subject, { ...request, rule: escalation.rule, leftOut, message });
+    return { failed: [...escalation.owners], error: message, leftOut };
   }
 }
 
@@ -1169,9 +1316,20 @@ export async function postReview(options: PostOptions): Promise<{ exitCode: numb
       reviewId: review.id,
       url: review.htmlUrl,
     });
+    const labels = await addSuggestedLabels(options, writer, subject, run.suggestedLabels);
+    const reviewers = await requestEscalationReviewers(options, writer, subject, verdict.escalation);
     return {
       exitCode: 0,
-      output: { status: 'sent', reasons: verdict.reasons, key, verdict, postCheck, review: { id: review.id, url: review.htmlUrl, state: review.state } },
+      output: {
+        status: 'sent',
+        reasons: verdict.reasons,
+        key,
+        verdict,
+        postCheck,
+        review: { id: review.id, url: review.htmlUrl, state: review.state },
+        ...(labels === null ? {} : { labels }),
+        ...(reviewers === null ? {} : { reviewers }),
+      },
     };
   } catch (error) {
     const status = error instanceof GitHubError ? error.status : null;

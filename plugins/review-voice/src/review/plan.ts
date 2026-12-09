@@ -28,6 +28,8 @@ export interface StagePlan {
   stages: Record<StageName, { run: boolean; model: string | null }>;
   /** `others: null` means the other lanes are off. */
   laneModels: { diff: string; others: string | null };
+  /** How many times the diff lane runs: `review.samples` in thorough, else 1 (docs/adr/0047). */
+  samples: number;
   /** The configured overrides, kept so a per-finding model honours them. */
   overrides: ModelOverrides;
   /** `review.efforts` with `analyst` falling back to `lanes`, as its model does; a key left out runs at the runner default. */
@@ -63,6 +65,10 @@ export interface PlanInput {
   runners?: LoadedConfig['runners'] | undefined;
   /** Who wrote the change, from `--authorship`; absent means not known. */
   authorship?: Authorship | undefined;
+  /** `review.samples`; absent means 1, no sampling. */
+  samples?: number | undefined;
+  /** The change's risk score reached `review.sample_above`, so any mode samples (docs/adr/0047). */
+  sampleByRisk?: boolean | undefined;
 }
 
 const SONNET = 'sonnet';
@@ -151,11 +157,29 @@ export function resolvePlan(input: PlanInput): StagePlan {
       edit: { run: true, model: overrides.edit ?? SONNET },
     },
     laneModels: { diff: diffLane, others: otherLanes },
+    // Sampling buys recall where risk is high: thorough pays for it, and so does any mode once the risk score reaches review.sample_above.
+    samples: thorough || input.sampleByRisk === true ? (input.samples ?? 1) : 1,
     overrides,
     efforts: { ...efforts, ...(analystEffort === undefined ? {} : { analyst: analystEffort }) },
     families: challengeFamily(input),
     runners: input.runners?.external ?? {},
   };
+}
+
+/** Cheapest to most thorough, so a label can be compared with auto's choice. */
+export const MODE_RANK: Record<Mode, number> = { fast: 0, standard: 1, thorough: 2 };
+
+/**
+ * The plan, with a `review.mode_by_label` rule applied: under auto only, a
+ * label may raise auto's mode and never lower it (docs/adr/0046). The caller
+ * passes the rule only under auto; `plan` and the queue's ranking share this.
+ */
+export function resolvePlanByLabel(input: PlanInput, byLabel: { label: string; mode: Mode } | undefined): StagePlan {
+  const plan = resolvePlan(input);
+  if (byLabel === undefined || MODE_RANK[byLabel.mode] <= MODE_RANK[plan.mode]) return plan;
+  const raised = resolvePlan({ ...input, requested: byLabel.mode });
+  raised.reason = `label ${byLabel.label} raises auto's ${plan.mode} to ${byLabel.mode} (review.mode_by_label)`;
+  return raised;
 }
 
 const STRONG: ReadonlySet<Tier | 'question'> = new Set(['important', 'blocking']);

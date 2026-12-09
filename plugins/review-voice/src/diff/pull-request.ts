@@ -7,7 +7,7 @@ import type { ChangedFile, DiffResult } from './acquire.ts';
 import { gitFailure, topPathspecs, type ReviewScope } from './incremental.ts';
 import { parseHunks } from './hunks.ts';
 
-interface RawFile {
+export interface RawFile {
   filename: string;
   previous_filename?: string;
   status: string;
@@ -25,9 +25,10 @@ interface RawPull {
   commits: number;
   additions: number;
   deletions: number;
+  labels?: unknown;
 }
 
-const STATUS: Record<string, ChangedFile['status']> = {
+export const STATUS: Record<string, ChangedFile['status']> = {
   added: 'added',
   modified: 'modified',
   removed: 'deleted',
@@ -37,7 +38,7 @@ const STATUS: Record<string, ChangedFile['status']> = {
 };
 
 /** Rebuilds a unified diff header from the per-file patches the API returns. */
-function toUnifiedDiff(file: RawFile): string {
+export function toUnifiedDiff(file: RawFile): string {
   const previous = file.previous_filename ?? file.filename;
   return [
     `diff --git a/${previous} b/${file.filename}`,
@@ -227,6 +228,8 @@ export interface PullRequestDiff extends DiffResult {
   suspectedWrongBase: SuspectedWrongBase | null;
   /** Set when listed files already match the base tip and were excluded; null when none or not checkable. */
   squashedParentSuspected: SquashedParentSuspected | null;
+  /** The pull request's label names, from the same read that names its head (#592). */
+  labels: string[];
 }
 
 export interface SquashedParentSuspected {
@@ -587,5 +590,8 @@ export async function acquirePullRequestDiff(options: {
     refs,
     suspectedWrongBase: await detectWrongBase(client, options.repository, pull),
     squashedParentSuspected: squashedParent(files.filter((file) => file.excludedBecause === SAME_AS_BASE_TIP).length, pull.base.ref),
+    labels: (Array.isArray(pull.labels) ? pull.labels : [])
+      .map((label: unknown) => (typeof label === 'object' && label !== null ? (label as { name?: unknown }).name : undefined))
+      .filter((name): name is string => typeof name === 'string'),
   };
 }

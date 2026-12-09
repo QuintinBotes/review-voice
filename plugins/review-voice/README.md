@@ -102,6 +102,15 @@ pull requests nobody requested are listed as `SURFACE` when they match. A
 surfaced pull request is report-only: `watch` prints it and never reviews,
 posts or records it. See [ADR 0038](../../docs/adr/0038-the-queue-reviews-what-concerns-the-team.md).
 
+## Team lenses
+
+A lens is a checklist under `.review-voice/lenses/<id>.md` whose frontmatter
+says when it applies. `review-voice lenses` picks the ones a change fires
+(read at the base commit on a pull request), the analyst answers every one,
+and `evaluate --json` reports `precision_breakdown.by_lens`.
+`review-voice lenses export --format review|copilot|cursor|bugbot --out <dir>`
+writes them for other reviewers. See [docs/LENSES.md](../../docs/LENSES.md).
+
 ## Label findings and gate a release on precision
 
 ```bash

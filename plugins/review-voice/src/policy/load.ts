@@ -8,32 +8,42 @@ import type { PolicyLayer, ScopeType, Suppression } from './schema.ts';
 import type { Database } from '../store/db.ts';
 import type { PolicyVersionRef } from '../store/runs.ts';
 import { activePolicyRows } from './versions.ts';
-import { readSuppressions } from './rules.ts';
+import { categoryOfRuleId, readSuppressions } from './rules.ts';
+import { readSnapshot, type PolicySource } from './source.ts';
 import { BUILTIN_RERUN_SIGNATURES, type CiRules, type GateCheck } from '../publish/ci.ts';
 import { DEFAULT_HUMAN_REVIEW, type HumanReviewConfig } from '../diff/complexity.ts';
 import { DEPENDENCY_SEVERITIES, type DependencySeverity } from '../diff/dependencies.ts';
 import { DEFAULT_STRUCTURE, type StructureConfig } from '../diff/structure.ts';
 import { DEFAULT_VERDICT_POLICY, POSTED_TIERS, type VerdictPolicy } from '../publish/verdict.ts';
 import { globToRegExp } from '../conventions/globs.ts';
-import { CHANGE_KINDS, DEFAULT_MODEL_ORDER, EFFORTS, FLOOR_KEYS, MODEL_KEYS, MODES, modelRank, type ChangeKind, type EffortOverrides, type ModelFloor, type ModelOverrides, type RequestedMode, type Tier } from '../review/plan.ts';
+import { CHANGE_KINDS, DEFAULT_MODEL_ORDER, EFFORTS, FLOOR_KEYS, MODEL_KEYS, MODES, modelRank, type ChangeKind, type EffortOverrides, type Mode, type ModelFloor, type ModelOverrides, type RequestedMode, type Tier } from '../review/plan.ts';
+import type { LabelRule } from '../review/labels.ts';
+import { ownerName, ROUTE_KINDS, type EscalationConfig, type RouteKind } from '../review/escalation.ts';
 import { agentExists, DIFF_LANE, LANE_SIGNALS, LANE_TIERS, type Lane, type LaneSignal } from '../review/lanes.ts';
 import { allowlistEntryProblem } from '../github/client.ts';
 import {
   DEFAULT_DISCOVER_MAX_PULLS,
   DEFAULT_DISCOVER_UPDATED_WITHIN_HOURS,
+  DEFAULT_MAX_WAIT_MINUTES,
   DEFAULT_MIN_OWNED_SHARE,
+  DEFAULT_RISK_WEIGHTS,
+  RISK_FIGURES,
   defaultQueueConfig,
   defaultRelevanceConfig,
   QUEUE_SOURCES,
+  REVIEW_STATES,
   type QueueConfig,
   type QueueSource,
+  type ReviewState,
+  type RiskWeights,
 } from '../queue/config.ts';
 import { defaultWatchConfig, MAX_REVIEW_TIMEOUT_MS, parseDuration, type WatchConfig } from '../watch/config.ts';
 import { DEFAULT_RETENTION, type RetentionConfig } from '../store/retention.ts';
 import { defaultReproduction, type ReproductionConfig, type ReproductionRunner } from '../evidence/reproduce.ts';
 import { DEFAULT_AGENT_TIMEOUT_MS, FAMILIES, type ExternalFamily, type Family } from '../agents/types.ts';
 import { DEFAULT_OUTCOMES, type OutcomesConfig } from '../store/approvals.ts';
-import { DEFAULT_THRESHOLDS } from '../scoring/score.ts';
+import { DEFAULT_THRESHOLDS, isSuppressionExempt } from '../scoring/score.ts';
+import { DEFAULT_MAX_LENS_BYTES, DEFAULT_MAX_LENSES } from '../lenses/lenses.ts';
 
 /** One `runners.<family>` block: the argv that runs an agent on that family (docs/adr/0021, amended). */
 export interface ConfiguredRunner {
@@ -68,6 +78,17 @@ export interface LoadedConfig {
    * `[ownerReviewer]` and behaves as before.
    */
   reviewers: string[];
+  /**
+   * `identity.team_reviewers`: the logins whose posted Review Voice reviews
+   * `sync --team` records here with their outcomes (docs/adr/0048). Empty is off.
+   */
+  teamReviewers: string[];
+  /**
+   * `identity.policy_source`, `policy_ref` and `policy_maintainers`: the team
+   * policy repository (docs/adr/0049). Read only from a trusted configuration;
+   * null is not team mode.
+   */
+  policySource: PolicySource | null;
   /** Necessary for posting but nowhere near sufficient; see publish/gate.ts. */
   postingEnabled: boolean;
   /**
@@ -89,6 +110,8 @@ export interface LoadedConfig {
   outcomes: OutcomesConfig;
   /** `evaluate:`; `stability_max_calls` is the model calls `evaluate calibration --stability` runs without `--confirm` (#484). */
   evaluate: { stabilityMaxCalls: number };
+  /** `lenses:`, the cap on the team lenses one review answers (docs/adr/0044). */
+  lenses: { maxLenses: number; maxBytes: number };
   staticEvidence: {
     enabled: boolean;
     commands: { name: string; run: string; timeoutSeconds?: number; version?: string; coverage?: string }[];
@@ -131,6 +154,20 @@ export interface LoadedConfig {
   structure: StructureConfig;
   /** `review.mode` and `review.models` (docs/adr/0025). */
   costMode: { mode: RequestedMode; models: ModelOverrides };
+  /** `review.mode_by_label` in file order (docs/adr/0046). */
+  modeByLabel: { label: string; mode: Mode }[];
+  /** `review.label_rules`: labels a pull request's paths imply (docs/adr/0046). */
+  labelRules: LabelRule[];
+  /** `writes.labels_enabled`: a confirmed post may also add the suggested labels. Off by default. */
+  labelsEnabled: boolean;
+  /** `review.human_review.route` and `route_fallback`: who a capped change is escalated to (docs/adr/0012). */
+  escalation: EscalationConfig;
+  /** `writes.request_reviewers_enabled`: a confirmed post may also request the escalation's owners. Off by default. */
+  requestReviewersEnabled: boolean;
+  /** `review.samples`: how many times a thorough review runs the diff lane (docs/adr/0047). */
+  samples: number;
+  /** `review.sample_above`: a risk score from 0 to 1 at which any mode samples; null is never (docs/adr/0047). */
+  sampleAbove: number | null;
   /** `review.efforts`, the `claude --effort` level per stage; read from any source, since the trusted `effort_floor` bounds it (docs/adr/0043). */
   efforts: EffortOverrides;
   /** `review.model_floor`, `review.model_order` and `review.effort_floor`, read only from a trusted source (docs/adr/0043). */
@@ -203,22 +240,24 @@ function positiveInt(value: unknown): number | undefined {
  * of stages, checked against MODEL_KEYS and FLOOR_KEYS.
  */
 export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
-  '': ['identity', 'repositories', 'review', 'ci', 'verdict', 'static_evidence', 'reproduction', 'runners', 'verification', 'queue', 'watch', 'retention', 'outcomes', 'evaluate', 'writes'],
-  identity: ['owner_reviewer', 'reviewers'],
+  '': ['identity', 'repositories', 'review', 'ci', 'verdict', 'static_evidence', 'reproduction', 'runners', 'verification', 'queue', 'watch', 'retention', 'outcomes', 'evaluate', 'lenses', 'writes'],
+  identity: ['owner_reviewer', 'reviewers', 'team_reviewers', 'policy_source', 'policy_ref', 'policy_maintainers'],
   repositories: ['include'],
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
     'lanes', 'suggestions', 'linked_issues', 'baseline_as_evidence', 'baseline_login', 'max_findings', 'max_words_per_finding', 'max_total_words', 'first_party_paths',
-    'linked_repositories', 'model_floor', 'model_order', 'effort_floor', 'efforts',
+    'linked_repositories', 'mode_by_label', 'label_rules', 'samples', 'sample_above', 'model_floor', 'model_order', 'effort_floor', 'efforts',
   ],
+  'review.label_rules[]': ['paths', 'label'],
   'review.human_review': [
     'max_decision_points', 'max_hunk_decision_points', 'sensitive_paths', 'sensitive_exempt_paths', 'test_paths',
-    'generated_paths', 'cap_approval', 'structure', 'dependency_review',
+    'generated_paths', 'cap_approval', 'structure', 'dependency_review', 'route', 'route_fallback',
   ],
+  'review.human_review.route[]': ['paths', 'signals', 'labels', 'lenses', 'owners'],
   'review.human_review.structure': ['file_line_crossing', 'branch_growth', 'removed_controls'],
   'review.structure': ['max_file_lines', 'max_added_branches_per_function', 'simplify'],
   'review.lanes[]': ['name', 'agent', 'prefix', 'when', 'severity'],
-  'review.lanes[].when': ['min_changed_source_lines', 'paths', 'exclude_kinds', 'signals'],
+  'review.lanes[].when': ['min_changed_source_lines', 'paths', 'exclude_kinds', 'signals', 'labels'],
   'review.lanes[].severity': ['cap', 'escalate'],
   'review.lanes[].severity.escalate': ['to', 'requires'],
   ci: ['gate_checks', 'stuck_after_minutes', 'stuck_after_overrides', 'rerun_signatures', 'builtin_rerun_signatures'],
@@ -238,16 +277,21 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   'runners.gemini': ['command', 'timeout_seconds', 'label', 'env_passthrough'],
   'runners.use': ['challenge', 'agent_authored_challenge'],
   verification: ['enabled', 'command', 'runner', 'family', 'name', 'timeout_seconds', 'drop_threshold', 'env_passthrough'],
-  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'skip', 'relevance'],
-  'queue.skip': ['authors', 'assigned_to', 'author_patterns', 'allow_bots_when_requested', 'drafts', 'approved_at_head_by'],
+  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'claim_ttl_minutes', 'skip', 'relevance', 'wait_for_reviews_from', 'rank'],
+  'queue.rank': ['weights'],
+  'queue.rank.weights': [...RISK_FIGURES],
+  'queue.wait_for_reviews_from': ['logins', 'max_wait_minutes'],
+  'queue.skip': ['authors', 'assigned_to', 'author_patterns', 'allow_bots_when_requested', 'drafts', 'approved_at_head_by', 'reviewed_at_head_by'],
   'queue.skip.approved_at_head_by': ['logins', 'sources'],
+  'queue.skip.reviewed_at_head_by': ['logins', 'teams', 'states', 'sources'],
   'queue.relevance': ['teams', 'min_owned_share', 'ignore_owned_paths', 'paths', 'added_line_patterns', 'authors', 'keywords', 'discover'],
   'queue.relevance.discover': ['updated_within_hours', 'max_pulls'],
   watch: ['workspace', 'interval', 'post', 'lock_port', 'run_repository_commands', 'review_timeout', 'max_attempts_per_head'],
   retention: ['runs_days', 'audit_days'],
   outcomes: ['approval_window_days', 'approval_escape_warn', 'recover_from'],
   evaluate: ['stability_max_calls'],
-  writes: ['github_posting_enabled'],
+  lenses: ['max_selected', 'max_bytes'],
+  writes: ['github_posting_enabled', 'labels_enabled', 'request_reviewers_enabled'],
 };
 
 /**
@@ -323,6 +367,42 @@ function readHumanReview(block: Record<string, unknown> | null, result: LoadedCo
   result.humanReview.structure.removedControls = enabled('removed_controls') ?? result.humanReview.structure.removedControls;
 }
 
+/** An invalid route is reported and dropped; the rest still load, in file order. */
+function readEscalation(block: Record<string, unknown>, result: LoadedConfig): void {
+  const fallback = block['route_fallback'];
+  if (fallback === 'codeowners' || fallback === 'none') result.escalation.fallback = fallback === 'none' ? null : fallback;
+  else if (fallback !== undefined) result.warnings.push('review.human_review.route_fallback must be codeowners or none; using none.');
+  const routes = block['route'];
+  if (routes === undefined) return;
+  if (!Array.isArray(routes)) {
+    result.warnings.push('review.human_review.route must be a list; ignoring it.');
+    return;
+  }
+  const names = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string' && item.trim() !== '');
+  routes.forEach((entry, index) => {
+    const at = `review.human_review.route[${index}]`;
+    const route = section(entry, at, result.warnings);
+    const kinds = ROUTE_KINDS.filter((kind) => route?.[kind] !== undefined);
+    const owners = route?.['owners'];
+    if (kinds.length !== 1) {
+      result.warnings.push(`${at} must name exactly one of ${ROUTE_KINDS.join(', ')}; dropping the route.`);
+      return;
+    }
+    const kind = kinds[0] as RouteKind;
+    const values = route![kind];
+    if (!names(values)) {
+      result.warnings.push(`${at}.${kind} must be a list of names; dropping the route.`);
+    } else if (kind === 'signals' && !values.every((value) => (LANE_SIGNALS as readonly string[]).includes(value))) {
+      result.warnings.push(`${at}.signals must name signals from ${LANE_SIGNALS.join(', ')}; dropping the route.`);
+    } else if (!names(owners) || owners.some((owner) => ownerName(owner) === null)) {
+      result.warnings.push(`${at}.owners must be a list of logins or org/team names; dropping the route.`);
+    } else {
+      result.escalation.route.push({ kind, values, owners: [...new Set(owners.map((owner) => ownerName(owner)!))] });
+    }
+  });
+}
+
 /** Same rule as the human-review limits: a limit must be a whole number above zero. */
 function readStructure(block: Record<string, unknown> | null, result: LoadedConfig): void {
   if (block === null) return;
@@ -351,6 +431,18 @@ function readCostMode(review: Record<string, unknown>, result: LoadedConfig): vo
     const known = MODES.find((candidate) => candidate === mode);
     if (known === undefined) result.warnings.push(`review.mode must be one of ${MODES.join(', ')}; using auto.`);
     else result.costMode.mode = known;
+  }
+
+  const byLabel = review['mode_by_label'];
+  if (byLabel !== undefined) {
+    const block = asRecord(byLabel);
+    if (block === null) result.warnings.push('review.mode_by_label must be a map of label to mode; ignoring it.');
+    for (const [label, value] of Object.entries(block ?? {})) {
+      const known = LABEL_MODES.find((candidate) => candidate === value);
+      if (known === undefined || label.trim() === '') {
+        result.warnings.push(`review.mode_by_label.${label} must be one of ${LABEL_MODES.join(', ')}; ignoring it.`);
+      } else result.modeByLabel.push({ label, mode: known });
+    }
   }
 
   const efforts = review['efforts'];
@@ -470,6 +562,11 @@ function parseLane(entry: unknown, taken: readonly Lane[], path: string, warning
       }
       when.signals = signals as LaneSignal[];
     }
+    const labels = rule['labels'];
+    if (labels !== undefined) {
+      if (!Array.isArray(labels) || !labels.every((label) => typeof label === 'string' && label.trim() !== '')) return 'when.labels must be a list of label names';
+      when.labels = labels as string[];
+    }
   }
 
   const severity: Lane['severity'] = {};
@@ -514,6 +611,28 @@ function readEnvPassthrough(value: unknown, key: string, result: LoadedConfig): 
     else result.warnings.push(`${key}: ${JSON.stringify(entry)} is not a variable name; skipping it.`);
   }
   return names;
+}
+
+/** The modes a label may choose; `auto` is what a label overrides, so it is not one. */
+const LABEL_MODES: readonly Mode[] = ['fast', 'standard', 'thorough'];
+
+/** An invalid rule is reported and dropped; the rest still load. */
+function readLabelRules(value: unknown, result: LoadedConfig): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    result.warnings.push('review.label_rules must be a list; ignoring it.');
+    return;
+  }
+  value.forEach((entry, index) => {
+    const block = section(entry, `review.label_rules[${index}]`, result.warnings);
+    const paths = block?.['paths'];
+    const label = block?.['label'];
+    if (!Array.isArray(paths) || paths.length === 0 || !paths.every((path) => typeof path === 'string' && path.length > 0)) {
+      result.warnings.push(`review.label_rules[${index}]: paths must be a list of globs; dropping the rule.`);
+    } else if (typeof label !== 'string' || label.trim() === '') {
+      result.warnings.push(`review.label_rules[${index}]: label must be a label name; dropping the rule.`);
+    } else result.labelRules.push({ paths: paths as string[], label });
+  });
 }
 
 /** An invalid lane is reported and dropped; the rest still load. */
@@ -711,8 +830,8 @@ function readRunners(value: unknown, result: LoadedConfig): void {
 export const CONFIG_SOURCES = ['flag', 'env', 'checkout', 'base', 'default'] as const;
 export type ConfigSourceKind = (typeof CONFIG_SOURCES)[number];
 const OPERATOR_SOURCES: readonly ConfigSourceKind[] = ['flag', 'env'];
-/** The model floor is also read from a base commit: that is trusted, just not the operator's own (docs/adr/0043). */
-const FLOOR_SOURCES: readonly ConfigSourceKind[] = ['flag', 'env', 'base'];
+/** Where a pull request cannot have written the file: the operator's own, or its base commit. The model floor (docs/adr/0043) and the policy source (docs/adr/0049) are read only from these. */
+const TRUSTED_SOURCES: readonly ConfigSourceKind[] = ['flag', 'env', 'base'];
 
 /**
  * The source of an absolute REVIEW_VOICE_CONFIG: the operator's own
@@ -876,6 +995,32 @@ function readVerdictPolicy(block: Record<string, unknown> | null, result: Loaded
 const TEAM = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
+ * `queue.rank.weights` (#593 part c): one number of zero or more per figure.
+ * A bad value keeps that figure's default and says so; weights that are all
+ * zero would rank nothing, so the defaults stand in for them.
+ */
+function readRiskWeights(value: unknown, warnings: string[]): RiskWeights {
+  const weights = { ...DEFAULT_RISK_WEIGHTS };
+  if (value === undefined) return weights;
+  const block = section(value, 'queue.rank.weights', warnings);
+  if (block === null) {
+    warnings.push('queue.rank.weights must be a mapping of figures to numbers; using the default weights.');
+    return weights;
+  }
+  for (const figure of RISK_FIGURES) {
+    const weight = block[figure];
+    if (weight === undefined) continue;
+    if (typeof weight === 'number' && Number.isFinite(weight) && weight >= 0) weights[figure] = weight;
+    else warnings.push(`queue.rank.weights.${figure} must be a number of zero or more; using ${DEFAULT_RISK_WEIGHTS[figure]}.`);
+  }
+  if (RISK_FIGURES.every((figure) => weights[figure] === 0)) {
+    warnings.push('queue.rank.weights are all zero; using the default weights.');
+    return { ...DEFAULT_RISK_WEIGHTS };
+  }
+  return weights;
+}
+
+/**
  * The `queue:` block. A value of the wrong shape keeps the default and says
  * so; a bad entry in a list is dropped and named.
  */
@@ -935,8 +1080,31 @@ function readQueue(block: Record<string, unknown> | null, result: LoadedConfig):
   }
   queue.maxPerPass = wholeAboveZero('max_per_pass') ?? queue.maxPerPass;
   queue.followUpDays = wholeAboveZero('follow_up_days') ?? queue.followUpDays;
+  const claimTtl = wholeAboveZero('claim_ttl_minutes');
+  if (claimTtl !== undefined) queue.claimTtlMinutes = claimTtl;
 
   readQueueRelevance(block['relevance'], queue, result);
+
+  if (block['wait_for_reviews_from'] !== undefined) {
+    const wait = section(block['wait_for_reviews_from'], 'queue.wait_for_reviews_from', result.warnings);
+    const waitLogins = wait === null ? [] : (logins(wait['logins'], 'wait_for_reviews_from.logins') ?? []);
+    const minutes = wait?.['max_wait_minutes'];
+    const valid = typeof minutes === 'number' && Number.isInteger(minutes) && minutes > 0;
+    if (waitLogins.length === 0) {
+      result.warnings.push('queue.wait_for_reviews_from must be a mapping with at least one login; ignoring it.');
+    } else {
+      if (minutes !== undefined && !valid) {
+        result.warnings.push(`queue.wait_for_reviews_from.max_wait_minutes must be a whole number above zero; using ${DEFAULT_MAX_WAIT_MINUTES}.`);
+      }
+      queue.waitForReviewsFrom = { logins: waitLogins, maxWaitMinutes: valid ? minutes : DEFAULT_MAX_WAIT_MINUTES };
+    }
+  }
+
+  if (block['rank'] !== undefined) {
+    const rank = section(block['rank'], 'queue.rank', result.warnings);
+    if (rank === null) result.warnings.push('queue.rank must be a mapping; ignoring it, so the queue stays oldest first.');
+    else queue.rank = { weights: readRiskWeights(rank['weights'], result.warnings) };
+  }
 
   if (block['skip'] === undefined) return;
   const skip = section(block['skip'], 'queue.skip', result.warnings);
@@ -970,6 +1138,34 @@ function readQueue(block: Record<string, unknown> | null, result: LoadedConfig):
       queue.skip.approvedAtHeadBy = {
         logins: logins(approved['logins'], 'skip.approved_at_head_by.logins') ?? [],
         sources: sourceList(approved['sources'], 'skip.approved_at_head_by.sources') ?? queue.skip.approvedAtHeadBy.sources,
+      };
+    }
+  }
+
+  if (skip['reviewed_at_head_by'] !== undefined) {
+    const reviewed = section(skip['reviewed_at_head_by'], 'queue.skip.reviewed_at_head_by', result.warnings);
+    if (reviewed === null) {
+      result.warnings.push('queue.skip.reviewed_at_head_by must be a mapping; ignoring it.');
+    } else {
+      const teamList: string[] = [];
+      for (const entry of list(reviewed['teams'], 'skip.reviewed_at_head_by.teams') ?? []) {
+        if (typeof entry === 'string' && TEAM.test(entry)) teamList.push(entry);
+        else result.warnings.push(`queue.skip.reviewed_at_head_by.teams: ${JSON.stringify(entry)} is not org/team-slug; skipping it.`);
+      }
+      let states: ReviewState[] | undefined;
+      const stateList = list(reviewed['states'], 'skip.reviewed_at_head_by.states');
+      if (stateList !== undefined) {
+        states = [];
+        for (const entry of stateList) {
+          if (typeof entry === 'string' && (REVIEW_STATES as readonly string[]).includes(entry)) states.push(entry as ReviewState);
+          else result.warnings.push(`queue.skip.reviewed_at_head_by.states: ${JSON.stringify(entry)} is not one of ${REVIEW_STATES.join(', ')}; skipping it.`);
+        }
+      }
+      queue.skip.reviewedAtHeadBy = {
+        logins: logins(reviewed['logins'], 'skip.reviewed_at_head_by.logins') ?? [],
+        teams: teamList,
+        states: states ?? [...REVIEW_STATES],
+        sources: sourceList(reviewed['sources'], 'skip.reviewed_at_head_by.sources') ?? ['team'],
       };
     }
   }
@@ -1173,6 +1369,12 @@ function readOutcomes(block: Record<string, unknown> | null, result: LoadedConfi
 }
 
 export const DEFAULT_STABILITY_MAX_CALLS = 200;
+/**
+ * `review.samples`: each sample is one more diff-lane call, so the ceiling bounds what one review can spend.
+ * shortcut: off (1) by default until the owner turns it on (#597 asks for 2), when the thorough-mode test fixtures get a second analyst answer.
+ */
+export const DEFAULT_SAMPLES = 1;
+const MAX_SAMPLES = 5;
 
 /** `evaluate:` (#484). A bad value warns and keeps the default. */
 function readEvaluate(block: Record<string, unknown> | null, result: LoadedConfig): void {
@@ -1184,6 +1386,20 @@ function readEvaluate(block: Record<string, unknown> | null, result: LoadedConfi
   if (cap === undefined) return;
   if (typeof cap === 'number' && Number.isInteger(cap) && cap > 0) result.evaluate.stabilityMaxCalls = cap;
   else result.warnings.push(`evaluate.stability_max_calls must be a whole number above zero; using ${DEFAULT_STABILITY_MAX_CALLS}.`);
+}
+
+/** `lenses:` (docs/adr/0044). A bad value warns and keeps the default. */
+function readLenses(block: Record<string, unknown> | null, result: LoadedConfig): void {
+  if (block === null) {
+    result.warnings.push('lenses must be a mapping; using the defaults.');
+    return;
+  }
+  for (const [key, field, fallback] of [['max_selected', 'maxLenses', DEFAULT_MAX_LENSES], ['max_bytes', 'maxBytes', DEFAULT_MAX_LENS_BYTES]] as const) {
+    const value = block[key];
+    if (value === undefined) continue;
+    if (typeof value === 'number' && Number.isInteger(value) && value > 0) result.lenses[field] = value;
+    else result.warnings.push(`lenses.${key} must be a whole number above zero; using ${fallback}.`);
+  }
 }
 
 function contentHash(text: string): string {
@@ -1242,40 +1458,91 @@ function approvedPolicyLayers(db: Database, warnings: string[]): { layers: Polic
   const versions: PolicyVersionRef[] = [];
   for (const row of activePolicyRows(db)) {
     versions.push({ scopeType: row.scopeType, scopeKey: row.scopeKey, policyId: row.policyId, version: row.version });
-    const label = `approved policy version ${row.version}`;
-    try {
-      const doc = asRecord(parseYaml(row.contentYaml));
-      if (doc === null) {
-        warnings.push(`${label} is empty; ignoring it.`);
-        continue;
-      }
-      const read = readSuppressions(doc['suppressions'], row.version);
-      for (const warning of read.warnings) warnings.push(`${label}: ${warning}`);
-      const isPath = row.scopeType === 'path';
-      // A path policy applies inside its scope and nowhere else, so every
-      // suppression in it carries the scope's glob, whatever the row says: a
-      // suppression with no glob would otherwise reach everywhere, and one with
-      // a wider glob would reach past the directory the owner approved it for.
-      const suppressions = isPath
-        ? read.suppressions.map((suppression) => {
-            if (suppression.glob !== null && suppression.glob !== row.scopeKey) {
-              warnings.push(`${label}: suppression ${suppression.ruleId} names glob ${suppression.glob}; the policy's scope ${row.scopeKey} applies.`);
-            }
-            return { ...suppression, glob: row.scopeKey };
-          })
-        : read.suppressions;
-      layers.push({
-        scope: { type: isPath ? 'path' : 'global', key: row.scopeKey },
-        source: `${label} (policies table)`,
-        requiresApproval: false,
-        suppressedPatterns: asStringArray(doc['suppressed_patterns']),
-        suppressions,
-      });
-    } catch (error) {
-      warnings.push(`${label} could not be parsed: ${String(error)}`);
-    }
+    const layer = approvedLayer(row.contentYaml, row.scopeType, row.scopeKey, row.version, `approved policy version ${row.version}`, '(policies table)', warnings);
+    if (layer !== null) layers.push(layer);
   }
   return { layers, versions };
+}
+
+/**
+ * One approved policy document as a layer. A row that will not parse is
+ * skipped with a warning and suppresses nothing, which is the safe direction:
+ * a suppression is preference, so losing one never hides a breach.
+ */
+function approvedLayer(contentYaml: string, scopeType: string, scopeKey: string, version: number | null, label: string, where: string, warnings: string[]): PolicyLayer | null {
+  try {
+    const doc = asRecord(parseYaml(contentYaml));
+    if (doc === null) {
+      warnings.push(`${label} is empty; ignoring it.`);
+      return null;
+    }
+    const read = readSuppressions(doc['suppressions'], version);
+    for (const warning of read.warnings) warnings.push(`${label}: ${warning}`);
+    const isPath = scopeType === 'path';
+    // A path policy applies inside its scope and nowhere else, so every
+    // suppression in it carries the scope's glob, whatever the row says: a
+    // suppression with no glob would otherwise reach everywhere, and one with
+    // a wider glob would reach past the directory the owner approved it for.
+    const suppressions = isPath
+      ? read.suppressions.map((suppression) => {
+          if (suppression.glob !== null && suppression.glob !== scopeKey) {
+            warnings.push(`${label}: suppression ${suppression.ruleId} names glob ${suppression.glob}; the policy's scope ${scopeKey} applies.`);
+          }
+          return { ...suppression, glob: scopeKey };
+        })
+      : read.suppressions;
+    return {
+      scope: { type: isPath ? 'path' : 'global', key: scopeKey },
+      source: `${label} ${where}`,
+      requiresApproval: false,
+      suppressedPatterns: asStringArray(doc['suppressed_patterns']),
+      suppressions,
+    };
+  } catch (error) {
+    warnings.push(`${label} could not be parsed: ${String(error)}`);
+    return null;
+  }
+}
+
+/**
+ * The policy repository's `policies/*.yaml` at the last approved commit, as
+ * layers (docs/adr/0049). A merged, maintainer-approved file needs no local
+ * approval, but a suppression of an exempt category is dropped here, as
+ * `score` would ignore it, so the policy repository cannot say otherwise.
+ */
+function policySourceLayers(source: PolicySource, warnings: string[]): { layers: PolicyLayer[]; versions: PolicyVersionRef[] } {
+  const snapshot = readSnapshot(source.repository);
+  if (snapshot === null) {
+    warnings.push(`identity.policy_source is ${source.repository}, but no approved commit of it has been fetched; run \`review-voice policy fetch\`. No team policy applies.`);
+    return { layers: [], versions: [] };
+  }
+  if (source.ref !== null && snapshot.ref !== source.ref) {
+    warnings.push(`The fetched policies of ${source.repository} are at ${snapshot.ref}, not identity.policy_ref ${source.ref}; run \`review-voice policy fetch\`. No team policy applies.`);
+    return { layers: [], versions: [] };
+  }
+  const layers: PolicyLayer[] = [];
+  for (const file of snapshot.files.filter((path) => /^policies\/[^/]+\.ya?ml$/.test(path))) {
+    const label = `${source.repository}@${snapshot.sha.slice(0, 7)}:${file}`;
+    let text: string;
+    let scope: Record<string, unknown> | null;
+    try {
+      text = readFileSync(join(snapshot.root, file), 'utf8');
+      scope = asRecord(asRecord(parseYaml(text))?.['scope']);
+    } catch (error) {
+      warnings.push(`${label} could not be read: ${String(error)}`);
+      continue;
+    }
+    const type = scope?.['type'] === 'path' && typeof scope['key'] === 'string' ? 'path' : 'global';
+    const layer = approvedLayer(text, type, type === 'path' ? (scope!['key'] as string) : 'team', null, label, '(policy repository)', warnings);
+    if (layer === null) continue;
+    layer.suppressions = (layer.suppressions ?? []).filter((suppression) => {
+      if (!isSuppressionExempt(categoryOfRuleId(suppression.ruleId))) return true;
+      warnings.push(`${label}: suppression ${suppression.ruleId} is of an exempt category (security, authorization, authentication, data integrity, trust boundary); ignoring it.`);
+      return false;
+    });
+    layers.push(layer);
+  }
+  return { layers, versions: [{ scopeType: 'policy_source', scopeKey: `${source.repository}@${snapshot.ref}`, policyId: snapshot.sha, version: snapshot.pull }] };
 }
 
 /** The plugin root holds `.claude-plugin/plugin.json`; src/ and dist/ sit at different depths below it. */
@@ -1373,6 +1640,50 @@ function readReviewers(identity: Record<string, unknown> | null, result: LoadedC
   result.reviewers = listed;
 }
 
+/** `identity.team_reviewers` (docs/adr/0048): a list of logins, or a warning and none. */
+function readTeamReviewers(identity: Record<string, unknown> | null, result: LoadedConfig): void {
+  const raw = identity?.['team_reviewers'];
+  if (raw === undefined) return;
+  if (!Array.isArray(raw) || !raw.every((entry) => typeof entry === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(entry))) {
+    result.warnings.push('identity.team_reviewers must be a list of GitHub logins; ignoring it.');
+    return;
+  }
+  result.teamReviewers = [...new Set(raw as string[])];
+}
+
+const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9._-]+$/;
+const MAINTAINER = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
+
+/**
+ * The team policy repository (docs/adr/0049). Like `runners:` it says who
+ * decides what the review is held to, so a pull request's own configuration
+ * cannot name it: it is read from the base commit, --config or the Action's
+ * input, and anywhere else ignored with a warning.
+ */
+function readPolicySource(identity: Record<string, unknown> | null, result: LoadedConfig, trusted: boolean): void {
+  const repository = identity?.['policy_source'];
+  const ref = identity?.['policy_ref'];
+  const maintainers = identity?.['policy_maintainers'];
+  if (repository === undefined && ref === undefined && maintainers === undefined) return;
+  if (!trusted) {
+    result.warnings.push('identity.policy_source is read only from a trusted configuration (the base commit, --config or the Action input); ignoring it here.');
+    return;
+  }
+  if (typeof repository !== 'string' || !REPOSITORY.test(repository) || repository.split('/').some((part) => part === '.' || part === '..')) {
+    result.warnings.push('identity.policy_source must be owner/repo; ignoring the policy repository.');
+    return;
+  }
+  if (ref !== undefined && (typeof ref !== 'string' || !/^[A-Za-z0-9._/-]{1,200}$/.test(ref) || ref.includes('..'))) {
+    result.warnings.push('identity.policy_ref must be a branch, tag or commit; ignoring the policy repository.');
+    return;
+  }
+  if (!Array.isArray(maintainers) || maintainers.length === 0 || !maintainers.every((entry) => typeof entry === 'string' && MAINTAINER.test(entry))) {
+    result.warnings.push('identity.policy_maintainers must list logins or org/team slugs; ignoring the policy repository, as nobody could approve it.');
+    return;
+  }
+  result.policySource = { repository, ref: typeof ref === 'string' ? ref : null, maintainers: [...new Set(maintainers as string[])] };
+}
+
 /**
  * `REVIEW_VOICE_CONFIG`, when it is an absolute path, else the repository's
  * own. `watch` sets it for the review it starts in a clone, so the clone's
@@ -1395,10 +1706,11 @@ export function configFileSource(repositoryRoot: string, warnings: string[] = []
 /**
  * Reads a parsed config document into `result`. Split from `loadConfig` so a
  * test can see every key it reads (issue 318). `honourRunners` is whether
- * the file the document came from has an operator source; `trustedFloor`
- * whether it is trusted for the model floor, which a base commit also is.
+ * the file the document came from has an operator source; `trusted` whether
+ * it is trusted configuration at all, which a base commit also is: the model
+ * floor (docs/adr/0043) and the policy source (docs/adr/0049) are read only then.
  */
-export function readConfigDocument(value: unknown, repositoryRoot: string, result: LoadedConfig, honourRunners: boolean, trustedFloor = honourRunners): void {
+export function readConfigDocument(value: unknown, repositoryRoot: string, result: LoadedConfig, honourRunners: boolean, trusted = honourRunners): void {
   const doc = section(value, '', result.warnings);
   if (doc === null) return;
   const identity = section(doc['identity'], 'identity', result.warnings);
@@ -1406,6 +1718,8 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     result.ownerReviewer = identity['owner_reviewer'];
   }
   readReviewers(identity, result);
+  readTeamReviewers(identity, result);
+  readPolicySource(identity, result, trusted);
   const repositories = section(doc['repositories'], 'repositories', result.warnings);
   for (const entry of asStringArray(repositories?.['include'])) {
     const problem = allowlistEntryProblem(entry);
@@ -1420,6 +1734,7 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
   if (doc['retention'] !== undefined) readRetention(section(doc['retention'], 'retention', result.warnings), result);
   if (doc['outcomes'] !== undefined) readOutcomes(section(doc['outcomes'], 'outcomes', result.warnings), result);
   if (doc['evaluate'] !== undefined) readEvaluate(section(doc['evaluate'], 'evaluate', result.warnings), result);
+  if (doc['lenses'] !== undefined) readLenses(section(doc['lenses'], 'lenses', result.warnings), result);
 
   const staticEvidence = section(doc['static_evidence'], 'static_evidence', result.warnings);
   if (staticEvidence !== null) {
@@ -1455,6 +1770,12 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
 
   const writes = section(doc['writes'], 'writes', result.warnings);
   result.postingEnabled = writes?.['github_posting_enabled'] === true;
+  const labelsEnabled = writes?.['labels_enabled'];
+  if (typeof labelsEnabled === 'boolean') result.labelsEnabled = labelsEnabled;
+  else if (labelsEnabled !== undefined) result.warnings.push('writes.labels_enabled must be true or false; using false.');
+  const requestReviewers = writes?.['request_reviewers_enabled'];
+  if (typeof requestReviewers === 'boolean') result.requestReviewersEnabled = requestReviewers;
+  else if (requestReviewers !== undefined) result.warnings.push('writes.request_reviewers_enabled must be true or false; using false.');
 
   const ci = section(doc['ci'], 'ci', result.warnings);
   const gateChecks = Array.isArray(ci?.['gate_checks']) ? (ci['gate_checks'] as unknown[]) : [];
@@ -1553,12 +1874,21 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
   const review = section(doc['review'], 'review', result.warnings);
   if (review !== null) {
     // The user's own config is trusted: they wrote it, in their checkout.
-    readHumanReview(section(review['human_review'], 'review.human_review', result.warnings), result);
+    const humanReview = section(review['human_review'], 'review.human_review', result.warnings);
+    readHumanReview(humanReview, result);
+    if (humanReview !== null) readEscalation(humanReview, result);
     readStructure(section(review['structure'], 'review.structure', result.warnings), result);
     readCostMode(review, result);
-    readFloor(review, result, trustedFloor);
+    const samples = review['samples'];
+    if (typeof samples === 'number' && Number.isInteger(samples) && samples >= 1 && samples <= MAX_SAMPLES) result.samples = samples;
+    else if (samples !== undefined) result.warnings.push(`review.samples must be a whole number from 1 to ${MAX_SAMPLES}; using ${DEFAULT_SAMPLES}.`);
+    const sampleAbove = review['sample_above'];
+    if (typeof sampleAbove === 'number' && sampleAbove > 0 && sampleAbove <= 1) result.sampleAbove = sampleAbove;
+    else if (sampleAbove !== undefined) result.warnings.push('review.sample_above must be a risk score above 0 and at most 1; ignoring it, so only thorough samples.');
+    readFloor(review, result, trusted);
     readThresholds(review, result);
     readLanes(review['lanes'], result);
+    readLabelRules(review['label_rules'], result);
     // On the verdict policy, as cap_approval is, so verdict, post and the
     // watcher read it without plumbing of their own (docs/adr/0033).
     const suggestions = review['suggestions'];
@@ -1644,6 +1974,8 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
   const result: LoadedConfig = {
     ownerReviewer: null,
     reviewers: [],
+    teamReviewers: [],
+    policySource: null,
     postingEnabled: false,
     ciGateChecks: [],
     ciRules: {},
@@ -1653,6 +1985,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     retention: { ...DEFAULT_RETENTION },
     outcomes: { ...DEFAULT_OUTCOMES, recoverFrom: [...DEFAULT_OUTCOMES.recoverFrom] },
     evaluate: { stabilityMaxCalls: DEFAULT_STABILITY_MAX_CALLS },
+    lenses: { maxLenses: DEFAULT_MAX_LENSES, maxBytes: DEFAULT_MAX_LENS_BYTES },
     staticEvidence: { enabled: false, commands: [], envPassthrough: [] },
     reproduction: defaultReproduction(),
     runners: { external: {}, use: { challenge: 'claude', agentAuthoredChallenge: null } },
@@ -1667,6 +2000,13 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     },
     structure: { ...DEFAULT_STRUCTURE },
     costMode: { mode: 'auto', models: {} },
+    modeByLabel: [],
+    labelRules: [],
+    labelsEnabled: false,
+    escalation: { route: [], fallback: null },
+    requestReviewersEnabled: false,
+    samples: DEFAULT_SAMPLES,
+    sampleAbove: null,
     efforts: {},
     floor: { models: {}, order: DEFAULT_MODEL_ORDER, effort: null },
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
@@ -1688,13 +2028,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
   const configPath = chosen.path;
   if (existsSync(configPath)) {
     try {
-      readConfigDocument(
-        parseYaml(readFileSync(configPath, 'utf8')),
-        repositoryRoot,
-        result,
-        OPERATOR_SOURCES.includes(chosen.source),
-        FLOOR_SOURCES.includes(chosen.source),
-      );
+      readConfigDocument(parseYaml(readFileSync(configPath, 'utf8')), repositoryRoot, result, OPERATOR_SOURCES.includes(chosen.source), TRUSTED_SOURCES.includes(chosen.source));
     } catch (error) {
       // A read that stops partway may have turned posting on without reaching the
       // verdict and review rules that cap it, so a half-read document posts nothing.
@@ -1706,7 +2040,10 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
   // Broadest to narrowest, so `context` reads in the order the layers narrow:
   // the baseline, then the owner's approved policies, then the repository's own
   // config, which was pushed first and is therefore still last.
-  const approved = db === undefined ? null : approvedPolicyLayers(db, result.warnings);
+  // In team mode the policy repository's merged policies stand where the owner's
+  // locally approved ones would: approval there is a maintainer's review (docs/adr/0049).
+  const approved =
+    db === undefined ? null : result.policySource === null ? approvedPolicyLayers(db, result.warnings) : policySourceLayers(result.policySource, result.warnings);
   if (approved !== null) {
     result.layers.unshift(...approved.layers);
     result.activePolicyVersions = approved.versions;
