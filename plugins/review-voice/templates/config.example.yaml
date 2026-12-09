@@ -67,6 +67,15 @@ review:
   # Also read the issues the description closes (`Closes #12`; same repository,
   # at most five). A quote from an issue is checked like one from the description.
   linked_issues: false
+  # Pass another bot reviewer's open inline comments on changed lines to the
+  # verifier as untrusted candidates, never as findings (#598). Each is
+  # verified, challenged and scored like any candidate, and a confirmed one
+  # posts as Review Voice's own unless someone else on the thread said it too.
+  # Needs baseline_login; without it nothing is added and a warning says so.
+  baseline_as_evidence: false
+  # The bot whose comments baseline_as_evidence adds, e.g. coderabbitai[bot]
+  # (with [bot], only that bot matches; without it, either form does).
+  # baseline_login: coderabbitai[bot]
   # Paths that are this repository's own code although a directory in them
   # has a name that dependency directories use (vendor, third_party,
   # node_modules). Globs, as for sensitive_paths, e.g. "packages/vendor/**".
@@ -84,6 +93,29 @@ review:
   # challenge, edit. Defaults are sonnet, or opus where the mode calls for it.
   # models:
   #   verify: opus
+  # The `claude --effort` level per stage (low, medium, high, xhigh, max), the
+  # same keys and fallback as `models`. Unset by default: a stage without one
+  # runs at the runner default and no --effort is passed. A configured external
+  # runner (runners:) gets none. Read from any config, as `models` is.
+  # efforts:
+  #   verify: high
+  # The weakest model each stage may run on (docs/adr/0043). `plan` refuses a
+  # stage below its floor with exit 2 and names it; it never raises the model,
+  # so a stage floored above the mode's default needs a `models` entry too
+  # (standard mode verifies and challenges a minor finding on sonnet).
+  # Keys: default, then the `models` keys. `model_order` ranks models lowest
+  # first; a full id ranks by the family word it contains (claude-sonnet-4-5 is
+  # a sonnet), and a model it does not rank is refused while a floor is set.
+  # `effort_floor` (low, medium, high, xhigh, max) refuses a stage whose
+  # `efforts` level is below it, or that sets none: the runner default is not
+  # known, so with a floor every stage needs an `efforts` entry. All three are
+  # read only from --config, an absolute REVIEW_VOICE_CONFIG or the base
+  # commit, never a checkout, which warns and ignores them.
+  # model_floor:
+  #   default: sonnet
+  #   verify: opus
+  # model_order: [haiku, sonnet, opus]
+  # effort_floor: medium
   # Extra analyst lanes beside the built-in diff lane, which always runs and
   # cannot be redefined (docs/adr/0023). `agent` names a file under agents/.
   # Every candidate_id from a lane starts with its `prefix` (lower-case letters

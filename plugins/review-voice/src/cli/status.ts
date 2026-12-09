@@ -1,7 +1,7 @@
 import { openDatabase, type Database } from '../store/db.ts';
 import { databasePath, dataDirectory } from '../store/paths.ts';
 import { latestRun, runDetail, describeOrigin } from '../store/runs.ts';
-import { feedbackTotals, unlabelledFindings } from '../store/feedback.ts';
+import { feedbackTotals, labelledFindings, unlabelledFindings } from '../store/feedback.ts';
 import { loadConfig } from '../policy/load.ts';
 import { repositoryRoot } from '../diff/acquire.ts';
 import { scaledRepositoryShare } from '../corpus/select.ts';
@@ -56,6 +56,11 @@ export function statusCommand(): number {
         (totals.other > 0 ? `, ${totals.other} other` : ''),
     );
     const unlabelled = unlabelledFindings(db);
+    // The manual labels and the strong outcomes side by side (#599), so the gap
+    // between what GitHub settled and what the owner labelled is visible daily.
+    console.log(`labels           ${labelledFindings(db)} labelled, ${unlabelled} unlabelled`);
+    const strong = postedStats(db);
+    console.log(`strong outcomes  ${strong.fixed} fixed, ${strong.dismissed} dismissed (posted findings, docs/adr/0029)`);
     console.log(
       `owner precision  ${
         totals.ownerPrecision === null

@@ -139,6 +139,7 @@ function claudeArguments(spec: AgentSpec, addDirs: string[], env: NodeJS.Process
     agentFile(spec.name),
     '--model',
     spec.model,
+    ...(spec.effort === undefined ? [] : ['--effort', spec.effort]),
     // An empty value is how claude disables every built-in tool; leaving the
     // flag out would grant the default set.
     '--tools',

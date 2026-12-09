@@ -18,6 +18,7 @@ import { suggestedPatchOf, type SuggestedPatch } from '../scoring/score.ts';
 import { redact } from '../redact/redact.ts';
 import { terminalSafe } from '../terminal.ts';
 import type { EvidenceSignal } from '../evidence/types.ts';
+import type { Effort } from '../review/plan.ts';
 import type { ReproductionRecord, ReproductionRun } from '../evidence/reproduce.ts';
 import { flatten, MACHINE_PATH } from '../publish/evidence-block.ts';
 import { FAMILIES, type Family } from '../agents/types.ts';
@@ -223,8 +224,8 @@ export function heldBelowConfidenceGate(entry: HeldFinding): boolean {
 }
 
 /**
- * A raw entry from check-candidates `droppedAsRepeat`, score `belowGate` or score
- * `rejected`, as a held entry (#467). Anything else, including an entry already
+ * A raw entry from check-candidates `droppedAsRepeat`, score `belowGate`, `repeats` (#586)
+ * or `rejected`, as a held entry (#467). Anything else, including an entry already
  * in held shape, passes through unchanged, so `heldProblem` still refuses it.
  */
 export function normaliseHeld(entry: unknown): unknown {
@@ -235,7 +236,7 @@ export function normaliseHeld(entry: unknown): unknown {
   let mapped: { verdict: HeldVerdict; source: string; reason: string | null } | null = null;
   // A repeat of a review-body or conversation comment has commentPath null (#467).
   if ('commentPath' in e && (e['commentPath'] === null || typeof e['commentPath'] === 'string') && typeof e['author'] === 'string') {
-    mapped = { verdict: 'repeat', source: 'check-candidates', reason: str(e['reason']) };
+    mapped = { verdict: 'repeat', source: e['gate'] === 'repeat' ? 'verifier' : 'check-candidates', reason: str(e['reason']) };
   } else if (typeof e['gate'] === 'string' && e['eligible'] === undefined) {
     // A full score breakdown also carries `gate` since #485; only a belowGate entry has no `eligible`.
     const score = e['finalScore'] ?? e['technicalConfidence'];
@@ -1040,6 +1041,8 @@ export interface StageTiming {
   model?: string | undefined;
   /** One model per agent call, in order: the challenge stage picks one per finding. */
   models?: string[] | undefined;
+  /** The `claude --effort` level the stage ran at; absent when none was set, so the runner default (docs/adr/0043). */
+  effort?: Effort | undefined;
   costUsd?: number | undefined;
   /** The model family the stage ran on; `claude` unless a configured runner ran it. */
   family?: Family | undefined;

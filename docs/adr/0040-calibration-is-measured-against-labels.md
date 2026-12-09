@@ -47,3 +47,16 @@ Neither reads the network, calls a model, or writes the store.**
 - The first cut buys no stability measurement: re-verification was left
   out on purpose (#481), so a confidence that moves between runs is still
   invisible here.
+
+## Amendment - 2026-12-09 (owner labels gate a release, #599)
+
+Owner labels from `/review-voice:feedback` (keep, rewrite and dismiss, not the
+calibration labels above) are cheaper to record: a one-key answer after a
+review, or `feedback --quick`, writes them through the same `recordFeedback`.
+`evaluate --gate-against <previous.json>` compares `owner_accepted_precision`
+with the previous release's committed record in `docs/evaluation/` and exits 1
+when it fell by more than 5 points. It is inert below 50 labels on either side
+or with no previous record, because a smaller sample moves by more than the
+gate allows on noise. The release workflow runs it on the committed records,
+since CI has no store. The calibration report, its labels and its sampling are
+unchanged.

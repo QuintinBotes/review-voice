@@ -77,3 +77,12 @@ nothing in `fast` or `standard` changes. Under `REVIEW_VOICE_NO_COMMANDS=1` the
 driver skips the stage with a note, as it does the second pass. The floors are
 unchanged, and the stage never turns the verifier, the challenge or the posting
 guards off.
+
+## Amendment - 2026-12-09
+
+A stage may have a model floor
+([0043](0043-a-model-floor-is-refused-never-raised.md)).
+`review.model_floor` names the weakest model each stage may run on, ranked by
+`review.model_order`, and `plan` refuses a stage below it with exit 2 and the
+stage named instead of raising the model. The keys are read only from trusted
+configuration, never a checkout. With no floor set, the plan is unchanged.

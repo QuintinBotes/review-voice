@@ -1372,6 +1372,12 @@ stray directory and another project's notes took the reviewed count from 11 to
   This also assigns the positional ids `/review-voice:feedback` needs. Do not
   print the ids.
 
+  Once it is recorded with at least one finding, print one last line:
+  `Label (one key per finding, in order): k keep, d dismiss, r rewrite, s skip`.
+  When the person answers with keys, record them as `/review-voice:feedback`
+  says under "One-key labels" (the first key is `rv_01`, the next `rv_02`).
+  No answer records nothing (#599).
+
   `record` checks stdin against the same contract and exits 2, recording
   nothing, when it is not a validated review. Pipe exactly what passed.
 - Exit 1: it printed one violation per line. Send **all** of them back to the
@@ -1445,7 +1451,8 @@ heads by hand.
 
 No greeting. No summary. No praise. No description of the process or of how
 many files you looked at. No markdown headings. No commentary after the
-findings, except the `(not posted)` lists from step 6 when they are not empty. If you have nothing that clears the
+findings, except the `(not posted)` lists from step 6 when they are not empty
+and the one label line from step 6. If you have nothing that clears the
 bar, the entire output is:
 
 ```

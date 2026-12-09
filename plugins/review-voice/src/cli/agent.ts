@@ -1,7 +1,18 @@
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { AgentSpecError, readAgentTools, runAgent, runnerTools, schemaForRunner } from '../agents/runner.ts';
-import { readStdin, numericFlag, flag } from './shared.ts';
+import { belowEffortFloor, belowFloor, EFFORTS, type ModelKey } from '../review/plan.ts';
+import { readStdin, numericFlag, flag, repositoryConfig } from './shared.ts';
+
+/** The `review.models` key each review agent runs under; every other agent is a lane's (docs/adr/0043). */
+const AGENT_KEYS: Readonly<Record<string, ModelKey>> = {
+  'intent-extractor': 'intent',
+  'diff-analyst': 'analyst',
+  'evidence-verifier': 'verify',
+  'tie-breaker': 'tie-break',
+  challenger: 'challenge',
+  'concise-editor': 'edit',
+};
 
 /**
  * Runs one agent through the runner (docs/adr/0021): the prompt on stdin, the
@@ -14,6 +25,24 @@ export async function agentCommand(argv: string[]): Promise<number> {
   const schemaPath = flag(argv, '--schema');
   if (name === null || model === null || schemaPath === null) {
     console.error('agent needs --name <agent>, --model <model> and --schema <file.json>.');
+    return 2;
+  }
+  const effortFlag = flag(argv, '--effort');
+  const effort = EFFORTS.find((level) => level === effortFlag);
+  if (argv.includes('--effort') && effort === undefined) {
+    console.error(`--effort takes one of ${EFFORTS.join(', ')}.`);
+    return 2;
+  }
+  const config = repositoryConfig();
+  const key = AGENT_KEYS[name] ?? 'lanes';
+  const below = config === null ? null : belowFloor(config.floor, key, model);
+  if (below !== null) {
+    console.error(`agent: refused, stage ${key}: ${below}. Change review.model_floor in the trusted configuration to run it.`);
+    return 2;
+  }
+  const lowEffort = config === null ? null : belowEffortFloor(config.floor.effort, effort);
+  if (lowEffort !== null) {
+    console.error(`agent: refused, stage ${key}: ${lowEffort}. Pass --effort at or above it, or change review.effort_floor in the trusted configuration.`);
     return 2;
   }
   let tools: string[];
@@ -68,7 +97,7 @@ export async function agentCommand(argv: string[]): Promise<number> {
 
   const prompt = readStdin();
   const result = await runAgent(
-    { name, model, tools, schema, schemaDir, ...(timeout > 0 ? { timeoutMs: timeout * 1000 } : {}) },
+    { name, model, ...(effort === undefined ? {} : { effort }), tools, schema, schemaDir, ...(timeout > 0 ? { timeoutMs: timeout * 1000 } : {}) },
     prompt,
     cwd,
   );

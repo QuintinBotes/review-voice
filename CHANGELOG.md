@@ -112,6 +112,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sources; `approved_at_head_by` behaves as before. `queue --report` adds, per
   repository, how many team-requested pull requests touch mostly code the team
   does not own, from the owned share of `queue.relevance` (#593).
+- A per-stage effort level: `review.efforts` (the `review.models` keys, values
+  `low`, `medium`, `high`, `xhigh`, `max`) is passed to `claude` as
+  `--effort <level>` and recorded as `effort` on the run's stage, beside its
+  model. A stage on a configured external runner gets none. `plan` now
+  enforces `review.effort_floor`: a stage below it, or with no effort set
+  (the runner default is not known), is refused with exit 2 and the stage
+  named, before any agent call, and is never raised; `agent --effort` is
+  checked the same way. `evaluate` lists recorded runs below the effort floor
+  in `below_floor`. With no `review.efforts` keys the runner command line is
+  unchanged (docs/adr/0043) (#603).
+- A per-stage model floor: `review.model_floor` (`default` and the
+  `review.models` keys) and `review.model_order` (lowest first; a full model id
+  ranks by the family word it contains). `plan` refuses a stage whose model is
+  below its floor, or a model the order does not rank, with exit 2 and the
+  stage named, so `review` stops before any agent call; the model is never
+  raised. `agent --model` is refused the same way for its stage. The keys are
+  read only from `--config`, an absolute `REVIEW_VOICE_CONFIG` or the base
+  commit, never a checkout, which warns and ignores them. `evaluate` lists the
+  recorded runs below the current floor (`below_floor` in `--json`).
+  `review.effort_floor` is accepted and validated (enforced as #603 above
+  describes). With none of the keys set
+  nothing changes (docs/adr/0043) (#595).
+- One-key labels and a precision gate (#599). `/review-voice:review` ends with
+  one label line, and an answer such as `k d r s` records keep, dismiss,
+  rewrite and skip for its findings in order; `feedback --quick` walks the last
+  review's unlabelled findings the same way from stdin. `status` prints the
+  labelled and unlabelled counts beside the strong fixed and dismissed
+  outcomes. `evaluate --digest [--since 7d]` prints a short markdown digest:
+  owner-accepted and strong-outcome precision, held findings promoted and
+  cost per review. `evaluate --gate-against <previous.json> [--current <file>]`
+  exits 1 when `owner_accepted_precision` fell more than 5 points against the
+  previous release's record, inert below 50 labels, and the release workflow
+  runs it on the records committed under `docs/evaluation/`. Amends ADRs 0029
+  and 0040.
+- `evaluate --baseline <login>` compares Review Voice with another bot
+  reviewer, pull request by pull request: each posted finding and each of the
+  bot's inline comments at the reviewed head, paired by path and line within 3,
+  is only Review Voice, only baseline or both, and a reviewer's strong fix
+  neither raised is neither but fixed (#550). Each pair carries its strong
+  outcome, the table breaks down by a finding's lens when one is recorded, and
+  `--json` gives the same figures. GitHub is read as `outcomes` reads it;
+  nothing is stored or posted. `review.baseline_as_evidence: true` with
+  `review.baseline_login` (both off by default) passes that bot's open comments
+  on changed lines to the verifier as untrusted candidates, never as findings;
+  a confirmed one posts as Review Voice's own, with every thread comment but its
+  own source still checked for a repeat (#598).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`
@@ -200,6 +246,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Files with a `.gen.<ext>` suffix, such as a router's `routeTree.gen.ts`, are
+  classed as generated instead of source, so a missing patch for one no longer
+  raises complexity or asks for a human reviewer (#585).
+- A verified security, authorization or authentication finding the verifier
+  judged `severity_fit: right` is held at the analyst's requested tier instead
+  of being raised to blocking (#588).
+- A candidate that makes the same point as another reviewer's comment in other
+  words was posted: `check-candidates --thread` only linked it with
+  `possibleRepeatOf` (kind `thread`), and the verifier could say "repeat" only
+  in its free-text reason. The verifier now answers `is_repeat: true`, and
+  `score` holds such a candidate in a new `repeats` list (gate `repeat`), which
+  `record --held` and the Action record as `repeat` held entries, and which
+  the owner can post with `--promote` when the mark is wrong. The mark is
+  read only on a candidate linked to a `thread` comment, and never holds a
+  security, authorization, authentication, data_integrity or trust_boundary
+  finding. `check-verification` refuses an `is_repeat` that is not a boolean
+  (#586).
 - A candidate whose anchor was still refused after its lane re-anchored it
   stopped the whole review with exit 7, so one model mistake failed the job
   (QuintinBotes/memory#149). The candidate is now dropped and held as

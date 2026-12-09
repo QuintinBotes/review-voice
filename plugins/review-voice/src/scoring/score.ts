@@ -52,6 +52,9 @@ export interface RawCandidate {
   blockerClass?: unknown;
   /** See `Candidate.lensId`. */
   lens_id?: unknown;
+  /** Set by `check-candidates --thread` alone; see `Candidate.baselineCommentId`. */
+  source?: unknown;
+  baseline_comment?: unknown;
 }
 
 /** The one anchor a candidate may declare; see `classifyStaleConsumer`. */
@@ -110,12 +113,20 @@ export interface Candidate {
    * to. Only that kind is kept: it is the one a follow-up may be posted for.
    */
   ownComment?: PriorComment | undefined;
+  /** Another reviewer's comment `check-candidates --thread` linked it to (`kind: thread`), for `is_repeat` (#586). */
+  threadComment?: { author: string; path: string | null; line: number | null } | undefined;
   /** The configured lane that produced it; absent means `diff` (docs/adr/0023). */
   lane?: string | undefined;
   /** The concrete blocker a lane analyst claims, for the verifier to confirm. */
   blockerClass?: string | null | undefined;
   /** The team lens the candidate answers (docs/adr/0044), measured as `precision_breakdown.by_lens`. */
   lensId?: string | undefined;
+  /**
+   * The baseline bot's comment this candidate was made from (#598). The thread
+   * checks in `score` and `post` skip exactly that comment, so a confirmed claim
+   * can post; every other comment still counts.
+   */
+  baselineCommentId?: number | undefined;
 }
 
 /** Where an earlier comment on the pull request sits, and who wrote it. */
@@ -255,6 +266,8 @@ export interface Verification {
   materialReason?: string | undefined;
   /** Whether the tier the claim carries fits, or is too high (#479). */
   severityFit?: SeverityFit | undefined;
+  /** The candidate makes the same point as its `kind: thread` comment; read only with `Candidate.threadComment` (#586). */
+  isRepeat?: boolean | undefined;
 }
 
 /** Longest verifier reason quoted in a rejection. */
@@ -441,6 +454,22 @@ export function boundSeverityByEvidence(
       ...derived,
       severity: TIER_ORDER[asked] as DerivedSeverity['severity'],
       reason: `${derived.reason}, held at ${candidate.severity} because the verifier did not verify the claim`,
+    };
+  }
+  // The verifier established the claim and judged the requested tier right, so
+  // the analyst's tier stands over the table's (#588).
+  if (
+    FIXED_BOUNDARY_CATEGORIES.has(candidate.category) &&
+    verification?.verified === true &&
+    verification.severityFit === 'right'
+  ) {
+    const asked = TIER_ORDER.indexOf(candidate.severity as (typeof TIER_ORDER)[number]);
+    const got = TIER_ORDER.indexOf(derived.severity as (typeof TIER_ORDER)[number]);
+    if (asked === -1 || got === -1 || asked >= got) return derived;
+    return {
+      ...derived,
+      severity: TIER_ORDER[asked] as DerivedSeverity['severity'],
+      reason: `${derived.reason}, held at ${candidate.severity} because the verifier judged the requested severity right (severity_fit: right)`,
     };
   }
   if (FIXED_BOUNDARY_CATEGORIES.has(candidate.category)) {
@@ -695,6 +724,7 @@ export const HOLD_GATES = [
   'echo',
   'anchor',
   'citation',
+  'repeat',
   'challenge-partly',
   'challenge-refuted',
 ] as const;
@@ -772,7 +802,7 @@ export interface ScoreBreakdown {
    * (docs/adr/0032).
    */
   ownerPromotion?: {
-    gate: 'score' | 'confidence' | 'unverifiable' | 'policy' | 'materiality' | 'owner-precedent';
+    gate: 'score' | 'confidence' | 'unverifiable' | 'policy' | 'materiality' | 'owner-precedent' | 'repeat';
     heldBecause: string;
     ownerNote?: string;
     ruleId?: string;
@@ -1440,6 +1470,7 @@ export function normaliseCandidate(raw: RawCandidate, index: number): Candidate 
     }
   }
   const ownComment = ownCommentOf(raw.possibleRepeatOf);
+  const threadComment = threadCommentOf(raw.possibleRepeatOf);
   const impactDisputed = raw.impact_disputed !== undefined ? raw.impact_disputed : raw.impactDisputed;
   if (impactDisputed !== undefined && typeof impactDisputed !== 'boolean') {
     problems.push(`${candidateId}: impact_disputed must be true or false when supplied`);
@@ -1462,6 +1493,8 @@ export function normaliseCandidate(raw: RawCandidate, index: number): Candidate 
     problems.push(`${candidateId}: severity must be one of ${SEVERITIES.join(', ')}, not ${JSON.stringify(raw.severity)}`);
   }
   if (problems.length > 0) throw new MalformedCandidate(problems.join('\n'));
+  const sourceId = raw.source === 'baseline' ? (raw.baseline_comment as { id?: unknown } | null | undefined)?.id : undefined;
+  const baselineCommentId = Number.isSafeInteger(sourceId) ? (sourceId as number) : undefined;
 
   return {
     candidateId,
@@ -1484,9 +1517,11 @@ export function normaliseCandidate(raw: RawCandidate, index: number): Candidate 
     ...(impactDisputed === true ? { impactDisputed: true as const } : {}),
     ...(intentRef === undefined ? {} : { intentRef: intentRef as string }),
     ...(ownComment === null ? {} : { ownComment }),
+    ...(threadComment === null ? {} : { threadComment }),
     ...(raw.lane === undefined ? {} : { lane: raw.lane as string }),
     ...(blockerClass === undefined ? {} : { blockerClass: blockerClass as string | null }),
     ...(raw.lens_id === undefined ? {} : { lensId: raw.lens_id as string }),
+    ...(baselineCommentId === undefined ? {} : { baselineCommentId }),
   };
 }
 
@@ -1507,6 +1542,18 @@ function ownCommentOf(value: unknown): PriorComment | null {
     path: v['path'],
     line: v['line'] as number,
     ...(Number.isInteger(v['commentId']) ? { commentId: v['commentId'] as number } : {}),
+  };
+}
+
+/** Another reviewer's comment a candidate was linked to (`kind: thread`), or null; a review body has no location. */
+function threadCommentOf(value: unknown): NonNullable<Candidate['threadComment']> | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (v['kind'] !== 'thread' || typeof v['author'] !== 'string' || v['author'].length === 0) return null;
+  return {
+    author: v['author'],
+    path: typeof v['path'] === 'string' && v['path'].length > 0 ? v['path'] : null,
+    line: Number.isInteger(v['line']) && (v['line'] as number) > 0 ? (v['line'] as number) : null,
   };
 }
 

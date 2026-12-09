@@ -30,12 +30,12 @@ Full documentation, install instructions and threat model live in the
 |---|---|
 | `/review-voice:review` | Review the current diff, staged changes, or a PR |
 | `/review-voice:init` | Set up identity, allowlist and baseline policy |
-| `/review-voice:feedback` | Keep, dismiss, rewrite or suppress a finding |
+| `/review-voice:feedback` | Keep, dismiss, rewrite or suppress a finding; `--quick` labels the last review one key at a time |
 | `/review-voice:calibrate` | Approve or reject proposed policy changes |
 | `/review-voice:policy` | Show, diff, roll back or export policies |
 | `/review-voice:explain` | Show why a finding was emitted or suppressed |
 | `/review-voice:draft-review` | Compute the verdict and post the review after one confirmation |
-| `/review-voice:status` | Corpus coverage, policy versions, retention |
+| `/review-voice:status` | Corpus coverage, policy versions, retention, labelled and unlabelled findings |
 | `/review-voice:sync` | Pull new review history (read-only) |
 | `/review-voice:purge` | Delete stored data by repo, age, or entirely |
 
@@ -110,6 +110,18 @@ says when it applies. `review-voice lenses` picks the ones a change fires
 and `evaluate --json` reports `precision_breakdown.by_lens`.
 `review-voice lenses export --format review|copilot|cursor|bugbot --out <dir>`
 writes them for other reviewers. See [docs/LENSES.md](../../docs/LENSES.md).
+
+## Label findings and gate a release on precision
+
+```bash
+node dist/review-voice.mjs feedback --quick              # k keep, d dismiss, r rewrite, s skip, one per line
+node dist/review-voice.mjs evaluate --digest --since 7d  # markdown digest of the week
+node dist/review-voice.mjs evaluate --gate-against docs/evaluation/precision-<previous>.json > docs/evaluation/precision-<version>.json
+```
+
+The gate exits 1 when owner-accepted precision fell more than 5 points against
+the previous release's record, and is inert below 50 labels. See
+[EVALUATION.md](../../docs/EVALUATION.md), "The release gate".
 
 ## Measure calibration against labels
 

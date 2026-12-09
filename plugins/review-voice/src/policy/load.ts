@@ -16,7 +16,7 @@ import { DEPENDENCY_SEVERITIES, type DependencySeverity } from '../diff/dependen
 import { DEFAULT_STRUCTURE, type StructureConfig } from '../diff/structure.ts';
 import { DEFAULT_VERDICT_POLICY, POSTED_TIERS, type VerdictPolicy } from '../publish/verdict.ts';
 import { globToRegExp } from '../conventions/globs.ts';
-import { CHANGE_KINDS, MODEL_KEYS, MODES, type ChangeKind, type Mode, type ModelOverrides, type RequestedMode, type Tier } from '../review/plan.ts';
+import { CHANGE_KINDS, DEFAULT_MODEL_ORDER, EFFORTS, FLOOR_KEYS, MODEL_KEYS, MODES, modelRank, type ChangeKind, type EffortOverrides, type Mode, type ModelFloor, type ModelOverrides, type RequestedMode, type Tier } from '../review/plan.ts';
 import type { LabelRule } from '../review/labels.ts';
 import { ownerName, ROUTE_KINDS, type EscalationConfig, type RouteKind } from '../review/escalation.ts';
 import { agentExists, DIFF_LANE, LANE_SIGNALS, LANE_TIERS, type Lane, type LaneSignal } from '../review/lanes.ts';
@@ -168,6 +168,10 @@ export interface LoadedConfig {
   samples: number;
   /** `review.sample_above`: a risk score from 0 to 1 at which any mode samples; null is never (docs/adr/0047). */
   sampleAbove: number | null;
+  /** `review.efforts`, the `claude --effort` level per stage; read from any source, since the trusted `effort_floor` bounds it (docs/adr/0043). */
+  efforts: EffortOverrides;
+  /** `review.model_floor`, `review.model_order` and `review.effort_floor`, read only from a trusted source (docs/adr/0043). */
+  floor: ModelFloor;
   /** `verdict:`, `review.human_review.cap_approval` and `review.suggestions`; see docs/adr/0028 and 0033. */
   verdictPolicy: VerdictPolicy;
   /** `review.lanes` after the built-in diff lane, which is always first (docs/adr/0023). */
@@ -179,6 +183,14 @@ export interface LoadedConfig {
   thresholds: { technicalConfidence?: number; minorConfidence?: number; finalScore?: number };
   /** `review.linked_issues`: whether `thread` also reads the same-repository issues the description closes. Off by default. */
   linkedIssues: boolean;
+  /**
+   * `review.baseline_as_evidence` (#598): whether `check-candidates --thread`
+   * adds another bot's inline comments at the head as untrusted candidates for
+   * the verifier, never as findings. Off by default.
+   */
+  baselineAsEvidence: boolean;
+  /** `review.baseline_login`: the bot whose comments `baseline_as_evidence` adds; with `[bot]` only that bot matches, without it either form does. None by default. */
+  baselineLogin: string | null;
   /**
    * `review.first_party_paths`: globs for paths that are never classified as
    * a vendored dependency (issue 351). None by default.
@@ -224,7 +236,8 @@ function positiveInt(value: unknown): number | undefined {
 /**
  * Every mapping the loader reads, by dotted path ('' is the top level, [] each
  * entry of a list), and the keys it reads there. A test checks the readers read
- * exactly these. review.models is a map of stages, checked against MODEL_KEYS.
+ * exactly these. review.models, review.efforts and review.model_floor are maps
+ * of stages, checked against MODEL_KEYS and FLOOR_KEYS.
  */
 export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   '': ['identity', 'repositories', 'review', 'ci', 'verdict', 'static_evidence', 'reproduction', 'runners', 'verification', 'queue', 'watch', 'retention', 'outcomes', 'evaluate', 'lenses', 'writes'],
@@ -232,8 +245,8 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   repositories: ['include'],
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
-    'lanes', 'suggestions', 'linked_issues', 'max_findings', 'max_words_per_finding', 'max_total_words', 'first_party_paths',
-    'linked_repositories', 'mode_by_label', 'label_rules', 'samples', 'sample_above',
+    'lanes', 'suggestions', 'linked_issues', 'baseline_as_evidence', 'baseline_login', 'max_findings', 'max_words_per_finding', 'max_total_words', 'first_party_paths',
+    'linked_repositories', 'mode_by_label', 'label_rules', 'samples', 'sample_above', 'model_floor', 'model_order', 'effort_floor', 'efforts',
   ],
   'review.label_rules[]': ['paths', 'label'],
   'review.human_review': [
@@ -432,6 +445,19 @@ function readCostMode(review: Record<string, unknown>, result: LoadedConfig): vo
     }
   }
 
+  const efforts = review['efforts'];
+  if (efforts !== undefined) {
+    const block = asRecord(efforts);
+    if (block === null) result.warnings.push('review.efforts must be a map of stage to effort level; ignoring it.');
+    for (const [key, value] of Object.entries(block ?? {})) {
+      const known = MODEL_KEYS.find((candidate) => candidate === key);
+      const level = EFFORTS.find((candidate) => candidate === value);
+      if (known === undefined) result.warnings.push(`review.efforts.${key} is not a stage (${MODEL_KEYS.join(', ')}); ignoring it.`);
+      else if (level === undefined) result.warnings.push(`review.efforts.${key} must be one of ${EFFORTS.join(', ')}; using the runner default.`);
+      else result.efforts[known] = level;
+    }
+  }
+
   const models = review['models'];
   if (models === undefined) return;
   const block = asRecord(models);
@@ -448,6 +474,51 @@ function readCostMode(review: Record<string, unknown>, result: LoadedConfig): vo
     } else {
       result.costMode.models[known] = value.trim();
     }
+  }
+}
+
+/**
+ * The model and effort floor (docs/adr/0043). Read only from a trusted source,
+ * so a checkout, which may be the head under review, can neither set nor
+ * reorder it. A value that does not parse is reported and ignored.
+ */
+function readFloor(review: Record<string, unknown>, result: LoadedConfig, trusted: boolean): void {
+  const given = (['model_floor', 'model_order', 'effort_floor'] as const).filter((key) => review[key] !== undefined);
+  if (given.length === 0) return;
+  if (!trusted) {
+    const one = given.length === 1;
+    result.warnings.push(
+      `review.${given.join(', review.')} ${one ? 'is' : 'are'} read only from trusted configuration (--config, an absolute ` +
+        `REVIEW_VOICE_CONFIG or the base commit), never a checkout; ignoring ${one ? 'it' : 'them'}.`,
+    );
+    return;
+  }
+  const order = review['model_order'];
+  if (order !== undefined) {
+    const names = Array.isArray(order) ? order.map((entry) => (typeof entry === 'string' ? entry.trim().toLowerCase() : '')) : [];
+    if (names.length > 0 && !names.includes('') && new Set(names).size === names.length) result.floor.order = names;
+    else result.warnings.push(`review.model_order must be a list of distinct model names, lowest first; using ${DEFAULT_MODEL_ORDER.join(', ')}.`);
+  }
+  const floor = review['model_floor'];
+  if (floor !== undefined) {
+    const block = asRecord(floor);
+    if (block === null) result.warnings.push('review.model_floor must be a map of stage to model name; ignoring it.');
+    for (const [key, value] of Object.entries(block ?? {})) {
+      const known = FLOOR_KEYS.find((candidate) => candidate === key);
+      if (known === undefined) {
+        result.warnings.push(`review.model_floor.${key} is not a stage (${FLOOR_KEYS.join(', ')}); ignoring it.`);
+      } else if (typeof value !== 'string' || modelRank(value, result.floor.order) === null) {
+        result.warnings.push(`review.model_floor.${key} must be a model review.model_order ranks (${result.floor.order.join(', ')}); ignoring it.`);
+      } else {
+        result.floor.models[known] = value.trim();
+      }
+    }
+  }
+  const effort = review['effort_floor'];
+  if (effort !== undefined) {
+    const known = EFFORTS.find((candidate) => candidate === effort);
+    if (known === undefined) result.warnings.push(`review.effort_floor must be one of ${EFFORTS.join(', ')}; ignoring it.`);
+    else result.floor.effort = known;
   }
 }
 
@@ -759,7 +830,7 @@ function readRunners(value: unknown, result: LoadedConfig): void {
 export const CONFIG_SOURCES = ['flag', 'env', 'checkout', 'base', 'default'] as const;
 export type ConfigSourceKind = (typeof CONFIG_SOURCES)[number];
 const OPERATOR_SOURCES: readonly ConfigSourceKind[] = ['flag', 'env'];
-/** Where a pull request cannot have written the file: the operator's own, or its base commit (docs/adr/0049). */
+/** Where a pull request cannot have written the file: the operator's own, or its base commit. The model floor (docs/adr/0043) and the policy source (docs/adr/0049) are read only from these. */
 const TRUSTED_SOURCES: readonly ConfigSourceKind[] = ['flag', 'env', 'base'];
 
 /**
@@ -1635,10 +1706,11 @@ export function configFileSource(repositoryRoot: string, warnings: string[] = []
 /**
  * Reads a parsed config document into `result`. Split from `loadConfig` so a
  * test can see every key it reads (issue 318). `honourRunners` is whether
- * the file the document came from has an operator source;
- * `honourPolicySource` whether it is trusted configuration at all (docs/adr/0049).
+ * the file the document came from has an operator source; `trusted` whether
+ * it is trusted configuration at all, which a base commit also is: the model
+ * floor (docs/adr/0043) and the policy source (docs/adr/0049) are read only then.
  */
-export function readConfigDocument(value: unknown, repositoryRoot: string, result: LoadedConfig, honourRunners: boolean, honourPolicySource = false): void {
+export function readConfigDocument(value: unknown, repositoryRoot: string, result: LoadedConfig, honourRunners: boolean, trusted = honourRunners): void {
   const doc = section(value, '', result.warnings);
   if (doc === null) return;
   const identity = section(doc['identity'], 'identity', result.warnings);
@@ -1647,7 +1719,7 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
   }
   readReviewers(identity, result);
   readTeamReviewers(identity, result);
-  readPolicySource(identity, result, honourPolicySource);
+  readPolicySource(identity, result, trusted);
   const repositories = section(doc['repositories'], 'repositories', result.warnings);
   for (const entry of asStringArray(repositories?.['include'])) {
     const problem = allowlistEntryProblem(entry);
@@ -1813,6 +1885,7 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     const sampleAbove = review['sample_above'];
     if (typeof sampleAbove === 'number' && sampleAbove > 0 && sampleAbove <= 1) result.sampleAbove = sampleAbove;
     else if (sampleAbove !== undefined) result.warnings.push('review.sample_above must be a risk score above 0 and at most 1; ignoring it, so only thorough samples.');
+    readFloor(review, result, trusted);
     readThresholds(review, result);
     readLanes(review['lanes'], result);
     readLabelRules(review['label_rules'], result);
@@ -1824,6 +1897,12 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     const linkedIssues = review['linked_issues'];
     if (typeof linkedIssues === 'boolean') result.linkedIssues = linkedIssues;
     else if (linkedIssues !== undefined) result.warnings.push('review.linked_issues must be true or false; using false.');
+    const baselineAsEvidence = review['baseline_as_evidence'];
+    if (typeof baselineAsEvidence === 'boolean') result.baselineAsEvidence = baselineAsEvidence;
+    else if (baselineAsEvidence !== undefined) result.warnings.push('review.baseline_as_evidence must be true or false; using false.');
+    const baselineLogin = review['baseline_login'];
+    if (typeof baselineLogin === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/.test(baselineLogin)) result.baselineLogin = baselineLogin;
+    else if (baselineLogin !== undefined && baselineLogin !== null) result.warnings.push('review.baseline_login must be a GitHub login such as coderabbitai[bot]; ignored.');
     result.firstPartyPaths = readFirstPartyPaths(review['first_party_paths'], result.warnings);
     for (const entry of asStringArray(review['linked_repositories'])) {
       const problem = allowlistEntryProblem(entry);
@@ -1928,10 +2007,14 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     requestReviewersEnabled: false,
     samples: DEFAULT_SAMPLES,
     sampleAbove: null,
+    efforts: {},
+    floor: { models: {}, order: DEFAULT_MODEL_ORDER, effort: null },
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},
     linkedIssues: false,
+    baselineAsEvidence: false,
+    baselineLogin: null,
     firstPartyPaths: [],
     linkedRepositories: [],
     layers: [],

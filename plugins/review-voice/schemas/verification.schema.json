@@ -82,6 +82,10 @@
       ],
       "description": "Whether the tier the claim carries fits. too_high lowers a verified important or blocking one tier. Leave it out when unsure."
     },
+    "is_repeat": {
+      "type": "boolean",
+      "description": "True when the candidate makes the same point, in any words, as the comment its possibleRepeatOf of kind thread names. score holds such a candidate as a repeat (never a security, authorization, authentication, data_integrity or trust_boundary finding). Read only for kind thread."
+    },
     "narrowed_claim": {
       "type": "string",
       "minLength": 1,

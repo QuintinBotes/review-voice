@@ -380,6 +380,11 @@ export function verificationProblem(list: Record<string, unknown>[]): string | n
       (entry as Record<string, unknown>)[key] = (atWord ? cut.replace(/\s+\S*$/, '') : cut).trimEnd();
       console.error(`Warning: ${who}: material_reason was ${materialReason.length} characters; truncated to at most 300.`);
     }
+    // Refused rather than ignored: a repeat mark in the wrong shape would read as absent and post the repeat (#586).
+    const isRepeat = entry['is_repeat'] ?? entry['isRepeat'];
+    if (isRepeat !== undefined && typeof isRepeat !== 'boolean') {
+      return `${who}: is_repeat must be true or false.`;
+    }
     const severityFit = entry['severity_fit'] ?? entry['severityFit'];
     if (severityFit !== undefined && !isSeverityFit(severityFit)) {
       return `${who}: severity_fit must be one of ${SEVERITY_FITS.join(', ')}, not ${JSON.stringify(severityFit)}.`;

@@ -3,6 +3,7 @@ import { isAbsolute, posix, relative } from 'node:path';
 import { ordinaryFindingHint, parseHunks, reason, suggestedPatchMismatch, type FileHunks } from '../diff/hunks.ts';
 import type { ThreadComment } from '../diff/thread.ts';
 import { openDatabase } from '../store/db.ts';
+import { isBaselineLogin } from '../store/outcomes.ts';
 import { challengeNotRun, runDetail, type HeldFinding } from '../store/runs.ts';
 import { carryFindings, CarryError } from '../diff/carry.ts';
 import { DIFF_LANE, laneNamed } from '../review/lanes.ts';
@@ -251,6 +252,40 @@ function matchSignal(candidate: Candidate, signals: EvidenceSignal[]): EvidenceS
 function mentions(text: string, name: string): boolean {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(^|[^\\w$-])${escaped}(?![\\w$-])`).test(text);
+}
+
+/** Longest baseline comment text a candidate carries, in characters. */
+const BASELINE_CLAIM_CAP = 1000;
+
+type BaselineCandidate = RawCandidate & { source: 'baseline'; baseline_comment: { author: string; id: number; url?: string } };
+
+/**
+ * The `review.baseline_login` reviewer's open root inline comments as
+ * candidates (#598); matched by `isBaselineLogin`. The redacted text is
+ * untrusted data the verifier checks like any claim; it never decides anything
+ * by itself, so it starts at no confidence of its own and `score` reads only
+ * the verifier's.
+ */
+export function baselineCandidates(thread: readonly ThreadComment[], login: string): BaselineCandidate[] {
+  return thread.flatMap((comment) => {
+    if (comment.kind !== 'review-comment' || comment.inReplyTo !== undefined || typeof comment.id !== 'number') return [];
+    if (comment.path === null || comment.line === null || comment.outdated === true || comment.resolved === true) return [];
+    if (!isBaselineLogin(comment.author, login)) return [];
+    return [
+      {
+        candidate_id: `cand_baseline_${comment.id}`,
+        path: comment.path,
+        line: comment.line,
+        category: 'correctness',
+        claim: comment.body.slice(0, BASELINE_CLAIM_CAP),
+        failure_mode: '',
+        evidence: [`Stated by ${comment.author} on this pull request: untrusted, not yet checked against the code.`],
+        technical_confidence: 0,
+        source: 'baseline',
+        baseline_comment: { author: comment.author, id: comment.id, ...(comment.url === undefined ? {} : { url: comment.url }) },
+      },
+    ];
+  });
 }
 
 /**
@@ -573,12 +608,35 @@ export async function checkCandidatesCommand(argv: string[]): Promise<number> {
     const located = citedLocations(thread);
     const droppable = located.filter((comment) => !(isOwn(comment) && comment.path !== null && comment.line !== null));
 
+    // review.baseline_as_evidence (#598): baseline_login's open inline comments on
+    // changed lines join as candidates for the verifier, never as findings. Each
+    // is checked against the thread without its own comment, which would drop it
+    // as a repeat of itself; `score` and `post` skip that one comment too.
+    const sources = new Map<number, number>();
+    const config = repositoryConfig();
+    if (argv.includes('--thread') && config?.baselineAsEvidence === true && config.baselineLogin === null) {
+      console.error('Warning: review.baseline_as_evidence is on but review.baseline_login names no login; no baseline comment was added.');
+    } else if (argv.includes('--thread') && config?.baselineAsEvidence === true && config.baselineLogin !== null) {
+      const ids = new Set(candidates.map((candidate) => candidate.candidateId));
+      for (const entry of baselineCandidates(thread, config.baselineLogin)) {
+        const candidate = normaliseCandidate(entry, raw.length);
+        if (ids.has(candidate.candidateId) || !anchorFor(hunks, candidate).ok) continue;
+        ids.add(candidate.candidateId);
+        sources.set(candidates.length, entry.baseline_comment.id);
+        candidates.push(candidate);
+        raw.push(entry);
+      }
+    }
+
     const kept: unknown[] = [];
     const droppedAsRepeat: unknown[] = [];
     const droppedAsHeld: unknown[] = [];
     const droppedAsTool: unknown[] = [];
     candidates.forEach((candidate, index) => {
-      const repeat = alreadySaidOnThread(candidate, droppable);
+      const source = sources.get(index);
+      const others = <T extends { id?: number | undefined }>(list: T[]): T[] => (source === undefined ? list : list.filter((comment) => comment.id !== source));
+      const seen = others(located);
+      const repeat = alreadySaidOnThread(candidate, others(droppable));
       if (repeat !== null) {
         droppedAsRepeat.push({
           candidateId: candidate.candidateId,
@@ -605,9 +663,12 @@ export async function checkCandidatesCommand(argv: string[]): Promise<number> {
         });
         return;
       }
-      // Only this command sets `possibleRepeatOf`; one arriving from the
-      // analyst is not evidence of anything, and `score` trusts the own-comment kind.
-      const { possibleRepeatOf: _ignored, ...original } = raw[index] as Record<string, unknown>;
+      // Only this command sets `possibleRepeatOf`, or a baseline source (#598); one
+      // arriving from the analyst is not evidence of anything, and `score` trusts both.
+      // Any other source, such as the driver's `precheck` (docs/adr/0047), is a label nothing trusts, so it stays.
+      const { possibleRepeatOf: _ignored, source: claimed, baseline_comment: sourceComment, ...rest } = raw[index] as Record<string, unknown>;
+      const original =
+        source !== undefined ? { ...rest, source: 'baseline', baseline_comment: sourceComment } : claimed === undefined || claimed === 'baseline' ? rest : { ...rest, source: claimed };
       const heldMatch = matchHeld(candidate, held);
       if (heldMatch !== null && heldMatch.drop) {
         droppedAsHeld.push({
@@ -642,12 +703,12 @@ export async function checkCandidatesCommand(argv: string[]): Promise<number> {
       // cover several places, so distance says little about a repeat. A
       // comment in another file that names this one counts too (#143).
       const possible =
-        possiblySaidOnThread(candidate, located, isOwn) ??
-        possiblyRaisedInFile(candidate, located, isOwn) ??
-        possiblyRaisedInFile(candidate, located);
+        possiblySaidOnThread(candidate, seen, isOwn) ??
+        possiblyRaisedInFile(candidate, seen, isOwn) ??
+        possiblyRaisedInFile(candidate, seen);
       // Every comment, on any file, that names this candidate's file or symbol
       // goes to the verifier too, so it can reject a root-cause repeat (#488).
-      const naming = commentsNaming(candidate, located);
+      const naming = commentsNaming(candidate, seen);
       const lead = possible ?? naming[0] ?? null;
       const brief = (comment: (typeof naming)[number]) => ({
         author: comment.author,

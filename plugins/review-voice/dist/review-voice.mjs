@@ -1447,6 +1447,7 @@ var GENERATED_PATTERNS = [
   /_pb2?\.py$/,
   /\.g\.(dart|cs|ts)$/,
   /\.generated\.[a-z]+$/,
+  /\.gen\.[a-z]+$/,
   /\.d\.ts$/,
   /(^|\/)\.next\//,
   /(^|\/)\.nuxt\//
@@ -3082,6 +3083,8 @@ function resolvePlan(input) {
   const diffLane = overrides.analyst ?? overrides.lanes ?? (thorough ? OPUS : SONNET);
   const otherLanes = fast ? null : overrides.lanes ?? (thorough ? OPUS : SONNET);
   const secondPass2 = input.secondPassConfigured && !fast;
+  const efforts = input.efforts ?? {};
+  const analystEffort = efforts.analyst ?? efforts.lanes;
   return {
     mode,
     requested: input.requested,
@@ -3104,6 +3107,7 @@ function resolvePlan(input) {
     // Sampling buys recall where risk is high: thorough pays for it, and so does any mode once the risk score reaches review.sample_above.
     samples: thorough || input.sampleByRisk === true ? input.samples ?? 1 : 1,
     overrides,
+    efforts: { ...efforts, ...analystEffort === void 0 ? {} : { analyst: analystEffort } },
     families: challengeFamily(input),
     runners: input.runners?.external ?? {}
   };
@@ -3119,11 +3123,65 @@ function resolvePlanByLabel(input, byLabel) {
 var STRONG = /* @__PURE__ */ new Set(["important", "blocking"]);
 function modelForFinding(plan, stage, severity) {
   const override = plan.overrides[stage];
-  const strong = plan.mode === "thorough" || plan.mode === "standard" && STRONG.has(severity);
-  const model = override ?? (strong ? OPUS : SONNET);
+  const strong2 = plan.mode === "thorough" || plan.mode === "standard" && STRONG.has(severity);
+  const model = override ?? (strong2 ? OPUS : SONNET);
   if (stage === "verify") return { run: true, model };
   if (plan.mode === "fast" && (severity === "nit" || severity === "question")) return { run: false, model: null };
   return { run: true, model };
+}
+var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var DEFAULT_MODEL_ORDER = ["haiku", "sonnet", "opus"];
+var FLOOR_KEYS = ["default", ...MODEL_KEYS];
+function modelRank(model, order) {
+  const wanted = model.trim().toLowerCase();
+  const entries = order.map((entry) => entry.toLowerCase());
+  const exact = entries.indexOf(wanted);
+  if (exact !== -1) return exact;
+  const words = wanted.split(/[^a-z0-9]+/);
+  const found2 = entries.findIndex((entry) => words.includes(entry));
+  return found2 === -1 ? null : found2;
+}
+function belowFloor(floor, key2, model) {
+  const wanted = floor.models[key2] ?? (key2 === "analyst" ? floor.models.lanes : void 0) ?? floor.models.default;
+  if (wanted === void 0) return null;
+  const rank2 = modelRank(model, floor.order);
+  if (rank2 === null) return `${model} is not in review.model_order (${floor.order.join(", ")})`;
+  return rank2 < (modelRank(wanted, floor.order) ?? Infinity) ? `${model} is below its floor ${wanted}` : null;
+}
+function belowEffortFloor(floor, effort) {
+  if (floor === null) return null;
+  if (effort === void 0) return `no effort set (the runner default), which effort_floor ${floor} cannot rank`;
+  return EFFORTS.indexOf(effort) < EFFORTS.indexOf(floor) ? `effort ${effort} is below effort_floor ${floor}` : null;
+}
+var STAGE_KEYS = {
+  intent: "intent",
+  analyst: "analyst",
+  verify: "verify",
+  verifier: "verify",
+  "tie-break": "tie-break",
+  challenge: "challenge",
+  edit: "edit",
+  editor: "edit",
+  "second-pass": null
+};
+function stageKey(name) {
+  return Object.hasOwn(STAGE_KEYS, name) ? STAGE_KEYS[name] : "lanes";
+}
+function floorViolations(plan, floor, otherLanes) {
+  const models = [
+    ["intent", plan.stages.intent.model],
+    ["analyst", plan.laneModels.diff],
+    ["lanes", otherLanes ? plan.laneModels.others : null],
+    ["verify", plan.stages.verify.model],
+    ["tie-break", plan.stages["tie-break"].model],
+    ["challenge", plan.stages.challenge.model ?? modelForFinding(plan, "challenge", "blocking").model],
+    ["edit", plan.stages.edit.model]
+  ];
+  return models.flatMap(([key2, model]) => {
+    if (model === null) return [];
+    const why = [belowFloor(floor, key2, model), belowEffortFloor(floor.effort, plan.efforts[key2])].filter((line3) => line3 !== null);
+    return why.length === 0 ? [] : [`stage ${key2}: ${why.join(", ")}`];
+  });
 }
 var CHANGE_KINDS = ["test", "docs", "config", "generated"];
 var CHANGE_KIND = {
@@ -10942,6 +11000,16 @@ function boundSeverityByEvidence(derived, candidate, verification2) {
       reason: `${derived.reason}, held at ${candidate.severity} because the verifier did not verify the claim`
     };
   }
+  if (FIXED_BOUNDARY_CATEGORIES.has(candidate.category) && verification2?.verified === true && verification2.severityFit === "right") {
+    const asked2 = TIER_ORDER.indexOf(candidate.severity);
+    const got2 = TIER_ORDER.indexOf(derived.severity);
+    if (asked2 === -1 || got2 === -1 || asked2 >= got2) return derived;
+    return {
+      ...derived,
+      severity: TIER_ORDER[asked2],
+      reason: `${derived.reason}, held at ${candidate.severity} because the verifier judged the requested severity right (severity_fit: right)`
+    };
+  }
   if (FIXED_BOUNDARY_CATEGORIES.has(candidate.category)) {
     return raisedBecause(
       derived,
@@ -11311,6 +11379,7 @@ function normaliseCandidate(raw, index) {
     }
   }
   const ownComment = ownCommentOf(raw.possibleRepeatOf);
+  const threadComment = threadCommentOf(raw.possibleRepeatOf);
   const impactDisputed = raw.impact_disputed !== void 0 ? raw.impact_disputed : raw.impactDisputed;
   if (impactDisputed !== void 0 && typeof impactDisputed !== "boolean") {
     problems.push(`${candidateId}: impact_disputed must be true or false when supplied`);
@@ -11333,6 +11402,8 @@ function normaliseCandidate(raw, index) {
     problems.push(`${candidateId}: severity must be one of ${SEVERITIES.join(", ")}, not ${JSON.stringify(raw.severity)}`);
   }
   if (problems.length > 0) throw new MalformedCandidate(problems.join("\n"));
+  const sourceId = raw.source === "baseline" ? raw.baseline_comment?.id : void 0;
+  const baselineCommentId = Number.isSafeInteger(sourceId) ? sourceId : void 0;
   return {
     candidateId,
     path: raw.path,
@@ -11354,9 +11425,11 @@ function normaliseCandidate(raw, index) {
     ...impactDisputed === true ? { impactDisputed: true } : {},
     ...intentRef === void 0 ? {} : { intentRef },
     ...ownComment === null ? {} : { ownComment },
+    ...threadComment === null ? {} : { threadComment },
     ...raw.lane === void 0 ? {} : { lane: raw.lane },
     ...blockerClass === void 0 ? {} : { blockerClass },
-    ...raw.lens_id === void 0 ? {} : { lensId: raw.lens_id }
+    ...raw.lens_id === void 0 ? {} : { lensId: raw.lens_id },
+    ...baselineCommentId === void 0 ? {} : { baselineCommentId }
   };
 }
 function ownCommentOf(value) {
@@ -11371,6 +11444,16 @@ function ownCommentOf(value) {
     path: v["path"],
     line: v["line"],
     ...Number.isInteger(v["commentId"]) ? { commentId: v["commentId"] } : {}
+  };
+}
+function threadCommentOf(value) {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value;
+  if (v["kind"] !== "thread" || typeof v["author"] !== "string" || v["author"].length === 0) return null;
+  return {
+    author: v["author"],
+    path: typeof v["path"] === "string" && v["path"].length > 0 ? v["path"] : null,
+    line: Number.isInteger(v["line"]) && v["line"] > 0 ? v["line"] : null
   };
 }
 function partlyAddressedProblem(value) {
@@ -12391,8 +12474,8 @@ function infrastructureSignature(run, signatures) {
     if (hit2 === null) return null;
     matched ??= hit2;
   }
-  const counted = run.output?.annotations_count ?? 0;
-  if (counted > 0 && (run.annotations?.length ?? 0) < counted) return null;
+  const counted2 = run.output?.annotations_count ?? 0;
+  if (counted2 > 0 && (run.annotations?.length ?? 0) < counted2) return null;
   return matched;
 }
 var isFailure = (run) => (run.status ?? "").toLowerCase() === "completed" && (run.conclusion ?? "").toLowerCase() === "failure";
@@ -14183,12 +14266,12 @@ async function carryCandidates(candidates, previousHead, head, hunks, cwd) {
         refuse("a stale consumer with no caused_by");
         continue;
       }
-      const followed = await followLine(previousHead, head, from.path, from.line, cwd);
-      if ("reason" in followed) {
-        refuse(`its cause ${from.path}:${from.line}: ${followed.reason}`);
+      const followed2 = await followLine(previousHead, head, from.path, from.line, cwd);
+      if ("reason" in followed2) {
+        refuse(`its cause ${from.path}:${from.line}: ${followed2.reason}`);
         continue;
       }
-      movedCause = { path: from.path, oldLine: from.line, line: followed.line };
+      movedCause = { path: from.path, oldLine: from.line, line: followed2.line };
     }
     const check = candidateAnchor(hunks, {
       path: candidate.path,
@@ -14347,7 +14430,7 @@ function normaliseHeld(entry) {
   const str2 = (v) => typeof v === "string" && v.trim().length > 0 ? v : null;
   let mapped = null;
   if ("commentPath" in e && (e["commentPath"] === null || typeof e["commentPath"] === "string") && typeof e["author"] === "string") {
-    mapped = { verdict: "repeat", source: "check-candidates", reason: str2(e["reason"]) };
+    mapped = { verdict: "repeat", source: e["gate"] === "repeat" ? "verifier" : "check-candidates", reason: str2(e["reason"]) };
   } else if (typeof e["gate"] === "string" && e["eligible"] === void 0) {
     const score2 = e["finalScore"] ?? e["technicalConfidence"];
     const label3 = e["finalScore"] !== void 0 ? "final score" : "technical confidence";
@@ -16116,9 +16199,9 @@ function trippedPaths(complexity, structure) {
   const paths = new Set(complexity.sensitivePaths);
   const densest = complexity.densestHunk;
   if (densest !== null && densest.decisionPoints > complexity.limits.maxHunkDecisionPoints) paths.add(densest.path);
-  const counted = (prefix) => complexity.reasons.some((reason2) => reason2.startsWith(prefix));
+  const counted2 = (prefix) => complexity.reasons.some((reason2) => reason2.startsWith(prefix));
   for (const file2 of structure?.files ?? []) {
-    if (counted("removed-control signal") && Object.keys(file2.removedControls).length > 0 || counted("branch-growth signal") && file2.branchGrowth > 0 || counted("file-line crossing signal") && file2.sizeCrossing !== null) {
+    if (counted2("removed-control signal") && Object.keys(file2.removedControls).length > 0 || counted2("branch-growth signal") && file2.branchGrowth > 0 || counted2("file-line crossing signal") && file2.sizeCrossing !== null) {
       paths.add(file2.path);
     }
   }
@@ -17106,11 +17189,11 @@ var DEFAULT_WINDOW_DAYS = 30;
 var DISMISSED_RATE_WARNING_THRESHOLD = 0.2;
 var DISMISSED_RATE_WARNING_MIN_STRONG = 10;
 function dismissedRateWarning(input) {
-  const { dismissed, strong, windowDays } = input;
-  if (strong < DISMISSED_RATE_WARNING_MIN_STRONG) return null;
-  const rate2 = dismissed / strong;
+  const { dismissed, strong: strong2, windowDays } = input;
+  if (strong2 < DISMISSED_RATE_WARNING_MIN_STRONG) return null;
+  const rate2 = dismissed / strong2;
   if (!(rate2 > DISMISSED_RATE_WARNING_THRESHOLD)) return null;
-  return `Warning: ${dismissed} of ${strong} posted findings in the last ${windowDays} days were dismissed (${(rate2 * 100).toFixed(0)}%); run \`review-voice explain\` on the dismissed ones and consider /review-voice:feedback.`;
+  return `Warning: ${dismissed} of ${strong2} posted findings in the last ${windowDays} days were dismissed (${(rate2 * 100).toFixed(0)}%); run \`review-voice explain\` on the dismissed ones and consider /review-voice:feedback.`;
 }
 function windowStart(days, now = () => /* @__PURE__ */ new Date()) {
   return new Date(now().getTime() - days * 864e5).toISOString();
@@ -17128,10 +17211,12 @@ function parseStages(raw) {
     const record3 = typeof stage === "object" && stage !== null ? stage : {};
     const seconds = record3["seconds"];
     const cost = record3["costUsd"];
+    const tokens = record3["tokens"];
     return {
       name: typeof record3["name"] === "string" ? record3["name"] : null,
       seconds: typeof seconds === "number" && Number.isFinite(seconds) ? seconds : null,
-      cost: typeof cost === "number" && Number.isFinite(cost) ? cost : null
+      cost: typeof cost === "number" && Number.isFinite(cost) ? cost : null,
+      tokens: typeof tokens === "number" && Number.isFinite(tokens) ? tokens : null
     };
   });
 }
@@ -17278,6 +17363,39 @@ function describeByFamily(figures) {
       return `  ${name.padEnd(8)}${second}; ${challenged}`;
     })
   ];
+}
+function belowFloorRuns(db, floor) {
+  const rows2 = db.prepare("SELECT review_run_id, stages_json FROM review_runs ORDER BY created_at DESC, review_run_id").all();
+  const below = [];
+  for (const row2 of rows2) {
+    let stages;
+    try {
+      stages = JSON.parse(row2.stages_json ?? "[]");
+    } catch {
+      continue;
+    }
+    const found2 = /* @__PURE__ */ new Set();
+    for (const stage of Array.isArray(stages) ? stages : []) {
+      if (typeof stage !== "object" || stage === null) continue;
+      const { name, model, models, family, effort } = stage;
+      if (typeof name !== "string" || family !== void 0 && family !== "claude") continue;
+      const key2 = stageKey(name);
+      if (key2 === null) continue;
+      for (const used of Array.isArray(models) ? models : [model]) {
+        const why2 = typeof used === "string" ? belowFloor(floor, key2, used) : null;
+        if (why2 !== null) found2.add(`${name}: ${why2}`);
+      }
+      const why = typeof model === "string" ? belowEffortFloor(floor.effort, typeof effort === "string" ? effort : void 0) : null;
+      if (why !== null) found2.add(`${name}: ${why}`);
+    }
+    if (found2.size > 0) below.push({ run: row2.review_run_id, stages: [...found2] });
+  }
+  return { runs: rows2.length, count: below.length, below: below.slice(0, 20) };
+}
+function describeBelowFloor(figures) {
+  if (figures.count === 0) return [`below floor  none of ${figures.runs} run(s)`];
+  const listed = figures.count > figures.below.length ? `, the newest ${figures.below.length} listed` : "";
+  return [`below floor  ${figures.count} of ${figures.runs} run(s)${listed}`, ...figures.below.map((entry) => `  ${entry.run}  ${entry.stages.join("; ")}`)];
 }
 function ruleEffectiveness(db) {
   const byRule = /* @__PURE__ */ new Map();
@@ -17655,10 +17773,10 @@ function computeMetrics(db, options = {}) {
   ];
 }
 var AGREEMENT_LINE_TOLERANCE = 3;
-function sharedLocations(a, b) {
+function pairLocations(a, b) {
   const taken = /* @__PURE__ */ new Set();
-  let shared = 0;
-  for (const left of a) {
+  const pairs2 = [];
+  a.forEach((left, j) => {
     for (let i = 0; i < b.length; i += 1) {
       if (taken.has(i)) continue;
       const right = b[i];
@@ -17666,12 +17784,13 @@ function sharedLocations(a, b) {
       const near2 = left.line === null || right.line === null ? left.line === right.line : Math.abs(left.line - right.line) <= AGREEMENT_LINE_TOLERANCE;
       if (!near2) continue;
       taken.add(i);
-      shared += 1;
+      pairs2.push([j, i]);
       break;
     }
-  }
-  return shared;
+  });
+  return pairs2;
 }
+var sharedLocations = (a, b) => pairLocations(a, b).length;
 function candidateSetAgreement(db) {
   const EMPTY_DIFF = hashDiff("");
   const rows2 = db.prepare("SELECT diff_hash, candidates_json FROM review_runs WHERE diff_hash IS NOT NULL AND diff_hash != ?").all(EMPTY_DIFF);
@@ -17856,6 +17975,11 @@ function approvedRuns(db, options) {
   }
   return runs;
 }
+function isBaselineLogin(author, login) {
+  const want = login.toLowerCase();
+  const got = author.toLowerCase();
+  return want.endsWith("[bot]") ? got === want : got.replace(/\[bot\]$/, "") === want;
+}
 var isBot = (user) => user?.type === "Bot" || (user?.login ?? "").endsWith("[bot]");
 var asksQuestion = (body) => body.split("\n").some((line3) => !/^\s*>/.test(line3) && line3.includes("?"));
 function replyWanted(root, replies, state, ownerReviewer) {
@@ -17883,7 +18007,7 @@ function sameHead(a, b) {
 }
 async function checkOutcomes(options) {
   const allowed = new Set(options.allowlist.map((name) => name.toLowerCase()));
-  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [] };
+  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [] };
   const byPull = /* @__PURE__ */ new Map();
   for (const run of sentRuns(options.db, { since: options.since, repository: options.repository })) {
     if (options.pullNumber !== void 0 && run.pullNumber !== options.pullNumber) continue;
@@ -17908,12 +18032,13 @@ async function checkOutcomes(options) {
       if (cut5 && options.pullNumber !== void 0) result.warnings.push(`${repository}#${pullNumber}: only the first ${READ_LIMIT} inline comments were read, so no reply is offered on it`);
       const own = /* @__PURE__ */ new Set();
       for (const run of runs) {
-        const followed = await followRun(options, context2, run, viewerLogin);
-        result.outcomes.push(...followed.outcomes);
-        if (!cut5) result.questions.push(...followed.questions);
-        for (const id of followed.reviewIds) own.add(id);
+        const followed2 = await followRun(options, context2, run, viewerLogin);
+        result.outcomes.push(...followed2.outcomes);
+        if (!cut5) result.questions.push(...followed2.questions);
+        for (const id of followed2.reviewIds) own.add(id);
       }
       result.reviewerFindings.push(...await followReviewers(options, context2, runs, own));
+      if (options.baseline !== void 0) result.baselineFindings.push(...await followReviewers(options, context2, runs, own, true));
     } catch (error) {
       result.warnings.push(`${repository}#${pullNumber}: not checked (${error instanceof Error ? error.message.slice(0, 160) : String(error)})`);
     }
@@ -18071,9 +18196,10 @@ function classifyReviewerComment(detail, path, line3) {
   if (score2 !== void 0) return { class: "rejected", stage: score2.gate ?? (score2.eligible === true ? "not-posted" : "score"), lane: score2.lane ?? null };
   return { class: "never_raised", stage: null, lane: null };
 }
-async function followReviewers(options, context2, runs, own) {
+async function followReviewers(options, context2, runs, own, baseline = false) {
   const reviewers = new Set((options.reviewers ?? []).map((login) => login.toLowerCase()));
-  if (reviewers.size === 0) return [];
+  const listed = (author) => baseline ? isBaselineLogin(author, options.baseline ?? "") : reviewers.has(author.toLowerCase());
+  if (baseline ? (options.baseline ?? "") === "" : reviewers.size === 0) return [];
   const recorded2 = runs.flatMap((run) => {
     const detail = runDetail(options.db, run.runId);
     return detail === null || run.headRef === null ? [] : [{ run, detail, at: Date.parse(detail.createdAt) }];
@@ -18084,11 +18210,11 @@ async function followReviewers(options, context2, runs, own) {
     const author = comment.user?.login;
     const line3 = comment.original_line ?? comment.line;
     const madeOn = comment.original_commit_id;
-    if (typeof comment.id !== "number" || comment.in_reply_to_id != null || isBot(comment.user) || author === void 0 || !reviewers.has(author.toLowerCase())) continue;
+    if (typeof comment.id !== "number" || comment.in_reply_to_id != null || !baseline && isBot(comment.user) || author === void 0 || !listed(author)) continue;
     if (typeof comment.pull_request_review_id === "number" && own.has(comment.pull_request_review_id)) continue;
     if (typeof comment.path !== "string" || typeof line3 !== "number" || typeof madeOn !== "string") continue;
     const made = Date.parse(comment.created_at ?? "");
-    const latest = recorded2.filter(({ run, at: at2 }) => sameHead(run.headRef, madeOn) && at2 <= made).at(-1);
+    const latest = recorded2.filter(({ run, at: at2 }) => sameHead(run.headRef, madeOn) && (baseline || at2 <= made)).at(-1);
     if (latest === void 0 || !covers(latest.detail, comment.path)) continue;
     const as = { findingId: `reviewer-comment-${comment.id}`, severity: "", path: comment.path, line: line3, text: "" };
     const decided = await decide2(options, context2, latest.run, as, comment);
@@ -18106,7 +18232,7 @@ async function followReviewers(options, context2, runs, own) {
       evidence: decided.evidence,
       checkedAt
     };
-    if (options.store !== false) saveReviewerFinding(options.db, finding);
+    if (options.store !== false && !baseline) saveReviewerFinding(options.db, finding);
     found2.push(finding);
   }
   return found2;
@@ -18255,9 +18381,9 @@ function saveOutcome(db, outcome) {
   );
 }
 function statsOf(rows2) {
-  const strong = rows2.filter((row2) => row2.strength === "strong");
-  const fixed = strong.filter((row2) => row2.outcome === "fixed").length;
-  const dismissed = strong.filter((row2) => row2.outcome === "dismissed").length;
+  const strong2 = rows2.filter((row2) => row2.strength === "strong");
+  const fixed = strong2.filter((row2) => row2.outcome === "fixed").length;
+  const dismissed = strong2.filter((row2) => row2.outcome === "dismissed").length;
   const decided = fixed + dismissed;
   return {
     tracked: rows2.length,
@@ -18553,9 +18679,9 @@ function wilsonUpper(k, n, z = 1.96) {
   return Math.min(1, (centre + margin) / (1 + z2 / n));
 }
 function statsOf2(rows2) {
-  const strong = rows2.filter((row2) => row2.strength === "strong");
-  const escaped = strong.filter((row2) => row2.outcome === "reverted" || row2.outcome === "changes_requested").length;
-  const survived = strong.filter((row2) => row2.outcome === "survived").length;
+  const strong2 = rows2.filter((row2) => row2.strength === "strong");
+  const escaped = strong2.filter((row2) => row2.outcome === "reverted" || row2.outcome === "changes_requested").length;
+  const survived = strong2.filter((row2) => row2.outcome === "survived").length;
   const settled = escaped + survived;
   const pending = rows2.filter((row2) => row2.outcome === "pending").length;
   return {
@@ -18635,6 +18761,8 @@ var CONFIG_KEYS = {
     "lanes",
     "suggestions",
     "linked_issues",
+    "baseline_as_evidence",
+    "baseline_login",
     "max_findings",
     "max_words_per_finding",
     "max_total_words",
@@ -18643,7 +18771,11 @@ var CONFIG_KEYS = {
     "mode_by_label",
     "label_rules",
     "samples",
-    "sample_above"
+    "sample_above",
+    "model_floor",
+    "model_order",
+    "effort_floor",
+    "efforts"
   ],
   "review.label_rules[]": ["paths", "label"],
   "review.human_review": [
@@ -18837,6 +18969,18 @@ function readCostMode(review2, result) {
       } else result.modeByLabel.push({ label: label3, mode: known });
     }
   }
+  const efforts = review2["efforts"];
+  if (efforts !== void 0) {
+    const block2 = asRecord2(efforts);
+    if (block2 === null) result.warnings.push("review.efforts must be a map of stage to effort level; ignoring it.");
+    for (const [key2, value] of Object.entries(block2 ?? {})) {
+      const known = MODEL_KEYS.find((candidate) => candidate === key2);
+      const level = EFFORTS.find((candidate) => candidate === value);
+      if (known === void 0) result.warnings.push(`review.efforts.${key2} is not a stage (${MODEL_KEYS.join(", ")}); ignoring it.`);
+      else if (level === void 0) result.warnings.push(`review.efforts.${key2} must be one of ${EFFORTS.join(", ")}; using the runner default.`);
+      else result.efforts[known] = level;
+    }
+  }
   const models = review2["models"];
   if (models === void 0) return;
   const block = asRecord2(models);
@@ -18853,6 +18997,44 @@ function readCostMode(review2, result) {
     } else {
       result.costMode.models[known] = value.trim();
     }
+  }
+}
+function readFloor(review2, result, trusted) {
+  const given = ["model_floor", "model_order", "effort_floor"].filter((key2) => review2[key2] !== void 0);
+  if (given.length === 0) return;
+  if (!trusted) {
+    const one = given.length === 1;
+    result.warnings.push(
+      `review.${given.join(", review.")} ${one ? "is" : "are"} read only from trusted configuration (--config, an absolute REVIEW_VOICE_CONFIG or the base commit), never a checkout; ignoring ${one ? "it" : "them"}.`
+    );
+    return;
+  }
+  const order = review2["model_order"];
+  if (order !== void 0) {
+    const names = Array.isArray(order) ? order.map((entry) => typeof entry === "string" ? entry.trim().toLowerCase() : "") : [];
+    if (names.length > 0 && !names.includes("") && new Set(names).size === names.length) result.floor.order = names;
+    else result.warnings.push(`review.model_order must be a list of distinct model names, lowest first; using ${DEFAULT_MODEL_ORDER.join(", ")}.`);
+  }
+  const floor = review2["model_floor"];
+  if (floor !== void 0) {
+    const block = asRecord2(floor);
+    if (block === null) result.warnings.push("review.model_floor must be a map of stage to model name; ignoring it.");
+    for (const [key2, value] of Object.entries(block ?? {})) {
+      const known = FLOOR_KEYS.find((candidate) => candidate === key2);
+      if (known === void 0) {
+        result.warnings.push(`review.model_floor.${key2} is not a stage (${FLOOR_KEYS.join(", ")}); ignoring it.`);
+      } else if (typeof value !== "string" || modelRank(value, result.floor.order) === null) {
+        result.warnings.push(`review.model_floor.${key2} must be a model review.model_order ranks (${result.floor.order.join(", ")}); ignoring it.`);
+      } else {
+        result.floor.models[known] = value.trim();
+      }
+    }
+  }
+  const effort = review2["effort_floor"];
+  if (effort !== void 0) {
+    const known = EFFORTS.find((candidate) => candidate === effort);
+    if (known === void 0) result.warnings.push(`review.effort_floor must be one of ${EFFORTS.join(", ")}; ignoring it.`);
+    else result.floor.effort = known;
   }
 }
 function parseLane(entry, taken, path, warnings) {
@@ -19839,7 +20021,7 @@ function configFileSource(repositoryRoot2, warnings = []) {
   }
   return { path: join10(repositoryRoot2, ".review-voice", "config.yaml"), source: "checkout" };
 }
-function readConfigDocument(value, repositoryRoot2, result, honourRunners, honourPolicySource = false) {
+function readConfigDocument(value, repositoryRoot2, result, honourRunners, trusted = honourRunners) {
   const doc = section(value, "", result.warnings);
   if (doc === null) return;
   const identity2 = section(doc["identity"], "identity", result.warnings);
@@ -19848,7 +20030,7 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners, honou
   }
   readReviewers(identity2, result);
   readTeamReviewers(identity2, result);
-  readPolicySource(identity2, result, honourPolicySource);
+  readPolicySource(identity2, result, trusted);
   const repositories = section(doc["repositories"], "repositories", result.warnings);
   for (const entry of asStringArray(repositories?.["include"])) {
     const problem = allowlistEntryProblem(entry);
@@ -19994,6 +20176,7 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners, honou
     const sampleAbove = review2["sample_above"];
     if (typeof sampleAbove === "number" && sampleAbove > 0 && sampleAbove <= 1) result.sampleAbove = sampleAbove;
     else if (sampleAbove !== void 0) result.warnings.push("review.sample_above must be a risk score above 0 and at most 1; ignoring it, so only thorough samples.");
+    readFloor(review2, result, trusted);
     readThresholds(review2, result);
     readLanes(review2["lanes"], result);
     readLabelRules(review2["label_rules"], result);
@@ -20003,6 +20186,12 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners, honou
     const linkedIssues = review2["linked_issues"];
     if (typeof linkedIssues === "boolean") result.linkedIssues = linkedIssues;
     else if (linkedIssues !== void 0) result.warnings.push("review.linked_issues must be true or false; using false.");
+    const baselineAsEvidence = review2["baseline_as_evidence"];
+    if (typeof baselineAsEvidence === "boolean") result.baselineAsEvidence = baselineAsEvidence;
+    else if (baselineAsEvidence !== void 0) result.warnings.push("review.baseline_as_evidence must be true or false; using false.");
+    const baselineLogin = review2["baseline_login"];
+    if (typeof baselineLogin === "string" && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/.test(baselineLogin)) result.baselineLogin = baselineLogin;
+    else if (baselineLogin !== void 0 && baselineLogin !== null) result.warnings.push("review.baseline_login must be a GitHub login such as coderabbitai[bot]; ignored.");
     result.firstPartyPaths = readFirstPartyPaths(review2["first_party_paths"], result.warnings);
     for (const entry of asStringArray(review2["linked_repositories"])) {
       const problem = allowlistEntryProblem(entry);
@@ -20083,10 +20272,14 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     requestReviewersEnabled: false,
     samples: DEFAULT_SAMPLES,
     sampleAbove: null,
+    efforts: {},
+    floor: { models: {}, order: DEFAULT_MODEL_ORDER, effort: null },
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},
     linkedIssues: false,
+    baselineAsEvidence: false,
+    baselineLogin: null,
     firstPartyPaths: [],
     linkedRepositories: [],
     layers: [],
@@ -22155,7 +22348,7 @@ async function raisedByOthers(options, run, findings, checks = []) {
       fixConfidence: null,
       technicalConfidence: 0
     };
-    const match = thread.find((entry) => alreadySaidOnThread(candidate, [entry.comment]) !== null);
+    const match = thread.find((entry) => (candidate.baselineCommentId === void 0 || entry.comment.id !== candidate.baselineCommentId) && alreadySaidOnThread(candidate, [entry.comment]) !== null);
     if (match !== void 0) {
       raised.push({ path: finding.path, line: finding.line, raisedBy: match.comment.author, commentUrl: match.url });
     }
@@ -22839,7 +23032,7 @@ async function runPass(options, json2) {
       lines2.push(...listed);
       held.push(...listed);
     }
-    const followed = await followOutcomes(client, db, deps, config2.ownerReviewer, config2.outcomes?.approvalWindowDays);
+    const followed2 = await followOutcomes(client, db, deps, config2.ownerReviewer, config2.outcomes?.approvalWindowDays);
     const swept = sweepRetention(db, config2, deps);
     if (json2) {
       deps.out(JSON.stringify(rows2, null, 2));
@@ -22849,7 +23042,7 @@ async function runPass(options, json2) {
     } else {
       const totals = [...counts].map(([status, count4]) => `${count4} ${status}`).join(", ");
       lines2.push(
-        `${queue.entries.length} entr${queue.entries.length === 1 ? "y" : "ies"}${totals === "" ? "" : `: ${totals}`}; ${queue.notReached.length} not reached; outcomes followed on ${followed} pull request(s)`
+        `${queue.entries.length} entr${queue.entries.length === 1 ? "y" : "ies"}${totals === "" ? "" : `: ${totals}`}; ${queue.notReached.length} not reached; outcomes followed on ${followed2} pull request(s)`
       );
       if (swept !== null) lines2.push(swept);
       deps.out(lines2.join("\n"));
@@ -23211,8 +23404,8 @@ function recordFeedback(db, input) {
   });
   return { ok: true, feedbackId, reviewRunId, findingId };
 }
-function unlabelledFindings(db) {
-  const runs = db.prepare("SELECT review_run_id, output_json FROM review_runs").all();
+function unlabelledFindings(db, { since } = {}) {
+  const runs = since === void 0 ? db.prepare("SELECT review_run_id, output_json FROM review_runs").all() : db.prepare("SELECT review_run_id, output_json FROM review_runs WHERE created_at >= ?").all(since);
   const labelled = new Set(
     db.prepare("SELECT review_run_id, finding_id FROM feedback").all().map((row2) => `${row2.review_run_id}:${row2.finding_id}`)
   );
@@ -23231,8 +23424,11 @@ function unlabelledFindings(db) {
   }
   return unlabelled;
 }
-function feedbackTotals(db) {
-  const rows2 = db.prepare("SELECT action, COUNT(*) AS n FROM feedback GROUP BY action").all();
+function labelledFindings(db) {
+  return db.prepare("SELECT COUNT(*) AS n FROM (SELECT DISTINCT review_run_id, finding_id FROM feedback)").get().n;
+}
+function feedbackTotals(db, { since } = {}) {
+  const rows2 = since === void 0 ? db.prepare("SELECT action, COUNT(*) AS n FROM feedback GROUP BY action").all() : db.prepare("SELECT action, COUNT(*) AS n FROM feedback WHERE created_at >= ? GROUP BY action").all(since);
   const by = Object.fromEntries(rows2.map((row2) => [row2.action, row2.n]));
   const kept = by["keep"] ?? 0;
   const rewritten = by["rewrite"] ?? 0;
@@ -23369,7 +23565,10 @@ var COMMAND_HELP = {
       "                         is accepted at a line of its base copy, and posts in the review body",
       "  --apply-patch-lines    Move a line that is a diff.patch line number to the new-file line it names",
       "                         (same file, added line); notes on stderr, and kept is listed on stdout",
-      "  --thread <path>        Drop thread repeats; flag near ones for the verifier",
+      "  --thread <path>        Drop thread repeats; flag near ones for the verifier. With review.baseline_as_evidence,",
+      "                         review.baseline_login's open root comments on changed lines join kept as untrusted",
+      "                         candidates (source: baseline, confidence 0) for the verifier, never as findings, each",
+      "                         checked against the thread without its own comment; no baseline_login warns (#598)",
       "  --evidence <path>      Drop static signal restatements into droppedAsTool; emits the full kept report",
       "  --owner <login>        Owner for --thread; default from config",
       "  --held-from <run-ids>  Drop or flag repeats of those runs' held findings; several",
@@ -23805,7 +24004,7 @@ var COMMAND_HELP = {
       "                            (default 0.68); a verified verifier-sourced claim reports its",
       "                            score without gating on it",
       "  --severity <id>=<tier>    Owner downgrade, or a raise up to the requested tier when reach is unknown (repeatable)",
-      "  --promote <id>            Owner posts a belowGate or suppressed[] finding past its gate (repeatable)",
+      "  --promote <id>            Owner posts a belowGate, suppressed[] or repeats[] finding past its gate (repeatable)",
       "  --as-question <id>        Owner posts a verified minor or nit as a question, past its gate as --promote",
       "                            would (repeatable); refuses blocking, important, a question, or verified not true",
       "  --allow-unverifiable      With --promote or --as-question: also lift the unverifiable cap; needs --owner-note",
@@ -23819,7 +24018,7 @@ var COMMAND_HELP = {
       "  --promote posts it past that policy. --as-question sets the tier to question with",
       "  ownerQuestion: true, which record stores and explain shows, and ownerQuestionFrom, the",
       "  tier verdict.min_posted_tier still ranks it by. A candidate that is not eligible is in exactly",
-      "  one of belowGate[], suppressed[], unverified[], absenceContradicted[] and rejected[]; rejected[]",
+      "  one of belowGate[], suppressed[], unverified[], absenceContradicted[], repeats[] and rejected[]; rejected[]",
       "  holds every other one, with its rejectedBecause. Every entry names its candidate as candidate_id,",
       "  like candidates and verification; candidateId is still written beside it",
       "  but is deprecated.",
@@ -23884,6 +24083,8 @@ var COMMAND_HELP = {
       "review-voice evaluate calibration --labels <file> [--thresholds <file>] [--repository <o/r>] [--text]",
       "review-voice evaluate calibration --labels <file> --stability <k> [--confirm] [--thresholds <file>] [--text]",
       "review-voice evaluate label-sample --out <file> --n <k> --seed <s> [--repository <o/r>] [--since <date>]",
+      "review-voice evaluate --digest [--since <Nd>]",
+      "review-voice evaluate --gate-against <previous.json> [--current <file>]",
       "  Report the evaluation metrics against their targets. The two subcommands measure",
       "  calibration against human labels instead (#481, docs/adr/0040); each takes only its own flags.",
       "",
@@ -23897,6 +24098,26 @@ var COMMAND_HELP = {
       "                         A file from `recall --runs` gives each figure as the mean over its runs, and the",
       "                         basis states the number of runs and the range from the lowest to the highest run",
       "  --since <Nd>           Window in days for posted_fixed_rate_recent and posted_dismissed_rate_recent (default 30d)",
+      "  --digest               Instead of the metrics, a short markdown digest of the window (default 7d): reviews,",
+      "                         owner-accepted and strong-outcome precision, held findings promoted, cost per review",
+      "                         (median cost, or median tokens when no cost was recorded). Takes only --since",
+      "  --gate-against <file>  The release precision gate (#599): compare owner_accepted_precision with the previous",
+      "                         record in <file>; exits 1 when it fell by more than 5 points. Inert (exit 0) with",
+      "                         under 50 labels on either side or no such file. Prints the current record",
+      "                         {owner_accepted_precision, labelled} on stdout, the verdict on stderr",
+      "  --current <file>       With --gate-against, read the current record from <file>, never the store (CI)",
+      "  --baseline <login>     Instead of the metrics, compare the reviews posted in the --since window with another",
+      "                         bot reviewer's root inline comments at the same heads (#598), paired by path and line",
+      "                         within 3: only Review Voice, only baseline, both, and neither but fixed (an",
+      "                         identity.reviewers comment the author fixed). Per pull request, in total and by lens,",
+      "                         then each pair with its strong outcome (fixed or dismissed). Reads GitHub for the",
+      "                         allowlisted repositories as `outcomes` does, stores nothing and posts nothing. Takes",
+      "                         --json and --since, not --html or --recall",
+      "Model floor: with review.model_floor or review.effort_floor set in trusted configuration (docs/adr/0043),",
+      '  a "below floor" line counts the recorded runs whose Claude stages ran a model or effort below the',
+      "  floor as it is now (a stage that recorded no effort ran at the runner default, which counts as below",
+      "  an effort floor) and lists the newest 20 with each stage; --json adds below_floor {runs, count, below}.",
+      "  Nothing without one.",
       "Calibration (evaluate calibration):",
       "  --labels <file>        JSON array of {run, candidate_id, label, note?}; label is TRUE, TRUE-NOT-WORTH,",
       '                         PARTLY, FALSE, UNCHECKABLE or "" for a row not yet labelled (required). A bad',
@@ -23939,7 +24160,7 @@ var COMMAND_HELP = {
       "  per non-empty stratum when --n reaches the stratum count. Each sheet row carries run, candidate_id,",
       "  an empty label, repository, pull_number, head_sha, path, line, location (path:line), severity,",
       "  category, claim, verifier_confidence, verified and band, so a filled sheet goes straight to --labels.",
-      "Reads: nothing on stdin; the local store, and the results file with --recall; calibration also reads",
+      "Reads: nothing on stdin; the local store, the results file with --recall, and GitHub with --baseline; calibration also reads",
       "  --labels and --thresholds. Neither subcommand reads the network or writes the store, and only --stability calls a model.",
       "Writes: text (or JSON) on stdout; --json also carries stage_seconds, the median and p95 seconds per stage",
       "  over the runs that measured it (null when none did) beside unmeasured, the runs that recorded the stage",
@@ -24452,7 +24673,7 @@ var COMMAND_HELP = {
       '  --held <path>          Candidates held back, as [{"path","line","verdict","source","reason"}]',
       `                         or {"held": [...]}; verdict one of ${HELD_VERDICTS.join(", ")}`,
       "                         restates-tool names the tool in source and its signal line and message in reason",
-      "                         Raw entries of check-candidates droppedAsRepeat and score belowGate or rejected are accepted too",
+      "                         Raw entries of check-candidates droppedAsRepeat and score belowGate, repeats or rejected are accepted too",
       "                         Warns on stderr, and still records, when a path is in neither --files nor --candidates",
       "  --body-findings <path> One verified simplification from check-simplification; requires --diff-file",
       "  --carried-from <run>   Validate findings carried by `carry` (needs --head; run in its clone)",
@@ -24552,8 +24773,8 @@ var COMMAND_HELP = {
       "Sampling: with review.sample_above, the queue's risk score of the change (queue.rank.weights or",
       "  the defaults, without age) at or above it makes any mode sample review.samples times, at least 2,",
       "  and the JSON gains sampledByRisk: {score, sample_above} (docs/adr/0047).",
-      "Reads: --files, --diff-file, --authorship, and review.mode, review.mode_by_label, review.models, verification.enabled and",
-      "  the reproduction block from .review-voice/config.yaml when the working directory has one, or an",
+      "Reads: --files, --diff-file, --authorship, and review.mode, review.mode_by_label, review.models, review.efforts,",
+      "  verification.enabled and the reproduction block from .review-voice/config.yaml when the working directory has one, or an",
       "  absolute REVIEW_VOICE_CONFIG; runners only from an absolute REVIEW_VOICE_CONFIG whose source is the",
       "  operator's (no REVIEW_VOICE_CONFIG_SOURCE beside it, or flag or env there; the review driver passes",
       "  its --config file as flag), never from the working directory's .review-voice/config.yaml or a",
@@ -24565,8 +24786,18 @@ var COMMAND_HELP = {
       "  (the challenge then runs on none and its findings are held, never challenged on claude instead;",
       "  no incremental or interdiff review releases such a hold, and a full review, review --full,",
       "  is what re-checks the finding once the value is fixed)",
-      "  and `runners` (the configured runner blocks); config warnings on stderr.",
-      "Exit codes: 0 ok, 2 bad invocation or unreadable input (an --authorship file included)."
+      "  `efforts` (review.efforts, analyst falling back to lanes; a stage left out runs at the runner",
+      "  default and the review driver passes no --effort) and `runners` (the configured runner blocks);",
+      "  config warnings on stderr.",
+      "Model floor: review.model_floor, review.model_order and review.effort_floor are read only from",
+      "  trusted configuration (--config, an absolute REVIEW_VOICE_CONFIG, or a base commit copy whose",
+      "  REVIEW_VOICE_CONFIG_SOURCE is base), never the working directory's file, which warns (docs/adr/0043).",
+      "  A stage whose model is below its floor, or is a model review.model_order does not rank, or whose",
+      "  review.efforts level is below review.effort_floor or not set (the runner default is not known), is",
+      '  refused: "plan: refused, stage <key>: ..." first on stderr, no plan, exit 2. The model or effort is',
+      "  never raised to meet it.",
+      "Exit codes: 0 ok, 2 bad invocation, unreadable input (an --authorship file included) or a stage",
+      "  below its model or effort floor."
     )
   },
   lanes: {
@@ -24687,6 +24918,7 @@ var COMMAND_HELP = {
     summary: "Record feedback on a finding",
     body: lines(
       "review-voice feedback <rv_NN|run-id:rv_NN> <action> [flags]",
+      "review-voice feedback --quick",
       "  Record feedback on a finding.",
       "",
       "Positional:",
@@ -24695,8 +24927,11 @@ var COMMAND_HELP = {
       "Flags:",
       "  --reason <text>        Why",
       "  --replacement <text>   The wording to prefer (for a rewrite)",
-      "Reads: nothing on stdin.",
-      "Writes: one feedback record to the local store.",
+      "  --quick                Walk the last review's unlabelled findings, one key per line on stdin:",
+      "                         k keep, d dismiss, r rewrite (the next line is the replacement text),",
+      "                         s skip. End of input stops the walk; the rest stay unlabelled",
+      "Reads: nothing on stdin; with --quick, the keys.",
+      "Writes: one feedback record to the local store; with --quick, one per labelled finding.",
       "Exit codes: 0 recorded, 1 unknown finding, 2 bad invocation or action."
     )
   },
@@ -24721,6 +24956,7 @@ var COMMAND_HELP = {
       "review-voice status",
       "  Show what is stored locally. Takes no flags.",
       "  Says whether the baseline voice is in use or how many reviewers the corpus covers.",
+      "  Counts labelled and unlabelled findings, beside the strong fixed and dismissed outcomes.",
       "  When watch has run: its heads counted by status, and the five newest.",
       "",
       "Reads: nothing on stdin; the local store and config.",
@@ -24875,6 +25111,7 @@ var COMMAND_HELP = {
       "Flags:",
       "  --name <agent>         The agent file name, e.g. diff-analyst",
       "  --model <model>        The model to run it on, e.g. haiku",
+      "  --effort <level>       claude --effort: low, medium, high, xhigh or max (default: none, the runner default)",
       "  --schema <file.json>   The JSON Schema its answer must satisfy",
       "  --cwd <dir>            The repository clone it may read (default: the current directory)",
       "  --timeout <seconds>    Kill the call after this long (default 600, at most 3600)",
@@ -24882,8 +25119,12 @@ var COMMAND_HELP = {
       "  $REVIEW_VOICE_FAKE_AGENTS=<dir>, serves canned output from <dir>/<agent>.<n>.json instead.",
       "Writes: the result as JSON on stdout ({ok, output, costUsd, seconds, error}); the fake",
       "  backend records each call under <dir>/.calls/.",
+      "Model floor: --model below review.model_floor for the agent's stage (as `plan` reads it; an",
+      "  agent that is no named stage's is a lane's) is refused with exit 2 before any call (docs/adr/0043),",
+      "  and so is --effort below review.effort_floor, or no --effort while one is set.",
       "Exit codes: 0 the agent returned valid output, 1 the agent failed or timed out,",
-      "  2 bad invocation (unknown agent, unreadable schema, disallowed tool)."
+      "  2 bad invocation (unknown agent, unreadable schema, disallowed tool, unknown --effort) or a model",
+      "  or effort below its floor."
     )
   },
   doctor: {
@@ -25261,6 +25502,7 @@ function claudeArguments(spec, addDirs, env) {
     agentFile(spec.name),
     "--model",
     spec.model,
+    ...spec.effort === void 0 ? [] : ["--effort", spec.effort],
     // An empty value is how claude disables every built-in tool; leaving the
     // flag out would grant the default set.
     "--tools",
@@ -25286,13 +25528,13 @@ function interpretEnvelope(stdout, stderr, code4) {
   }
   const costUsd = typeof envelope?.total_cost_usd === "number" ? envelope.total_cost_usd : null;
   const tokens = tokensOf(envelope?.usage);
-  const counted = tokens === void 0 ? {} : { tokens };
+  const counted2 = tokens === void 0 ? {} : { tokens };
   if (code4 === 0 && envelope !== null && envelope.is_error === false && envelope.structured_output !== void 0) {
-    return { ok: true, output: envelope.structured_output, costUsd, ...counted };
+    return { ok: true, output: envelope.structured_output, costUsd, ...counted2 };
   }
   const result = typeof envelope?.result === "string" ? envelope.result : "";
   const detail = firstChars(result) || firstChars(stderr) || firstChars(stdout) || (code4 === 0 ? "claude returned no structured output" : `claude exited with code ${code4}`);
-  return { ok: false, output: null, costUsd, ...counted, error: detail };
+  return { ok: false, output: null, costUsd, ...counted2, error: detail };
 }
 function spawnWatched(bin, args, input, options) {
   return new Promise((resolve19) => {
@@ -25669,6 +25911,7 @@ function runFake(spec, prompt, dir, cwd = "", addDirs = []) {
       {
         name: spec.name,
         model: spec.model,
+        ...spec.effort === void 0 ? {} : { effort: spec.effort },
         tools: spec.tools,
         timeoutMs: spec.timeoutMs ?? null,
         cwd,
@@ -27366,10 +27609,10 @@ function noteConfigChange(run) {
 function skip(run, name, reason2) {
   run.stages.push({ name, seconds: 0, skipped: reason2 });
 }
-function account(run, name, model, result, family = "claude") {
+function account(run, name, model, result, family = "claude", effort) {
   let stage = run.stages.find((entry) => entry.name === name && entry.skipped === void 0);
   if (stage === void 0) {
-    stage = { name, seconds: 0, model, family };
+    stage = { name, seconds: 0, model, family, ...effort === void 0 ? {} : { effort } };
     run.stages.push(stage);
   }
   stage.models = [...stage.models ?? [], model];
@@ -27385,7 +27628,16 @@ function account(run, name, model, result, family = "claude") {
 async function agent(run, stage, name, model, schema4, prompt, check, runner) {
   let current = prompt;
   let refusal2 = "";
-  const spec = { name, model, tools: readAgentTools(name), schema: schema4, ...runner === void 0 ? {} : { runner, timeoutMs: runner.timeoutSeconds * 1e3 } };
+  const key2 = stageKey(stage);
+  const effort = runner === void 0 && key2 !== null ? run.plan?.efforts?.[key2] : void 0;
+  const spec = {
+    name,
+    model,
+    ...effort === void 0 ? {} : { effort },
+    tools: readAgentTools(name),
+    schema: schema4,
+    ...runner === void 0 ? {} : { runner, timeoutMs: runner.timeoutSeconds * 1e3 }
+  };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let result;
     try {
@@ -27393,7 +27645,7 @@ async function agent(run, stage, name, model, schema4, prompt, check, runner) {
     } catch (error) {
       result = { ok: false, output: null, costUsd: null, seconds: 0, error: error instanceof Error ? error.message : String(error) };
     }
-    account(run, stage, model, result, runner?.family);
+    account(run, stage, model, result, runner?.family, effort);
     const problem = result.ok ? await check(result.output) : `the call failed: ${result.error ?? "no output"}`;
     if (problem === null) return { ok: true, output: result.output };
     refusal2 = problem;
@@ -27842,8 +28094,8 @@ async function lanes(run) {
 }
 async function verify(run) {
   if (run.kept.length === 0) return skip(run, "verifier", "no candidates");
-  const strong = run.kept.some((candidate) => candidate["severity"] === "important" || candidate["severity"] === "blocking");
-  const { model } = modelForFinding(run.plan, "verify", strong ? "important" : "minor");
+  const strong2 = run.kept.some((candidate) => candidate["severity"] === "important" || candidate["severity"] === "blocking");
+  const { model } = modelForFinding(run.plan, "verify", strong2 ? "important" : "minor");
   const result = await agent(run, "verifier", "evidence-verifier", model ?? "sonnet", SCHEMAS.verification, verifierPrompt({ ...files(run), reproductionRunners: reproductionRunners(run) }), async (output2) => {
     writeJson(at(run, "verification.json"), withoutCounts(output2));
     const checked = await cli(run, ["check-verification", "--candidates", at(run, "checked.json")], JSON.stringify(withoutCounts(output2)));
@@ -28063,6 +28315,9 @@ async function score(run) {
       "policy",
       `held by approved policy${typeof version === "number" ? ` version ${version}` : ""} (rule ${String(entry["ruleId"] ?? "")})`
     );
+  }
+  for (const entry of list2(scores["repeats"])) {
+    hold(entry, "repeat", "verifier", typeof entry["reason"] === "string" ? entry["reason"] : "the verifier judged this a repeat of the thread");
   }
   for (const entry of list2(scores["unverified"])) {
     const missing = Array.isArray(entry["requiredContextMissing"]) ? entry["requiredContextMissing"].join("; ") : "context";
@@ -28977,6 +29232,10 @@ function verificationProblem(list3) {
       const atWord = /\s/.test(cut5) && !/\s/.test(materialReason.charAt(300));
       entry[key2] = (atWord ? cut5.replace(/\s+\S*$/, "") : cut5).trimEnd();
       console.error(`Warning: ${who}: material_reason was ${materialReason.length} characters; truncated to at most 300.`);
+    }
+    const isRepeat = entry["is_repeat"] ?? entry["isRepeat"];
+    if (isRepeat !== void 0 && typeof isRepeat !== "boolean") {
+      return `${who}: is_repeat must be true or false.`;
     }
     const severityFit = entry["severity_fit"] ?? entry["severityFit"];
     if (severityFit !== void 0 && !isSeverityFit(severityFit)) {
@@ -29953,10 +30212,18 @@ function retrieveCommand(argv) {
 }
 
 // plugins/review-voice/src/cli/feedback.ts
+import { createInterface } from "node:readline";
 function feedbackCommand(argv) {
+  if (argv[0] === "--quick") {
+    if (argv.length > 1) {
+      console.error("Usage: feedback --quick (takes no other arguments)");
+      return 2;
+    }
+    return quickFeedback();
+  }
   const [findingRef, actionRaw] = argv;
   if (findingRef === void 0 || actionRaw === void 0) {
-    console.error("Usage: feedback <rv_NN> <action>");
+    console.error("Usage: feedback <rv_NN> <action>, or feedback --quick");
     return 2;
   }
   const action = normaliseAction(actionRaw);
@@ -29980,6 +30247,79 @@ function feedbackCommand(argv) {
     console.log(`Recorded ${action} for ${result.findingId}.`);
     return 0;
   } finally {
+    db.close();
+  }
+}
+var QUICK_KEYS = /* @__PURE__ */ new Map([
+  ["k", "keep"],
+  ["d", "dismiss"],
+  ["r", "rewrite"],
+  ["s", "skip"]
+]);
+async function quickFeedback() {
+  const db = openDatabase();
+  const reader = createInterface({ input: process.stdin, terminal: false });
+  const lines2 = reader[Symbol.asyncIterator]();
+  const ask = async (prompt) => {
+    process.stdout.write(prompt);
+    const next = await lines2.next();
+    return next.done === true ? null : String(next.value).trim();
+  };
+  try {
+    const run = latestRun(db);
+    if (run === null) {
+      console.error("No review has been recorded yet.");
+      return 1;
+    }
+    const labelled = new Set(
+      db.prepare("SELECT DISTINCT finding_id FROM feedback WHERE review_run_id = ?").all(run.reviewRunId).map(
+        (row2) => row2.finding_id
+      )
+    );
+    const pending = terminalSafeDeep(run.findings.filter((finding) => !labelled.has(finding.findingId)));
+    if (pending.length === 0) {
+      console.log("Every finding of the last review carries a label.");
+      return 0;
+    }
+    const counts = { keep: 0, dismiss: 0, rewrite: 0, skip: 0 };
+    walk: for (const finding of pending) {
+      console.log(`${finding.findingId} [${finding.severity}] ${finding.path}:${finding.line} ${finding.text.split("\n")[0] ?? ""}`);
+      let choice;
+      while (choice === void 0) {
+        const key2 = await ask("k keep, d dismiss, r rewrite, s skip: ");
+        if (key2 === null) break walk;
+        choice = QUICK_KEYS.get(key2.toLowerCase());
+        if (choice === void 0) console.log(`Unknown key "${key2}".`);
+      }
+      if (choice === "skip") {
+        counts.skip += 1;
+        continue;
+      }
+      let replacementText;
+      if (choice === "rewrite") {
+        replacementText = await ask("Replacement text: ") ?? "";
+        if (replacementText === "") {
+          console.log("No replacement text; skipped.");
+          counts.skip += 1;
+          continue;
+        }
+      }
+      const result = recordFeedback(db, {
+        findingRef: `${run.reviewRunId}:${finding.findingId}`,
+        action: choice,
+        replacementText,
+        actor: "owner"
+      });
+      if (!result.ok) {
+        console.error(result.error);
+        return 1;
+      }
+      counts[choice] += 1;
+    }
+    console.log(`Recorded ${counts.keep} keep, ${counts.dismiss} dismiss, ${counts.rewrite} rewrite; ${counts.skip} skipped.`);
+    return 0;
+  } finally {
+    reader.close();
     db.close();
   }
 }
@@ -30850,9 +31190,114 @@ async function policyCommand(argv) {
 
 // plugins/review-voice/src/cli/evaluate.ts
 import { execFileSync as execFileSync10 } from "node:child_process";
-import { mkdirSync as mkdirSync9, mkdtempSync as mkdtempSync5, readFileSync as readFileSync24, rmSync as rmSync9, writeFileSync as writeFileSync11 } from "node:fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync9, mkdtempSync as mkdtempSync5, readFileSync as readFileSync24, rmSync as rmSync9, writeFileSync as writeFileSync11 } from "node:fs";
 import { tmpdir as tmpdir4 } from "node:os";
 import { dirname as dirname15, join as join26 } from "node:path";
+
+// plugins/review-voice/src/evaluate/baseline.ts
+var zero = () => ({ only_review_voice: 0, only_baseline: 0, both: 0, neither_but_fixed: 0 });
+var followed = (entry) => ({ outcome: entry.outcome, strength: entry.strength });
+var strong = (...entries) => entries.find((entry) => entry?.strength === "strong")?.outcome ?? null;
+function lensReader(db) {
+  const runs = /* @__PURE__ */ new Map();
+  return (run, finding) => {
+    let lenses = runs.get(run);
+    if (lenses === void 0) {
+      lenses = /* @__PURE__ */ new Map();
+      for (const stored of runDetail(db, run)?.findings ?? []) {
+        const record3 = stored;
+        const lens = record3["lensId"] ?? record3["lens_id"];
+        if (typeof lens === "string" && lens !== "") lenses.set(stored.findingId, lens);
+      }
+      runs.set(run, lenses);
+    }
+    return lenses.get(finding) ?? "none";
+  };
+}
+function compareBaseline(input) {
+  const pairs2 = [];
+  const runs = /* @__PURE__ */ new Set([...input.outcomes.map((o) => o.reviewRunId), ...input.baselineFindings.map((b) => b.reviewRunId), ...input.reviewerFindings.map((r) => r.reviewRunId)]);
+  for (const run of runs) {
+    const ours = input.outcomes.filter((o) => o.reviewRunId === run);
+    const theirs = input.baselineFindings.filter((b) => b.reviewRunId === run);
+    const matched = pairLocations(ours, theirs);
+    const asBaseline = (b) => ({ comment: b.commentId, class: b.class, stage: b.stage, ...followed(b) });
+    ours.forEach((o, index) => {
+      const other = matched.find(([mine]) => mine === index);
+      const b = other === void 0 ? null : theirs[other[1]];
+      const rv = { finding: o.findingId, ...followed(o) };
+      pairs2.push({
+        kind: b === null ? "only_review_voice" : "both",
+        repository: o.repository,
+        pull: o.pullNumber,
+        run,
+        path: o.path,
+        line: o.line,
+        lens: input.lensOf(run, o.findingId),
+        review_voice: rv,
+        baseline: b === null ? null : asBaseline(b),
+        reviewer: null,
+        outcome: strong(rv, b)
+      });
+    });
+    theirs.forEach((b, index) => {
+      if (matched.some(([, at2]) => at2 === index)) return;
+      pairs2.push({ kind: "only_baseline", repository: b.repository, pull: b.pullNumber, run, path: b.path, line: b.line, lens: "none", review_voice: null, baseline: asBaseline(b), reviewer: null, outcome: strong(b) });
+    });
+    for (const r of input.reviewerFindings) {
+      if (r.reviewRunId !== run || r.outcome !== "fixed" || r.strength !== "strong" || r.class === "also_posted") continue;
+      if (pairLocations([r], theirs).length > 0) continue;
+      pairs2.push({
+        kind: "neither_but_fixed",
+        repository: r.repository,
+        pull: r.pullNumber,
+        run,
+        path: r.path,
+        line: r.line,
+        lens: "none",
+        review_voice: null,
+        baseline: null,
+        reviewer: { author: r.author, comment: r.commentId, ...followed(r) },
+        outcome: "fixed"
+      });
+    }
+  }
+  const totals = zero();
+  const byPull = /* @__PURE__ */ new Map();
+  const byLens = /* @__PURE__ */ new Map();
+  for (const pair of pairs2) {
+    totals[pair.kind] += 1;
+    const key2 = `${pair.repository}#${pair.pull}`;
+    const pull = byPull.get(key2) ?? { repository: pair.repository, pull: pair.pull, ...zero() };
+    pull[pair.kind] += 1;
+    byPull.set(key2, pull);
+    const lens = byLens.get(pair.lens) ?? zero();
+    lens[pair.kind] += 1;
+    byLens.set(pair.lens, lens);
+  }
+  return {
+    baseline: input.baseline,
+    window_days: input.windowDays,
+    totals,
+    by_pull: [...byPull.values()].sort((a, b) => a.repository.localeCompare(b.repository) || a.pull - b.pull),
+    by_lens: Object.fromEntries([...byLens.entries()].sort(([a], [b]) => a.localeCompare(b))),
+    pairs: pairs2
+  };
+}
+var counted = (counts) => `only Review Voice ${counts.only_review_voice}, only baseline ${counts.only_baseline}, both ${counts.both}, neither but fixed ${counts.neither_but_fixed}`;
+function formatBaselineText(comparison) {
+  const lenses = Object.entries(comparison.by_lens);
+  return [
+    `baseline ${comparison.baseline} against Review Voice, last ${comparison.window_days} day(s)`,
+    ...comparison.by_pull.map((pull) => `  ${`${pull.repository}#${pull.pull}`.padEnd(24)} ${counted(pull)}`),
+    `  ${"total".padEnd(24)} ${counted(comparison.totals)}`,
+    ...lenses.length === 0 ? [] : ["by lens", ...lenses.map(([lens, counts]) => `  ${lens.padEnd(24)} ${counted(counts)}`)],
+    ...comparison.pairs.map((pair) => {
+      const outcome = pair.outcome === null ? "no strong outcome" : pair.outcome;
+      return `${pair.repository}#${pair.pull} ${pair.kind} ${pair.path}:${pair.line} ${outcome}`;
+    })
+  ];
+}
 
 // plugins/review-voice/src/evaluate/report.ts
 var CUT_AT = 120;
@@ -31185,9 +31630,9 @@ function readRecallResults(path) {
       if (foreign.length > 0) throw bad(`${label3}.attempts[${run}] carries ${foreign.join(", ")}, which one run does not record`);
       checked({ ...attempt, class: entry["class"] }, `${label3}.attempts[${run}]`);
     }
-    const [counted, scored, other] = entry["class"] === "positive" ? ["hits", "hit", "silentRuns"] : ["silentRuns", "silent", "hits"];
+    const [counted2, scored, other] = entry["class"] === "positive" ? ["hits", "hit", "silentRuns"] : ["silentRuns", "silent", "hits"];
     const count4 = attempts.filter((attempt) => attempt[scored] === true).length;
-    if (entry[counted] !== count4) throw bad(`${label3}.${counted} is ${JSON.stringify(entry[counted])} but its attempts give ${count4}`);
+    if (entry[counted2] !== count4) throw bad(`${label3}.${counted2} is ${JSON.stringify(entry[counted2])} but its attempts give ${count4}`);
     if (entry[other] !== void 0) throw bad(`${label3} is a ${String(entry["class"])} fixture and carries ${other}`);
   }
   for (const key2 of RATES) {
@@ -31996,6 +32441,82 @@ function formatStabilityText(report) {
 `;
 }
 
+// plugins/review-voice/src/evaluate/digest.ts
+var percent = (value) => `${(value * 100).toFixed(0)}%`;
+function promotionsOf(outputJson) {
+  try {
+    const scores = JSON.parse(outputJson)?.scores;
+    return Array.isArray(scores) ? scores.filter((entry) => typeof entry === "object" && entry !== null && entry.ownerPromotion != null).length : 0;
+  } catch {
+    return 0;
+  }
+}
+function weeklyDigest(db, options) {
+  const since = windowStart(options.days, options.now);
+  const runs = db.prepare("SELECT output_json, stages_json FROM review_runs WHERE created_at >= ?").all(since);
+  const labels = feedbackTotals(db, { since });
+  const labelled = labels.kept + labels.rewritten + labels.dismissed;
+  const unlabelled = unlabelledFindings(db, { since });
+  const strong2 = postedStats(db, { since });
+  const promoted = runs.reduce((sum, run) => sum + promotionsOf(run.output_json), 0);
+  const costs = [];
+  const tokens = [];
+  for (const run of runs) {
+    const stages = parseStages(run.stages_json);
+    if (stages === null || stages.length === 0) continue;
+    if (stages.every((stage) => stage.cost !== null)) costs.push(stages.reduce((sum, stage) => sum + stage.cost, 0));
+    if (stages.every((stage) => stage.tokens !== null)) tokens.push(stages.reduce((sum, stage) => sum + stage.tokens, 0));
+  }
+  const cost = costs.length > 0 ? `median $${median(costs).toFixed(2)} over ${costs.length} costed review(s)` : tokens.length > 0 ? `median ${median(tokens)} tokens over ${tokens.length} review(s); no cost recorded` : "not recorded";
+  return [
+    `# Review Voice digest, last ${options.days} days`,
+    "",
+    `- Reviews: ${runs.length}`,
+    `- Owner-accepted precision: ${labels.ownerPrecision === null ? "no labels recorded" : `${percent(labels.ownerPrecision)} (${labels.kept + labels.rewritten} kept or rewritten of ${labelled} labelled)`}; ${unlabelled} finding(s) unlabelled`,
+    `- Strong-outcome precision: ${strong2.fixedRate === null ? "no strong outcomes" : `${percent(strong2.fixedRate)} (${strong2.fixed} fixed of ${strong2.fixed + strong2.dismissed} posted findings fixed or dismissed)`}`,
+    `- Held findings promoted: ${promoted}`,
+    `- Cost per review: ${cost}`,
+    ""
+  ].join("\n");
+}
+var GATE_MIN_LABELS = 50;
+var GATE_MAX_DROP_POINTS = 5;
+function precisionRecord(db) {
+  const totals = feedbackTotals(db);
+  return { owner_accepted_precision: totals.ownerPrecision, labelled: totals.kept + totals.rewritten + totals.dismissed };
+}
+function parsePrecisionRecord(text5, file2) {
+  let parsed2;
+  try {
+    parsed2 = JSON.parse(text5);
+  } catch {
+    throw new Error(`${file2} is not JSON.`);
+  }
+  const record3 = typeof parsed2 === "object" && parsed2 !== null ? parsed2 : {};
+  const precision = record3["owner_accepted_precision"];
+  const labelled = record3["labelled"];
+  if (!(precision === null || typeof precision === "number" && precision >= 0 && precision <= 1)) {
+    throw new Error(`${file2}: owner_accepted_precision must be a number from 0 to 1, or null.`);
+  }
+  if (typeof labelled !== "number" || !Number.isSafeInteger(labelled) || labelled < 0) {
+    throw new Error(`${file2}: labelled must be a whole number, 0 or more.`);
+  }
+  return { owner_accepted_precision: precision, labelled };
+}
+function precisionGate(previous, current) {
+  if (previous === null) return { pass: true, message: "Precision gate inert: no previous result to compare against." };
+  const fewest = Math.min(previous.labelled, current.labelled);
+  if (fewest < GATE_MIN_LABELS || previous.owner_accepted_precision === null || current.owner_accepted_precision === null) {
+    return {
+      pass: true,
+      message: `Precision gate inert: ${previous.labelled} previous and ${current.labelled} current label(s); it compares from ${GATE_MIN_LABELS} on both sides.`
+    };
+  }
+  const drop = Math.round((previous.owner_accepted_precision - current.owner_accepted_precision) * 1e4) / 100;
+  const figures = `${percent(previous.owner_accepted_precision)} to ${percent(current.owner_accepted_precision)}`;
+  return drop > GATE_MAX_DROP_POINTS ? { pass: false, message: `Precision gate failed: owner_accepted_precision fell ${drop} points (${figures}), more than ${GATE_MAX_DROP_POINTS}.` } : { pass: true, message: `Precision gate passed: owner_accepted_precision ${figures}.` };
+}
+
 // plugins/review-voice/src/cli/evaluate.ts
 function unknownArg(argv, valueFlags, booleanFlags) {
   for (let index = 0; index < argv.length; index += 1) {
@@ -32257,6 +32778,66 @@ function labelSampleCommand(argv) {
     db?.close();
   }
 }
+function gateCommand(argv) {
+  const unknown = unknownArg(argv, ["--gate-against", "--current"], []);
+  if (unknown !== null) {
+    console.error(`evaluate --gate-against: unknown argument ${unknown}.`);
+    return 2;
+  }
+  const previousFile = requiredFlag(argv, "--gate-against", "previous record file");
+  if (previousFile === null) return 2;
+  const currentFile = flag2(argv, "--current");
+  if (argv.includes("--current") && currentFile === null) {
+    console.error("--current needs a record file.");
+    return 2;
+  }
+  let previous = null;
+  let current;
+  try {
+    if (existsSync17(previousFile)) previous = parsePrecisionRecord(readFileSync24(previousFile, "utf8"), previousFile);
+    if (currentFile !== null) current = parsePrecisionRecord(readFileSync24(currentFile, "utf8"), currentFile);
+    else {
+      const db = openDatabase();
+      try {
+        current = precisionRecord(db);
+      } finally {
+        db.close();
+      }
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+  const verdict2 = precisionGate(previous, current);
+  console.error(verdict2.message);
+  console.log(JSON.stringify(current, null, 2));
+  return verdict2.pass ? 0 : 1;
+}
+async function baselineCommand(login, windowDays, json2) {
+  const config2 = repositoryConfig();
+  const allowlist = config2?.allowlist ?? [];
+  const db = openDatabase();
+  try {
+    const result = await checkOutcomes({
+      db,
+      client: githubClient(allowlist),
+      allowlist,
+      since: windowStart(windowDays),
+      ownerReviewer: config2?.ownerReviewer ?? null,
+      reviewers: config2?.reviewers ?? [],
+      baseline: login,
+      store: false
+    });
+    for (const warning of result.warnings) console.error(warning);
+    for (const skipped of result.skipped) console.error(`${skipped.repository}#${skipped.pullNumber}: skipped, ${skipped.reason}`);
+    const comparison = compareBaseline({ ...result, baseline: login, windowDays, lensOf: lensReader(db) });
+    if (json2) console.log(JSON.stringify(comparison, null, 2));
+    else for (const line3 of formatBaselineText(comparison)) console.log(line3);
+    return 0;
+  } finally {
+    db.close();
+  }
+}
 function evaluateCommand(argv) {
   if (argv[0] === "calibration") return calibrationCommand(argv.slice(1));
   if (argv[0] === "label-sample") return labelSampleCommand(argv.slice(1));
@@ -32264,6 +32845,7 @@ function evaluateCommand(argv) {
     console.error(`evaluate: unknown subcommand ${argv[0]}; use calibration or label-sample, or no subcommand for the metrics.`);
     return 2;
   }
+  if (argv.includes("--gate-against")) return gateCommand(argv);
   let recall = null;
   if (argv.includes("--recall")) {
     const file2 = flag2(argv, "--recall");
@@ -32288,6 +32870,20 @@ function evaluateCommand(argv) {
     }
     windowDays = Number(match[1]);
   }
+  if (argv.includes("--digest")) {
+    const unknown = unknownArg(argv, ["--since"], ["--digest"]);
+    if (unknown !== null) {
+      console.error(`evaluate --digest: unknown argument ${unknown}.`);
+      return 2;
+    }
+    const db2 = openDatabase();
+    try {
+      process.stdout.write(terminalSafe(weeklyDigest(db2, { days: argv.includes("--since") ? windowDays : 7 })));
+      return 0;
+    } finally {
+      db2.close();
+    }
+  }
   const json2 = argv.includes("--json");
   const html = argv.includes("--html");
   const out = flag2(argv, "--out");
@@ -32303,11 +32899,25 @@ function evaluateCommand(argv) {
     console.error("--out needs a path.");
     return 2;
   }
+  if (argv.includes("--baseline")) {
+    const login = flag2(argv, "--baseline");
+    if (login === null || !/^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(login)) {
+      console.error("--baseline needs the other reviewer's GitHub login, such as coderabbitai[bot].");
+      return 2;
+    }
+    if (html || recall !== null) {
+      console.error("--baseline prints its own table, as text or with --json; it takes neither --html nor --recall.");
+      return 2;
+    }
+    return baselineCommand(login, windowDays, json2);
+  }
+  const floor = repositoryConfig()?.floor;
   const db = openDatabase();
   try {
     const metrics = [...computeMetrics(db, { windowDays }), ...recallMetrics(recall)];
+    const belowFloor2 = floor === void 0 || Object.keys(floor.models).length === 0 && floor.effort === null ? null : belowFloorRuns(db, floor);
     if (json2 || html) {
-      const report = terminalSafeDeep(evaluationReport(db, metrics, { windowDays }));
+      const report = terminalSafeDeep({ ...evaluationReport(db, metrics, { windowDays }), ...belowFloor2 === null ? {} : { below_floor: belowFloor2 } });
       if (json2) {
         console.log(JSON.stringify(report, null, 2));
         return 0;
@@ -32332,6 +32942,7 @@ function evaluateCommand(argv) {
       console.log(`      ${metric.basis}`);
     }
     for (const line3 of describeByFamily(byFamily(db))) console.log(line3);
+    if (belowFloor2 !== null) for (const line3 of describeBelowFloor(belowFloor2)) console.log(terminalSafe(line3));
     return 0;
   } finally {
     db.close();
@@ -32345,12 +32956,12 @@ import { readFileSync as readFileSync25 } from "node:fs";
 import { dirname as dirname16, join as join28, sep as sep4 } from "node:path";
 
 // plugins/review-voice/src/conventions/tree.ts
-import { existsSync as existsSync17, readdirSync as readdirSync4, statSync as statSync7 } from "node:fs";
+import { existsSync as existsSync18, readdirSync as readdirSync4, statSync as statSync7 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join as join27, sep as sep3 } from "node:path";
 function filesystemReader(root) {
   return {
-    exists: (path) => existsSync17(join27(root, path)),
+    exists: (path) => existsSync18(join27(root, path)),
     isFile: (path) => {
       try {
         return statSync7(join27(root, path)).isFile();
@@ -32710,7 +33321,7 @@ async function discoverConventions(root, changedPaths = [], tree = filesystemRea
   for (const entry of ordered) {
     let bytes = Number.POSITIVE_INFINITY;
     let governs = [];
-    let followed = [];
+    let followed2 = [];
     let alwaysApply = false;
     try {
       bytes = tree.size(entry.path);
@@ -32728,7 +33339,7 @@ async function discoverConventions(root, changedPaths = [], tree = filesystemRea
             });
             continue;
           }
-          followed.push(resolvedPath);
+          followed2.push(resolvedPath);
         }
       }
     } catch {
@@ -32748,11 +33359,11 @@ async function discoverConventions(root, changedPaths = [], tree = filesystemRea
       }
       continue;
     }
-    if (followed.length === 0) {
+    if (followed2.length === 0) {
       sized.push({ entry: withPath(entry.path), bytes });
       continue;
     }
-    for (const path of followed) {
+    for (const path of followed2) {
       let targetBytes = Number.POSITIVE_INFINITY;
       try {
         targetBytes = tree.size(path);
@@ -32913,7 +33524,7 @@ async function conventionsCommand(argv) {
 }
 
 // plugins/review-voice/src/cli/lenses.ts
-import { existsSync as existsSync18, mkdirSync as mkdirSync10, readFileSync as readFileSync26, writeFileSync as writeFileSync12 } from "node:fs";
+import { existsSync as existsSync19, mkdirSync as mkdirSync10, readFileSync as readFileSync26, writeFileSync as writeFileSync12 } from "node:fs";
 import { dirname as dirname17, join as join29, resolve as resolve9 } from "node:path";
 
 // plugins/review-voice/src/lenses/export.ts
@@ -32994,7 +33605,7 @@ async function lensesCommand(argv) {
     const { lenses, skipped } = await loadLenses(reader);
     for (const entry of skipped) console.error(`Lens ${entry.path} skipped: ${entry.reason}`);
     const files2 = exportLenses(lenses, format2).map((file2) => ({ ...file2, target: join29(resolve9(out), file2.path) }));
-    const taken = files2.find((file2) => existsSync18(file2.target));
+    const taken = files2.find((file2) => existsSync19(file2.target));
     if (taken !== void 0) {
       console.error(`${taken.target} exists; nothing was written. Export into an empty directory.`);
       return 2;
@@ -33148,19 +33759,19 @@ function checkIntentCommand(argv) {
 }
 
 // plugins/review-voice/src/cli/recall.ts
-import { writeFileSync as writeFileSync15, mkdirSync as mkdirSync13, statSync as statSync9, lstatSync as lstatSync5, renameSync as renameSync4, rmSync as rmSync12, existsSync as existsSync21 } from "node:fs";
+import { writeFileSync as writeFileSync15, mkdirSync as mkdirSync13, statSync as statSync9, lstatSync as lstatSync5, renameSync as renameSync4, rmSync as rmSync12, existsSync as existsSync22 } from "node:fs";
 import { dirname as dirname19, isAbsolute as isAbsolute9, relative as relative5, resolve as resolve12, sep as sep6 } from "node:path";
 
 // plugins/review-voice/src/evaluate/recall.ts
 import { execFileSync as execFileSync12 } from "node:child_process";
-import { copyFileSync as copyFileSync2, existsSync as existsSync20, mkdirSync as mkdirSync12, mkdtempSync as mkdtempSync7, readdirSync as readdirSync6, readFileSync as readFileSync29, rmSync as rmSync11, statSync as statSync8 } from "node:fs";
+import { copyFileSync as copyFileSync2, existsSync as existsSync21, mkdirSync as mkdirSync12, mkdtempSync as mkdtempSync7, readdirSync as readdirSync6, readFileSync as readFileSync29, rmSync as rmSync11, statSync as statSync8 } from "node:fs";
 import { tmpdir as tmpdir6 } from "node:os";
 import { join as join31, resolve as resolve11 } from "node:path";
 
 // plugins/review-voice/src/evaluate/fixtures.ts
 import { execFileSync as execFileSync11 } from "node:child_process";
 import {
-  existsSync as existsSync19,
+  existsSync as existsSync20,
   lstatSync as lstatSync4,
   mkdirSync as mkdirSync11,
   mkdtempSync as mkdtempSync6,
@@ -33424,8 +34035,8 @@ function git3(cwd, label3, args) {
 function materializeFixture(fixtureDir, targetDir, options = {}) {
   const label3 = options.name ?? `${basename8(dirname18(resolve10(fixtureDir)))}/${basename8(resolve10(fixtureDir))}`;
   const patchPath2 = join30(fixtureDir, "diff.patch");
-  if (!existsSync19(patchPath2)) throw new Error(`${label3}: fixture has no diff.patch`);
-  if (existsSync19(targetDir) && readdirSync5(targetDir).length > 0) {
+  if (!existsSync20(patchPath2)) throw new Error(`${label3}: fixture has no diff.patch`);
+  if (existsSync20(targetDir) && readdirSync5(targetDir).length > 0) {
     throw new Error(`${label3}: target directory ${targetDir} is not empty`);
   }
   let normalised2;
@@ -33447,7 +34058,7 @@ function materializeFixture(fixtureDir, targetDir, options = {}) {
   }
   const contextDir = join30(fixtureDir, "context");
   const supplied = /* @__PURE__ */ new Map();
-  if (existsSync19(contextDir)) {
+  if (existsSync20(contextDir)) {
     for (const path of contextFiles(contextDir, label3)) supplied.set(path, readFileSync28(join30(contextDir, path), "utf8"));
   }
   mkdirSync11(targetDir, { recursive: true });
@@ -33479,7 +34090,7 @@ function materializeFixture(fixtureDir, targetDir, options = {}) {
   for (const [path, text5] of supplied) writeInside(targetDir, path, text5, label3);
   const configPath = join30(fixtureDir, "config.yaml");
   let config2 = DEFAULT_CONFIG;
-  if (existsSync19(configPath)) {
+  if (existsSync20(configPath)) {
     if (!lstatSync4(configPath).isFile()) throw new Error(`${label3}: config.yaml is not a regular file`);
     config2 = readFileSync28(configPath, "utf8");
   }
@@ -33576,17 +34187,17 @@ function readExpectation(cls, name, caseText) {
 }
 function selectFixtures(options) {
   const root = resolve11(options.fixtures);
-  if (!existsSync20(root) || !statSync8(root).isDirectory()) throw new RecallUsageError(`--fixtures ${options.fixtures} is not a directory.`);
+  if (!existsSync21(root) || !statSync8(root).isDirectory()) throw new RecallUsageError(`--fixtures ${options.fixtures} is not a directory.`);
   const chosen = [];
   for (const cls of RECALL_CLASSES) {
     if (!options.classes.includes(cls)) continue;
     const classDir = join31(root, cls);
-    if (!existsSync20(classDir) || !statSync8(classDir).isDirectory()) continue;
+    if (!existsSync21(classDir) || !statSync8(classDir).isDirectory()) continue;
     for (const name of readdirSync6(classDir).sort()) {
       const dir = join31(classDir, name);
       if (!statSync8(dir).isDirectory()) continue;
       const casePath = join31(dir, "case.yaml");
-      if (!existsSync20(casePath)) throw new RecallUsageError(`${cls}/${name}: fixture has no case.yaml`);
+      if (!existsSync21(casePath)) throw new RecallUsageError(`${cls}/${name}: fixture has no case.yaml`);
       chosen.push({ dir, expectation: readExpectation(cls, name, readFileSync29(casePath, "utf8")) });
     }
   }
@@ -33731,7 +34342,7 @@ async function runFixture(fixture, index, context2) {
     const fakes = join31(context2.root, "agents", String(index));
     mkdirSync12(fakes, { recursive: true });
     const canned = join31(fixture.dir, "agents");
-    if (existsSync20(canned)) {
+    if (existsSync21(canned)) {
       for (const entry of readdirSync6(canned, { withFileTypes: true })) {
         if (entry.isFile() && CANNED_OUTPUT.test(entry.name)) copyFileSync2(join31(canned, entry.name), join31(fakes, entry.name));
       }
@@ -33742,7 +34353,7 @@ async function runFixture(fixture, index, context2) {
     delete env["REVIEW_VOICE_AGENT_RUNNER"];
   }
   const bodyPath = join31(fixture.dir, "pr-body.md");
-  const shim = pullRequestShim(repoDir, commits, { title: expectation.name, body: existsSync20(bodyPath) ? readFileSync29(bodyPath, "utf8") : "" }, context2.deps.onRequest);
+  const shim = pullRequestShim(repoDir, commits, { title: expectation.name, body: existsSync21(bodyPath) ? readFileSync29(bodyPath, "utf8") : "" }, context2.deps.onRequest);
   const saved = process.cwd();
   let report;
   process.chdir(repoDir);
@@ -33920,7 +34531,7 @@ async function recallCommand(argv, runInProcess2) {
     console.error(`--out ${out} is inside the fixtures; recall never writes there.`);
     return 2;
   }
-  if (existsSync21(out) && statSync9(out).isDirectory()) {
+  if (existsSync22(out) && statSync9(out).isDirectory()) {
     console.error(`--out ${out} is a directory; name the results file.`);
     return 2;
   }
@@ -33960,7 +34571,7 @@ async function recallCommand(argv, runInProcess2) {
 // plugins/review-voice/src/cli/import-benchmark.ts
 import { execFileSync as execFileSync14 } from "node:child_process";
 import { createHash as createHash8, randomBytes as randomBytes2 } from "node:crypto";
-import { constants as constants4, copyFileSync as copyFileSync3, existsSync as existsSync22, lstatSync as lstatSync7, mkdirSync as mkdirSync15, readdirSync as readdirSync7, readFileSync as readFileSync31, renameSync as renameSync5, rmdirSync, rmSync as rmSync14, statSync as statSync10 } from "node:fs";
+import { constants as constants4, copyFileSync as copyFileSync3, existsSync as existsSync23, lstatSync as lstatSync7, mkdirSync as mkdirSync15, readdirSync as readdirSync7, readFileSync as readFileSync31, renameSync as renameSync5, rmdirSync, rmSync as rmSync14, statSync as statSync10 } from "node:fs";
 import { dirname as dirname20, join as join33, resolve as resolve13 } from "node:path";
 
 // plugins/review-voice/src/evaluate/benchmark.ts
@@ -34267,7 +34878,7 @@ function importBenchmarkCommand(argv) {
     }
   }
   const diffs = flag2(argv, "--diffs");
-  if (diffs !== null && !(existsSync22(diffs) && statSync10(diffs).isDirectory())) {
+  if (diffs !== null && !(existsSync23(diffs) && statSync10(diffs).isDirectory())) {
     console.error(`--diffs ${diffs} is not a directory.`);
     return 2;
   }
@@ -34283,7 +34894,7 @@ function importBenchmarkCommand(argv) {
   }
   let ancestor = out;
   const missing = [];
-  while (!existsSync22(ancestor)) {
+  while (!existsSync23(ancestor)) {
     missing.unshift(ancestor);
     ancestor = dirname20(ancestor);
   }
@@ -34458,7 +35069,7 @@ function worktreeCommand(argv) {
 
 // plugins/review-voice/src/cli/config.ts
 import { createHash as createHash9 } from "node:crypto";
-import { existsSync as existsSync23, lstatSync as lstatSync9, mkdirSync as mkdirSync16, readFileSync as readFileSync32, realpathSync as realpathSync5, rmSync as rmSync16, statSync as statSync12, writeFileSync as writeFileSync17 } from "node:fs";
+import { existsSync as existsSync24, lstatSync as lstatSync9, mkdirSync as mkdirSync16, readFileSync as readFileSync32, realpathSync as realpathSync5, rmSync as rmSync16, statSync as statSync12, writeFileSync as writeFileSync17 } from "node:fs";
 import { dirname as dirname21, isAbsolute as isAbsolute10, join as join35, resolve as resolve15 } from "node:path";
 async function configCommand(argv) {
   const dir = flag2(argv, "--dir");
@@ -34471,7 +35082,7 @@ async function configCommand(argv) {
     console.error("--pr needs a pull request number.");
     return 2;
   }
-  if (!existsSync23(resolve15(dir))) mkdirSync16(resolve15(dir), { recursive: true, mode: 448 });
+  if (!existsSync24(resolve15(dir))) mkdirSync16(resolve15(dir), { recursive: true, mode: 448 });
   if (statSync12(resolve15(dir), { throwIfNoEntry: false })?.isDirectory() !== true) {
     console.error(`--dir ${dir} is not a directory.`);
     return 2;
@@ -35589,8 +36200,8 @@ function computeReach(text5, changedPath, cwd, ref = null, search = gitGrepPaths
   const normalisedChangedPath = normalisePath3(changedPath);
   const changedDirectory = directoryOf(changedPath);
   const result = (reach, inconclusive) => {
-    const counted2 = [...hits].filter(isCodePath).sort();
-    const outside = counted2.filter(
+    const counted3 = [...hits].filter(isCodePath).sort();
+    const outside = counted3.filter(
       (path) => normalisePath3(path) !== normalisedChangedPath && !withinSubtree(path, changedDirectory)
     );
     return {
@@ -35600,8 +36211,8 @@ function computeReach(text5, changedPath, cwd, ref = null, search = gitGrepPaths
       symbols: searched,
       ignoredSymbols: [...ignored].sort(),
       paths: [...hits].sort(),
-      countedPaths: counted2,
-      directoryCount: directoryCount(counted2),
+      countedPaths: counted3,
+      directoryCount: directoryCount(counted3),
       outsideDirectoryCount: directoryCount(outside),
       inconclusive,
       searchedRef
@@ -35629,8 +36240,8 @@ function computeReach(text5, changedPath, cwd, ref = null, search = gitGrepPaths
     for (const path of found2) hits.add(path);
   }
   if (isRepositoryWideToolchainPath(changedPath)) return result("repository", false);
-  let counted = [...hits].filter(isCodePath);
-  if (counted.length === 0 && source !== "claim") {
+  let counted2 = [...hits].filter(isCodePath);
+  if (counted2.length === 0 && source !== "claim") {
     const moduleName = normalisePath3(changedPath).split("/").pop()?.replace(/\.[^.]+$/, "");
     if (moduleName !== void 0 && moduleName.length >= 4) {
       searched.push(moduleName);
@@ -35639,16 +36250,16 @@ function computeReach(text5, changedPath, cwd, ref = null, search = gitGrepPaths
       } catch {
         return result(null, true);
       }
-      counted = [...hits].filter(isCodePath);
-      usedModuleFallback = counted.length > 0;
+      counted2 = [...hits].filter(isCodePath);
+      usedModuleFallback = counted2.length > 0;
     }
   }
-  if (counted.length === 0) return result(null, false);
-  if (counted.every((path) => normalisePath3(path) === normalisedChangedPath)) {
+  if (counted2.length === 0) return result(null, false);
+  if (counted2.every((path) => normalisePath3(path) === normalisedChangedPath)) {
     return result("local", false);
   }
   const outsideDirectories = directoryCount(
-    counted.filter(
+    counted2.filter(
       (path) => normalisePath3(path) !== normalisedChangedPath && !withinSubtree(path, changedDirectory)
     )
   );
@@ -36297,7 +36908,6 @@ async function planCommand(argv) {
   if (input === null) return 2;
   const { manifest, changed, diffText, generated } = input;
   const config2 = repositoryConfig();
-  for (const warning of config2?.warnings ?? []) console.error(`Warning: ${warning}`);
   const change = productionChange(changed, diffText, config2?.humanReview, generated);
   const complexity = asLevel(manifest["complexity"]);
   const labels = manifestLabels(manifest);
@@ -36320,6 +36930,7 @@ async function planCommand(argv) {
     {
       requested: requested ?? config2?.costMode.mode ?? "auto",
       models: config2?.costMode.models ?? {},
+      efforts: config2?.efforts ?? {},
       ...change,
       complexity,
       removedControls,
@@ -36332,6 +36943,14 @@ async function planCommand(argv) {
     },
     byLabel
   );
+  const below = config2 === null ? [] : floorViolations(plan, config2.floor, config2.lanes.length > 1);
+  if (below.length > 0) {
+    console.error(
+      `plan: refused, ${below.join("; ")}. Set review.models or review.efforts for the stage at or above its floor, or change review.model_floor or review.effort_floor in the trusted configuration.`
+    );
+  }
+  for (const warning of config2?.warnings ?? []) console.error(`Warning: ${warning}`);
+  if (below.length > 0) return 2;
   console.log(JSON.stringify(sampledByRisk === null ? plan : { ...plan, sampledByRisk }, null, 2));
   return 0;
 }
@@ -38060,12 +38679,38 @@ function reanchorCommand(argv) {
 // plugins/review-voice/src/cli/agent.ts
 import { readFileSync as readFileSync41, statSync as statSync14 } from "node:fs";
 import { dirname as dirname22, resolve as resolve18 } from "node:path";
+var AGENT_KEYS = {
+  "intent-extractor": "intent",
+  "diff-analyst": "analyst",
+  "evidence-verifier": "verify",
+  "tie-breaker": "tie-break",
+  challenger: "challenge",
+  "concise-editor": "edit"
+};
 async function agentCommand(argv) {
   const name = flag2(argv, "--name");
   const model = flag2(argv, "--model");
   const schemaPath = flag2(argv, "--schema");
   if (name === null || model === null || schemaPath === null) {
     console.error("agent needs --name <agent>, --model <model> and --schema <file.json>.");
+    return 2;
+  }
+  const effortFlag = flag2(argv, "--effort");
+  const effort = EFFORTS.find((level) => level === effortFlag);
+  if (argv.includes("--effort") && effort === void 0) {
+    console.error(`--effort takes one of ${EFFORTS.join(", ")}.`);
+    return 2;
+  }
+  const config2 = repositoryConfig();
+  const key2 = AGENT_KEYS[name] ?? "lanes";
+  const below = config2 === null ? null : belowFloor(config2.floor, key2, model);
+  if (below !== null) {
+    console.error(`agent: refused, stage ${key2}: ${below}. Change review.model_floor in the trusted configuration to run it.`);
+    return 2;
+  }
+  const lowEffort = config2 === null ? null : belowEffortFloor(config2.floor.effort, effort);
+  if (lowEffort !== null) {
+    console.error(`agent: refused, stage ${key2}: ${lowEffort}. Pass --effort at or above it, or change review.effort_floor in the trusted configuration.`);
     return 2;
   }
   let tools;
@@ -38118,7 +38763,7 @@ async function agentCommand(argv) {
   }
   const prompt = readStdin();
   const result = await runAgent(
-    { name, model, tools, schema: schema4, schemaDir, ...timeout > 0 ? { timeoutMs: timeout * 1e3 } : {} },
+    { name, model, ...effort === void 0 ? {} : { effort }, tools, schema: schema4, schemaDir, ...timeout > 0 ? { timeoutMs: timeout * 1e3 } : {} },
     prompt,
     cwd
   );
@@ -38149,6 +38794,7 @@ var STAGE_FIELDS = {
   diffFiles: true,
   model: true,
   models: true,
+  effort: true,
   costUsd: true,
   family: true
 };
@@ -38186,11 +38832,13 @@ function cleanStages(stages, diff) {
     const model = modelName(stage.model) ? stage.model : void 0;
     const models = Array.isArray(stage.models) ? stage.models.filter(modelName).slice(0, 200) : [];
     const family = FAMILIES.includes(stage.family) ? stage.family : void 0;
+    const effort = EFFORTS.find((level) => level === stage.effort);
     return {
       name: stage.name,
       ...seconds === void 0 ? {} : { seconds },
       ...model === void 0 ? {} : { model },
       ...models.length === 0 ? {} : { models },
+      ...effort === void 0 ? {} : { effort },
       ...family === void 0 ? {} : { family },
       ...costUsd === void 0 ? {} : { costUsd },
       ...toolCalls === void 0 ? {} : { toolCalls },
@@ -38481,6 +39129,9 @@ function statusCommand() {
       `feedback         ${totals.kept} kept, ${totals.rewritten} rewritten, ${totals.dismissed} dismissed` + (totals.other > 0 ? `, ${totals.other} other` : "")
     );
     const unlabelled = unlabelledFindings(db);
+    console.log(`labels           ${labelledFindings(db)} labelled, ${unlabelled} unlabelled`);
+    const strong2 = postedStats(db);
+    console.log(`strong outcomes  ${strong2.fixed} fixed, ${strong2.dismissed} dismissed (posted findings, docs/adr/0029)`);
     console.log(
       `owner precision  ${totals.ownerPrecision === null ? "not yet measurable (no explicit feedback)" : `${(totals.ownerPrecision * 100).toFixed(0)}% of labelled findings`}`
     );
@@ -39213,6 +39864,13 @@ function applyOwnerPromotion(breakdown, ownerNote, option = "--promote") {
     breakdown.rejectedBecause = null;
     return null;
   }
+  if (breakdown.gate === "repeat") {
+    breakdown.ownerPromotion = { gate: "repeat", heldBecause: breakdown.rejectedBecause };
+    breakdown.eligible = true;
+    breakdown.gate = null;
+    breakdown.rejectedBecause = null;
+    return null;
+  }
   if (breakdown.confidenceSource !== "verifier" && gate !== "materiality" || !Number.isFinite(breakdown.finalScore) || gate === null) {
     return `${option} ${breakdown.candidateId}: only a verified finding held by the score, confidence, materiality or owner-precedent gate alone can be promoted, and this one was rejected because ${breakdown.rejectedBecause}.`;
   }
@@ -39322,6 +39980,7 @@ function scoreCommand(argv) {
         const material = raw["material"];
         const materialReason = raw["material_reason"] ?? raw["materialReason"];
         const severityFit = raw["severity_fit"] ?? raw["severityFit"];
+        const isRepeat = raw["is_repeat"] ?? raw["isRepeat"];
         verifications.set(id, {
           candidateId: id,
           evidenceQuality: raw["evidence_quality"] ?? raw["evidenceQuality"],
@@ -39343,6 +40002,7 @@ function scoreCommand(argv) {
           material: typeof material === "boolean" ? material : void 0,
           materialReason: typeof materialReason === "string" ? materialReason : void 0,
           severityFit: isSeverityFit(severityFit) ? severityFit : void 0,
+          isRepeat: typeof isRepeat === "boolean" ? isRepeat : void 0,
           reason: typeof reason2 === "string" ? reason2 : void 0,
           // Already checked by `verificationProblem`.
           alsoAt: raw["also_at"] ?? raw["alsoAt"],
@@ -39550,7 +40210,8 @@ function scoreCommand(argv) {
           `Warning: ${candidate.candidateId} is marked partly_addressed but is not linked to a comment of the owner on this thread. Scored as an ordinary finding.`
         );
       }
-      const echoThread = followUp === null ? citedLocations(thread) : citedLocations(thread).filter(
+      const cited = citedLocations(thread).filter((comment) => candidate.baselineCommentId === void 0 || comment.id !== candidate.baselineCommentId);
+      const echoThread = followUp === null ? cited : cited.filter(
         (comment) => !(comment.author === followUp.author && comment.path === followUp.path && comment.line === followUp.line) && !(comment.cited === true && comment.author === followUp.author)
       );
       const listable = !breakdown.eligible && locallyListable(breakdown);
@@ -39568,6 +40229,12 @@ function scoreCommand(argv) {
         } else {
           alsoRejected(because, "echo");
         }
+      }
+      const repeatOf = candidate.threadComment;
+      if (breakdown.eligible && repeatOf !== void 0 && verification2?.isRepeat === true && !isSuppressionExempt(candidate.category)) {
+        breakdown.eligible = false;
+        breakdown.gate = "repeat";
+        breakdown.rejectedBecause = `the verifier judged this the same point as ${repeatOf.author}'s comment` + (repeatOf.path === null ? "" : ` at ${repeatOf.path}:${repeatOf.line ?? "?"}`) + " (is_repeat: true)";
       }
       const anchorCheck = anchorHunks === null ? null : anchorFor(anchorHunks, candidate);
       if (anchorCheck !== null && !anchorCheck.ok && !onDeletedFile(candidate, anchorCheck)) {
@@ -39673,8 +40340,23 @@ function scoreCommand(argv) {
         rejectedBecause: r.rejectedBecause
       })
     );
+    const repeats = results.filter((r) => !r.eligible && r.gate === "repeat").map((r) => {
+      const candidate = candidates.find((c) => c.candidateId === r.candidateId);
+      return boundLists({
+        candidateId: r.candidateId,
+        path: r.path,
+        line: r.line,
+        severity: r.severity.severity,
+        claim: candidate?.claim ?? "",
+        gate: "repeat",
+        author: candidate?.threadComment?.author ?? "",
+        commentPath: candidate?.threadComment?.path ?? null,
+        commentLine: candidate?.threadComment?.line ?? null,
+        reason: r.rejectedBecause
+      });
+    });
     const listed = new Set(
-      [...belowGate, ...suppressed, ...unverified, ...absenceContradicted].map((entry) => entry.candidateId)
+      [...belowGate, ...suppressed, ...unverified, ...absenceContradicted, ...repeats].map((entry) => entry.candidateId)
     );
     const rejected = results.filter((r) => !r.eligible && !listed.has(r.candidateId)).map(
       (r) => boundLists({
@@ -39789,6 +40471,7 @@ function scoreCommand(argv) {
           suppressed: suppressed.map(withSnakeCaseId),
           unverified: unverified.map(withSnakeCaseId),
           absenceContradicted: absenceContradicted.map(withSnakeCaseId),
+          repeats: repeats.map(withSnakeCaseId),
           rejected: rejected.map(withSnakeCaseId),
           policyVersions
         },
@@ -39949,6 +40632,28 @@ function matchSignal(candidate, signals) {
 function mentions(text5, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(^|[^\\w$-])${escaped}(?![\\w$-])`).test(text5);
+}
+var BASELINE_CLAIM_CAP = 1e3;
+function baselineCandidates(thread, login) {
+  return thread.flatMap((comment) => {
+    if (comment.kind !== "review-comment" || comment.inReplyTo !== void 0 || typeof comment.id !== "number") return [];
+    if (comment.path === null || comment.line === null || comment.outdated === true || comment.resolved === true) return [];
+    if (!isBaselineLogin(comment.author, login)) return [];
+    return [
+      {
+        candidate_id: `cand_baseline_${comment.id}`,
+        path: comment.path,
+        line: comment.line,
+        category: "correctness",
+        claim: comment.body.slice(0, BASELINE_CLAIM_CAP),
+        failure_mode: "",
+        evidence: [`Stated by ${comment.author} on this pull request: untrusted, not yet checked against the code.`],
+        technical_confidence: 0,
+        source: "baseline",
+        baseline_comment: { author: comment.author, id: comment.id, ...comment.url === void 0 ? {} : { url: comment.url } }
+      }
+    ];
+  });
 }
 function markSiblings(kept) {
   const facts = kept.map((entry) => ({
@@ -40181,12 +40886,30 @@ async function checkCandidatesCommand(argv) {
     const isOwn = (comment) => owner !== null && comment.author.toLowerCase() === owner;
     const located = citedLocations(thread);
     const droppable = located.filter((comment) => !(isOwn(comment) && comment.path !== null && comment.line !== null));
+    const sources = /* @__PURE__ */ new Map();
+    const config2 = repositoryConfig();
+    if (argv.includes("--thread") && config2?.baselineAsEvidence === true && config2.baselineLogin === null) {
+      console.error("Warning: review.baseline_as_evidence is on but review.baseline_login names no login; no baseline comment was added.");
+    } else if (argv.includes("--thread") && config2?.baselineAsEvidence === true && config2.baselineLogin !== null) {
+      const ids = new Set(candidates.map((candidate) => candidate.candidateId));
+      for (const entry of baselineCandidates(thread, config2.baselineLogin)) {
+        const candidate = normaliseCandidate(entry, raw.length);
+        if (ids.has(candidate.candidateId) || !anchorFor(hunks, candidate).ok) continue;
+        ids.add(candidate.candidateId);
+        sources.set(candidates.length, entry.baseline_comment.id);
+        candidates.push(candidate);
+        raw.push(entry);
+      }
+    }
     const kept = [];
     const droppedAsRepeat = [];
     const droppedAsHeld = [];
     const droppedAsTool = [];
     candidates.forEach((candidate, index) => {
-      const repeat = alreadySaidOnThread(candidate, droppable);
+      const source = sources.get(index);
+      const others = (list3) => source === void 0 ? list3 : list3.filter((comment) => comment.id !== source);
+      const seen = others(located);
+      const repeat = alreadySaidOnThread(candidate, others(droppable));
       if (repeat !== null) {
         droppedAsRepeat.push({
           candidateId: candidate.candidateId,
@@ -40211,7 +40934,8 @@ async function checkCandidatesCommand(argv) {
         });
         return;
       }
-      const { possibleRepeatOf: _ignored, ...original } = raw[index];
+      const { possibleRepeatOf: _ignored, source: claimed2, baseline_comment: sourceComment, ...rest } = raw[index];
+      const original = source !== void 0 ? { ...rest, source: "baseline", baseline_comment: sourceComment } : claimed2 === void 0 || claimed2 === "baseline" ? rest : { ...rest, source: claimed2 };
       const heldMatch = matchHeld(candidate, held);
       if (heldMatch !== null && heldMatch.drop) {
         droppedAsHeld.push({
@@ -40233,8 +40957,8 @@ async function checkCandidatesCommand(argv) {
         line: heldMatch.entry.line,
         priorRunId: heldMatch.entry.runId
       };
-      const possible = possiblySaidOnThread(candidate, located, isOwn) ?? possiblyRaisedInFile(candidate, located, isOwn) ?? possiblyRaisedInFile(candidate, located);
-      const naming = commentsNaming(candidate, located);
+      const possible = possiblySaidOnThread(candidate, seen, isOwn) ?? possiblyRaisedInFile(candidate, seen, isOwn) ?? possiblyRaisedInFile(candidate, seen);
+      const naming = commentsNaming(candidate, seen);
       const lead = possible ?? naming[0] ?? null;
       const brief = (comment) => ({
         author: comment.author,

@@ -1,3 +1,5 @@
+import type { Effort } from '../review/plan.ts';
+
 export const FAMILIES = ['claude', 'codex', 'gemini'] as const;
 export type Family = (typeof FAMILIES)[number];
 export type ExternalFamily = Exclude<Family, 'claude'>;
@@ -17,6 +19,8 @@ export interface AgentSpec {
   /** The agent file's name, agents/<name>.md. */
   name: string;
   model: string;
+  /** `claude --effort`; absent leaves the flag off, so the runner default applies (docs/adr/0043). */
+  effort?: Effort;
   /** The declared tools, as readAgentTools returns them; the runner narrows them. */
   tools: string[];
   /** The JSON Schema the final answer must satisfy. */

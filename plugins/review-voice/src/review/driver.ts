@@ -29,7 +29,7 @@ import { detectAuthorship, type Authorship } from './authorship.ts';
 import { heldQueue, type HeldQueueEntry, type PromoteCall } from './held-queue.ts';
 import { describeEscalation } from './escalation.ts';
 import type { Lane, LaneEligibility } from './lanes.ts';
-import { modelForFinding, type RequestedMode, type StagePlan } from './plan.ts';
+import { modelForFinding, stageKey, type Effort, type RequestedMode, type StagePlan } from './plan.ts';
 import * as prompts from './prompts.ts';
 import { STAGES, type StageId } from './stages.ts';
 import { CONFIG_PATH, resolveTrustedConfig, shortRef, type ConfigSource } from './config.ts';
@@ -353,10 +353,10 @@ function skip(run: Run, name: string, reason: string): void {
 }
 
 /** Adds one agent call to its stage's timing; `family` is the configured runner's, else Claude's. */
-function account(run: Run, name: string, model: string, result: AgentResult, family: Family = 'claude'): void {
+function account(run: Run, name: string, model: string, result: AgentResult, family: Family = 'claude', effort?: Effort): void {
   let stage = run.stages.find((entry) => entry.name === name && entry.skipped === undefined);
   if (stage === undefined) {
-    stage = { name, seconds: 0, model, family };
+    stage = { name, seconds: 0, model, family, ...(effort === undefined ? {} : { effort }) };
     run.stages.push(stage);
   }
   stage.models = [...(stage.models ?? []), model];
@@ -387,7 +387,17 @@ async function agent(
 ): Promise<{ ok: true; output: unknown } | { ok: false; error: string }> {
   let current = prompt;
   let refusal = '';
-  const spec = { name, model, tools: readAgentTools(name), schema, ...(runner === undefined ? {} : { runner, timeoutMs: runner.timeoutSeconds * 1000 }) };
+  // `review.efforts` is a Claude CLI flag; a configured runner gets none (docs/adr/0043).
+  const key = stageKey(stage);
+  const effort = runner === undefined && key !== null ? run.plan?.efforts?.[key] : undefined;
+  const spec = {
+    name,
+    model,
+    ...(effort === undefined ? {} : { effort }),
+    tools: readAgentTools(name),
+    schema,
+    ...(runner === undefined ? {} : { runner, timeoutMs: runner.timeoutSeconds * 1000 }),
+  };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let result: AgentResult;
     try {
@@ -395,7 +405,7 @@ async function agent(
     } catch (error) {
       result = { ok: false, output: null, costUsd: null, seconds: 0, error: error instanceof Error ? error.message : String(error) };
     }
-    account(run, stage, model, result, runner?.family);
+    account(run, stage, model, result, runner?.family, effort);
     const problem = result.ok ? await check(result.output) : `the call failed: ${result.error ?? 'no output'}`;
     if (problem === null) return { ok: true, output: result.output };
     refusal = problem;
@@ -1187,6 +1197,9 @@ async function score(run: Run): Promise<void> {
       'policy',
       `held by approved policy${typeof version === 'number' ? ` version ${version}` : ''} (rule ${String(entry['ruleId'] ?? '')})`,
     );
+  }
+  for (const entry of list(scores['repeats'])) {
+    hold(entry, 'repeat', 'verifier', typeof entry['reason'] === 'string' ? entry['reason'] : 'the verifier judged this a repeat of the thread');
   }
   for (const entry of list(scores['unverified'])) {
     const missing = Array.isArray(entry['requiredContextMissing']) ? entry['requiredContextMissing'].join('; ') : 'context';

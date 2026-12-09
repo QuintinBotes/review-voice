@@ -119,8 +119,12 @@ export interface FeedbackTotals {
  * rests on reported no data and nothing said so. A count is the cheapest thing
  * that turns that from invisible into obvious.
  */
-export function unlabelledFindings(db: Database): number {
-  const runs = db.prepare('SELECT review_run_id, output_json FROM review_runs').all() as {
+export function unlabelledFindings(db: Database, { since }: { since?: string } = {}): number {
+  const runs = (
+    since === undefined
+      ? db.prepare('SELECT review_run_id, output_json FROM review_runs').all()
+      : db.prepare('SELECT review_run_id, output_json FROM review_runs WHERE created_at >= ?').all(since)
+  ) as {
     review_run_id: string;
     output_json: string | null;
   }[];
@@ -149,8 +153,18 @@ export function unlabelledFindings(db: Database): number {
   return unlabelled;
 }
 
-export function feedbackTotals(db: Database): FeedbackTotals {
-  const rows = db.prepare('SELECT action, COUNT(*) AS n FROM feedback GROUP BY action').all() as {
+/** Findings that carry at least one label of any action: the complement of `unlabelledFindings`. */
+export function labelledFindings(db: Database): number {
+  return (db.prepare('SELECT COUNT(*) AS n FROM (SELECT DISTINCT review_run_id, finding_id FROM feedback)').get() as { n: number }).n;
+}
+
+/** With `since` (an ISO time), only labels recorded at or after it. */
+export function feedbackTotals(db: Database, { since }: { since?: string } = {}): FeedbackTotals {
+  const rows = (
+    since === undefined
+      ? db.prepare('SELECT action, COUNT(*) AS n FROM feedback GROUP BY action').all()
+      : db.prepare('SELECT action, COUNT(*) AS n FROM feedback WHERE created_at >= ? GROUP BY action').all(since)
+  ) as {
     action: string;
     n: number;
   }[];

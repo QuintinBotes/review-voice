@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { productionChange, resolvePlanByLabel, MODES, type RequestedMode } from '../review/plan.ts';
+import { floorViolations, productionChange, resolvePlanByLabel, MODES, type RequestedMode } from '../review/plan.ts';
 import type { Authorship } from '../review/authorship.ts';
 import { DIFF_LANE, eligibleLanes } from '../review/lanes.ts';
 import { hasLabel, manifestLabels } from '../review/labels.ts';
@@ -40,7 +40,6 @@ export async function planCommand(argv: string[]): Promise<number> {
   const { manifest, changed, diffText, generated } = input;
 
   const config = repositoryConfig();
-  for (const warning of config?.warnings ?? []) console.error(`Warning: ${warning}`);
   const change = productionChange(changed, diffText, config?.humanReview, generated);
   const complexity = asLevel(manifest['complexity']);
   // Under auto only, a label may raise auto's mode and never lower it: --mode and a configured review.mode
@@ -66,6 +65,7 @@ export async function planCommand(argv: string[]): Promise<number> {
     {
       requested: (requested ?? config?.costMode.mode ?? 'auto') as RequestedMode,
       models: config?.costMode.models ?? {},
+      efforts: config?.efforts ?? {},
       ...change,
       complexity,
       removedControls,
@@ -78,6 +78,17 @@ export async function planCommand(argv: string[]): Promise<number> {
     },
     byLabel,
   );
+  // A stage below its floor is refused, never raised, so no agent runs on a model or effort the team ruled out (docs/adr/0043).
+  // The refusal comes first: the review driver reports only the first lines of stderr.
+  const below = config === null ? [] : floorViolations(plan, config.floor, config.lanes.length > 1);
+  if (below.length > 0) {
+    console.error(
+      `plan: refused, ${below.join('; ')}. Set review.models or review.efforts for the stage at or above its floor, ` +
+        'or change review.model_floor or review.effort_floor in the trusted configuration.',
+    );
+  }
+  for (const warning of config?.warnings ?? []) console.error(`Warning: ${warning}`);
+  if (below.length > 0) return 2;
   console.log(JSON.stringify(sampledByRisk === null ? plan : { ...plan, sampledByRisk }, null, 2));
   return 0;
 }

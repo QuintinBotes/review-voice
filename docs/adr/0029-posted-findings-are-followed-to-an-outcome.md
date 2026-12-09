@@ -120,3 +120,33 @@ list and thread states it already reads, classes each against the run as
 `reviewer_findings_missed` and `online_recall`, never as a gate. A weak outcome
 counts for nothing, and the rows are not calibration evidence. Nothing is
 written to GitHub.
+
+## Amendment - 2026-12-09 (strong outcomes beside the labels, #599)
+
+`status` prints the strong `fixed` and `dismissed` outcomes, all time, on a
+line beside the count of labelled and unlabelled findings, so the gap between
+what GitHub settled and what the owner labelled is visible every day.
+`evaluate --digest` reports the same strong outcomes over its window as
+strong-outcome precision, fixed over fixed or dismissed. Both read the rows
+`posted_dismissed_rate` already reads; a weak outcome still counts for
+nothing, and a strong outcome is never written as an owner label.
+
+## Amendment - 2026-12-09 (a baseline bot, #598)
+
+`evaluate --baseline <login>` follows another bot reviewer's root inline
+comments by the rules above for reviewer findings, with two differences: the
+login is a bot's, and a comment on the run's head counts whether it was made
+before or after the run, since both bots review the same push. The reads are
+the ones `outcomes` makes, with nothing stored, so a baseline comment is never
+a `reviewer_findings` row and never a miss. Posted findings and baseline
+comments of one run are paired by path and line within the agreement
+tolerance, each at most once, and each row carries the strong outcome, the
+posted finding's first. `review.baseline_as_evidence` (off by default) adds
+the open comments on changed lines of the login `review.baseline_login` names
+as candidates for the verifier, never as findings. `baseline_login` is
+required: without it nothing is added and `check-candidates` warns. A login
+ending in `[bot]` matches only itself. The thread checks in
+`check-candidates`, `score` and `post` skip exactly the comment a candidate
+was made from, by id, so a confirmed claim posts as Review Voice's own rather
+than being held as an echo of that comment; any other comment saying the same
+still holds it as a repeat.

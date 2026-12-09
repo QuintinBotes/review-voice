@@ -1,10 +1,24 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openDatabase, openDatabaseReadOnly, StoreOutdatedError } from '../store/db.ts';
 import type { Database } from '../store/db.ts';
-import { byFamily, computeMetrics, DEFAULT_WINDOW_DAYS, describeByFamily, evaluationReport, formatMetricValue, metricMark, metricTarget } from '../evaluate/metrics.ts';
+import {
+  belowFloorRuns,
+  byFamily,
+  computeMetrics,
+  DEFAULT_WINDOW_DAYS,
+  describeBelowFloor,
+  describeByFamily,
+  evaluationReport,
+  formatMetricValue,
+  metricMark,
+  metricTarget,
+  windowStart,
+} from '../evaluate/metrics.ts';
+import { compareBaseline, formatBaselineText, lensReader } from '../evaluate/baseline.ts';
+import { checkOutcomes } from '../store/outcomes.ts';
 import { htmlDocument, renderEvaluationHtml } from '../evaluate/report.ts';
 import { readRecallResults, recallMetrics, type RecallResults } from '../evaluate/recall-results.ts';
 import {
@@ -19,11 +33,12 @@ import {
   type LabelEntry,
 } from '../evaluate/calibration.ts';
 import { formatStabilityText, runStability, type StabilityVerifier } from '../evaluate/stability.ts';
+import { parsePrecisionRecord, precisionGate, precisionRecord, weeklyDigest, type PrecisionRecord } from '../evaluate/digest.ts';
 import { readAgentTools, runAgent } from '../agents/runner.ts';
 import { SCHEMAS, verifierPrompt } from '../review/prompts.ts';
 import { DEFAULT_THRESHOLDS, type Thresholds } from '../scoring/score.ts';
 import { DEFAULT_STABILITY_MAX_CALLS } from '../policy/load.ts';
-import { flag, repositoryConfig, resolveOutPath } from './shared.ts';
+import { flag, githubClient, repositoryConfig, resolveOutPath } from './shared.ts';
 import { terminalSafe, terminalSafeDeep } from '../terminal.ts';
 import { GIT_CHECK_TIMEOUT_MS, boundedGit } from '../git-exec.ts';
 
@@ -328,6 +343,79 @@ function labelSampleCommand(argv: string[]): number {
   }
 }
 
+/**
+ * `review-voice evaluate --gate-against <previous.json> [--current <file>]` (#599): compares
+ * owner_accepted_precision with the previous release's record and prints the current record on
+ * stdout, so it can be committed as the next release's previous result. A missing previous file
+ * leaves the gate inert. With --current the store is never opened, which is how CI runs it.
+ */
+function gateCommand(argv: string[]): number {
+  const unknown = unknownArg(argv, ['--gate-against', '--current'], []);
+  if (unknown !== null) {
+    console.error(`evaluate --gate-against: unknown argument ${unknown}.`);
+    return 2;
+  }
+  const previousFile = requiredFlag(argv, '--gate-against', 'previous record file');
+  if (previousFile === null) return 2;
+  const currentFile = flag(argv, '--current');
+  if (argv.includes('--current') && currentFile === null) {
+    console.error('--current needs a record file.');
+    return 2;
+  }
+  let previous: PrecisionRecord | null = null;
+  let current: PrecisionRecord;
+  try {
+    if (existsSync(previousFile)) previous = parsePrecisionRecord(readFileSync(previousFile, 'utf8'), previousFile);
+    if (currentFile !== null) current = parsePrecisionRecord(readFileSync(currentFile, 'utf8'), currentFile);
+    else {
+      const db = openDatabase();
+      try {
+        current = precisionRecord(db);
+      } finally {
+        db.close();
+      }
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+  const verdict = precisionGate(previous, current);
+  console.error(verdict.message);
+  console.log(JSON.stringify(current, null, 2));
+  return verdict.pass ? 0 : 1;
+}
+
+/**
+ * `evaluate --baseline <login> [--since <Nd>] [--json]` (#598): the posted
+ * reviews of the window against another bot's inline comments at the same
+ * heads, read from GitHub as `outcomes` reads them and never stored or posted.
+ */
+async function baselineCommand(login: string, windowDays: number, json: boolean): Promise<number> {
+  const config = repositoryConfig();
+  const allowlist = config?.allowlist ?? [];
+  const db = openDatabase();
+  try {
+    const result = await checkOutcomes({
+      db,
+      client: githubClient(allowlist),
+      allowlist,
+      since: windowStart(windowDays),
+      ownerReviewer: config?.ownerReviewer ?? null,
+      reviewers: config?.reviewers ?? [],
+      baseline: login,
+      store: false,
+    });
+    for (const warning of result.warnings) console.error(warning);
+    for (const skipped of result.skipped) console.error(`${skipped.repository}#${skipped.pullNumber}: skipped, ${skipped.reason}`);
+    const comparison = compareBaseline({ ...result, baseline: login, windowDays, lensOf: lensReader(db) });
+    if (json) console.log(JSON.stringify(comparison, null, 2));
+    else for (const line of formatBaselineText(comparison)) console.log(line);
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 export function evaluateCommand(argv: string[]): number | Promise<number> {
   if (argv[0] === 'calibration') return calibrationCommand(argv.slice(1));
   if (argv[0] === 'label-sample') return labelSampleCommand(argv.slice(1));
@@ -335,6 +423,7 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
     console.error(`evaluate: unknown subcommand ${argv[0]}; use calibration or label-sample, or no subcommand for the metrics.`);
     return 2;
   }
+  if (argv.includes('--gate-against')) return gateCommand(argv);
   // Read before the store is opened: a bad file is a bad invocation, and
   // should not touch the data directory on the way out.
   let recall: RecallResults | null = null;
@@ -363,6 +452,21 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
     }
     windowDays = Number(match[1]);
   }
+  if (argv.includes('--digest')) {
+    const unknown = unknownArg(argv, ['--since'], ['--digest']);
+    if (unknown !== null) {
+      console.error(`evaluate --digest: unknown argument ${unknown}.`);
+      return 2;
+    }
+    const db = openDatabase();
+    try {
+      // A weekly digest by default; --since widens or narrows it.
+      process.stdout.write(terminalSafe(weeklyDigest(db, { days: argv.includes('--since') ? windowDays : 7 })));
+      return 0;
+    } finally {
+      db.close();
+    }
+  }
   const json = argv.includes('--json');
   const html = argv.includes('--html');
   const out = flag(argv, '--out');
@@ -378,12 +482,27 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
     console.error('--out needs a path.');
     return 2;
   }
+  if (argv.includes('--baseline')) {
+    const login = flag(argv, '--baseline');
+    if (login === null || !/^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(login)) {
+      console.error('--baseline needs the other reviewer\'s GitHub login, such as coderabbitai[bot].');
+      return 2;
+    }
+    if (html || recall !== null) {
+      console.error('--baseline prints its own table, as text or with --json; it takes neither --html nor --recall.');
+      return 2;
+    }
+    return baselineCommand(login, windowDays, json);
+  }
+  // With no model or effort floor configured the report is what it always was (docs/adr/0043).
+  const floor = repositoryConfig()?.floor;
   const db = openDatabase();
   try {
     const metrics = [...computeMetrics(db, { windowDays }), ...recallMetrics(recall)];
+    const belowFloor = floor === undefined || (Object.keys(floor.models).length === 0 && floor.effort === null) ? null : belowFloorRuns(db, floor);
     if (json || html) {
       // A rule id holds the category the analyst gave, which nothing checks against a list.
-      const report = terminalSafeDeep(evaluationReport(db, metrics, { windowDays }));
+      const report = terminalSafeDeep({ ...evaluationReport(db, metrics, { windowDays }), ...(belowFloor === null ? {} : { below_floor: belowFloor }) });
       if (json) {
         console.log(JSON.stringify(report, null, 2));
         return 0;
@@ -410,6 +529,7 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
       console.log(`      ${metric.basis}`);
     }
     for (const line of describeByFamily(byFamily(db))) console.log(line);
+    if (belowFloor !== null) for (const line of describeBelowFloor(belowFloor)) console.log(terminalSafe(line));
     // A metric below target is information, not a command failure.
     return 0;
   } finally {
