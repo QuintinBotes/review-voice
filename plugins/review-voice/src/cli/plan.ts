@@ -38,9 +38,10 @@ export async function planCommand(argv: string[]): Promise<number> {
   for (const warning of config?.warnings ?? []) console.error(`Warning: ${warning}`);
   const change = productionChange(changed, diffText, config?.humanReview, generated);
   const complexity = asLevel(manifest['complexity']);
-  // A label beats the configured mode and auto; --mode beats a label (docs/adr/0046).
+  // A label replaces auto only: --mode and a configured review.mode beat it, so an author cannot lower a chosen mode (docs/adr/0046).
   const labels = manifestLabels(manifest);
-  const byLabel = requested === undefined ? config?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : undefined;
+  const auto = requested === undefined && (config?.costMode.mode ?? 'auto') === 'auto';
+  const byLabel = auto ? config?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : undefined;
   const plan = resolvePlan({
     requested: (requested ?? byLabel?.mode ?? config?.costMode.mode ?? 'auto') as RequestedMode,
     models: config?.costMode.models ?? {},

@@ -29,9 +29,11 @@ is asked.**
 - **Matching.** A label matches exactly, ignoring case, as GitHub compares
   label names.
 - **Mode.** `review.mode_by_label` maps a label to `fast`, `standard` or
-  `thorough`. The first entry, in file order, whose label the pull request
-  carries wins over `review.mode` and auto; `--mode` wins over it. The plan's
-  `reason` names the label.
+  `thorough`. It applies only where the mode would otherwise be `auto`: the
+  first entry, in file order, whose label the pull request carries replaces
+  auto. `--mode` and an explicitly configured `review.mode` both win over it,
+  so a label cannot change a mode an operator chose. The plan's `reason`
+  names the label.
 - **Lanes.** `review.lanes[].when.labels` wakes a lane as `when.signals`
   does: a matching label is enough, and with labels an absent line minimum is
   no minimum.
@@ -59,6 +61,8 @@ is asked.**
   lookup already says.
 - **A label read in `thread`.** `diff --pr` already reads the pull request
   and writes the manifest the routing commands read, so the labels belong there.
+- **A label over a configured `review.mode`.** Whoever can label the pull
+  request, the author included, could then lower a mode the operator chose.
 - **Labels without `writes.labels_enabled`.** Posting a review is one consent;
   changing a pull request's labels is another, so it has its own switch, off
   by default.
@@ -66,7 +70,8 @@ is asked.**
 ## Consequences
 
 - A label is set by whoever can label the pull request, the author included.
-  It can raise or lower the cost mode and wake a lane or lens. It changes
+  Under auto it can raise or lower the cost mode, and it can wake a lane or
+  lens; with `review.mode` set or `--mode` given it changes no mode. It changes
   what the review spends, not the verdict rules, and the verifier and
   challenge floors still hold in every mode (ADR 0025).
 - Labels are read at `diff` time. One added after the diff is read applies

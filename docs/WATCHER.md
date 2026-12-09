@@ -164,7 +164,7 @@ repositories:
 
 review:
   mode: auto                         # fast | standard | thorough | auto (ADR 0025)
-  mode_by_label: { 'risk:high': thorough }   # ADR 0046; a label beats mode, --mode beats a label
+  mode_by_label: { 'risk:high': thorough }   # ADR 0046; only under mode: auto; --mode and a set mode win
   label_rules:                       # ADR 0046; a missing implied label is suggested in the report
     - { paths: ['**/migrations/**'], label: 'area:database' }
   models:                            # optional per-stage overrides of the mode table

@@ -23260,11 +23260,12 @@ var COMMAND_HELP = {
       "Flags:",
       "  --files <path>         files.json from `diff --out` (required)",
       "  --diff-file <path>     diff.patch from `diff --out` (required)",
-      "  --mode <mode>          fast, standard, thorough or auto; beats review.mode_by_label and review.mode",
+      "  --mode <mode>          fast, standard, thorough or auto; beats review.mode and review.mode_by_label",
       "  --authorship <file>    authorship.json the review driver writes, naming who wrote the change from a",
       "                         Bot author and Co-authored-by trailers. A lead for the challenge family only",
-      "Labels: without --mode, the first review.mode_by_label entry whose label the manifest carries",
-      "  (ignoring case) sets the mode, and `reason` names it (docs/adr/0046).",
+      "Labels: only when the mode is auto (no --mode, review.mode unset or auto), the first",
+      "  review.mode_by_label entry whose label the manifest carries (ignoring case) sets the mode,",
+      "  and `reason` names it (docs/adr/0046). A set review.mode wins over every label.",
       "Reads: --files, --diff-file, --authorship, and review.mode, review.mode_by_label, review.models, verification.enabled and",
       "  the reproduction block from .review-voice/config.yaml when the working directory has one, or an",
       "  absolute REVIEW_VOICE_CONFIG; runners only from an absolute REVIEW_VOICE_CONFIG whose source is the",
@@ -34972,7 +34973,8 @@ async function planCommand(argv) {
   const change = productionChange(changed, diffText, config2?.humanReview, generated);
   const complexity = asLevel(manifest["complexity"]);
   const labels = manifestLabels(manifest);
-  const byLabel = requested === void 0 ? config2?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : void 0;
+  const auto = requested === void 0 && (config2?.costMode.mode ?? "auto") === "auto";
+  const byLabel = auto ? config2?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : void 0;
   const plan = resolvePlan({
     requested: requested ?? byLabel?.mode ?? config2?.costMode.mode ?? "auto",
     models: config2?.costMode.models ?? {},

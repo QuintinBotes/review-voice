@@ -29,12 +29,13 @@ delete process.env.REVIEW_VOICE_CONFIG;
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-const config = ({ labelsEnabled = false } = {}) =>
+const config = ({ labelsEnabled = false, mode } = {}) =>
   [
     'writes:',
     '  github_posting_enabled: true',
     `  labels_enabled: ${labelsEnabled}`,
     'review:',
+    ...(mode === undefined ? [] : [`  mode: ${mode}`]),
     "  mode_by_label: { 'risk:high': thorough, 'docs-only': fast }",
     "  label_rules: [{ paths: ['**/migrations/**'], label: 'area:database' }]",
     '  lanes:',
@@ -205,6 +206,18 @@ test('a pull request labelled risk:high plans thorough with the label as the rea
     assert.equal(forced.plan.mode, 'standard');
     assert.equal(forced.plan.reason, 'mode set to standard');
   });
+});
+
+test('a configured review.mode wins over every label, so a label can neither lower nor raise a chosen mode', async (t) => {
+  for (const [mode, label] of [['thorough', 'docs-only'], ['standard', 'risk:high']]) {
+    const repo = repository(t, { 'src/app.ts': APP_HEAD }, { '.review-voice/config.yaml': config({ mode }) });
+    await inRepo(t, repo, fakes(t), async (data) => {
+      const routed = await route(repo, fakeGitHub(repo, [label]), join(data, 'out'));
+      assert.deepEqual(routed.manifest.labels, [label]);
+      assert.equal(routed.plan.mode, mode, `${label} under review.mode: ${mode}`);
+      assert.equal(routed.plan.reason, `mode set to ${mode}`);
+    });
+  }
 });
 
 test('an unlabelled migration pull request gets the area:database suggestion with zero agent calls before intent', async (t) => {

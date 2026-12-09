@@ -27,8 +27,9 @@ review:
   # thorough, or auto, which picks from the diff. `--mode` beats this.
   mode: auto
   # A pull request label that chooses the mode, matched exactly and ignoring
-  # case (docs/adr/0046). The first entry whose label the pull request carries
-  # wins over `mode`; `--mode` still wins over both. Values: fast, standard, thorough.
+  # case (docs/adr/0046). Only with `mode: auto`: the first entry whose label
+  # the pull request carries replaces auto. A `mode` set here, or `--mode`,
+  # wins over every label. Values: fast, standard, thorough.
   # mode_by_label: { 'risk:high': thorough, 'docs-only': fast }
   # Labels a pull request's paths imply. One it lacks is named in the report
   # as a suggestion; it is added only with writes.labels_enabled.
