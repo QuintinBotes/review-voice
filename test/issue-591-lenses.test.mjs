@@ -180,7 +180,7 @@ test('a bad cap in the configuration warns and keeps the default', (t) => {
   mkdirSync(join(dir, '.review-voice'));
   writeFileSync(join(dir, '.review-voice', 'config.yaml'), 'lenses:\n  max_selected: 0\n  max_bytes: big\n  bogus: 1\n');
   const config = loadConfig(dir, join(tmpdir(), 'rv-no-such-baseline.yaml'));
-  assert.deepEqual(config.lenses, { maxLenses: 8, maxBytes: 12000 });
+  assert.deepEqual(config.lenses, { maxLenses: 8, maxBytes: 12000, directories: ['.review-voice/lenses'] });
   for (const warning of [
     'lenses.max_selected must be a whole number above zero; using 8.',
     'lenses.max_bytes must be a whole number above zero; using 12000.',

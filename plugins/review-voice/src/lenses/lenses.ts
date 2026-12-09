@@ -112,6 +112,7 @@ export function parseLens(path: string, text: string): Lens | string {
     return `frontmatter is not YAML (${(error instanceof Error ? error.message : String(error)).split('\n')[0]})`;
   }
   if (!isRecord(front)) return 'frontmatter is not a mapping';
+  if ('when' in front && !('triggers' in front)) return parseWhenLens(path, front, text.slice(match[0].length).trim());
   const unknown = Object.keys(front).filter((key) => !KEYS.includes(key));
   if (unknown.length > 0) return `${unknown.join(', ')} ${unknown.length === 1 ? 'is not a lens key' : 'are not lens keys'} (${KEYS.join(', ')})`;
 
@@ -192,6 +193,46 @@ export function parseLens(path: string, text: string): Lens | string {
   };
 }
 
+const WHEN_KEYS = ['description', 'when', 'pass', 'model', 'tools', 'effort'];
+
+/**
+ * A lens in the description and when format: a one-line description, `when`
+ * paths and labels, and the body as the checklist. `pass`, `model`, `tools`
+ * and `effort` belong to other reviewers that read the same files and are
+ * accepted and ignored here. Such a lens has no version, owners or category of
+ * its own, so it is version 1, owned by nobody and a correctness checklist.
+ */
+function parseWhenLens(path: string, front: Record<string, unknown>, body: string): Lens | string {
+  const unknown = Object.keys(front).filter((key) => !WHEN_KEYS.includes(key));
+  if (unknown.length > 0) return `${unknown.join(', ')} ${unknown.length === 1 ? 'is not a lens key' : 'are not lens keys'} (${WHEN_KEYS.join(', ')})`;
+  const id = posix.basename(path, '.md');
+  if (!LENS_ID.test(id)) return 'the file name must be lower-case letters, digits and dashes';
+  const description = front['description'];
+  if (typeof description !== 'string' || description.trim() === '' || /[\r\n]/.test(description.trim())) return 'description must be one non-empty line';
+  const when = front['when'];
+  if (!isRecord(when)) return 'when must be a mapping with paths, labels or both';
+  const extra = Object.keys(when).find((key) => key !== 'paths' && key !== 'labels');
+  if (extra !== undefined) return `when.${extra} is not a trigger (paths, labels)`;
+  const paths = strings(when['paths'], 'when.paths');
+  if (typeof paths === 'string') return paths;
+  // shortcut: a label glob such as `scope: *` only matches a label spelt exactly that way, since labels match literally here; match globs when a lens needs one.
+  const labels = strings(when['labels'], 'when.labels');
+  if (typeof labels === 'string') return labels;
+  if (paths.length === 0 && labels.length === 0) return 'when names no paths or labels, so the lens could never fire';
+  if (body === '') return 'the checklist body is empty';
+  return {
+    id,
+    version: 1,
+    owners: [],
+    category: 'correctness',
+    minTier: null,
+    path,
+    triggers: { paths, addedLinePatterns: [], labels, owners: [], signals: [] },
+    precheck: null,
+    checklist: `${description.trim()}\n\n${body}`,
+  };
+}
+
 /** Every lens file in the tree's `directory`, in name order, and each one left out with its reason. */
 export async function loadLenses(reader: TreeReader, directory: string = LENS_DIRECTORY): Promise<{ lenses: Lens[]; skipped: { path: string; reason: string }[] }> {
   const lenses: Lens[] = [];
@@ -209,6 +250,25 @@ export async function loadLenses(reader: TreeReader, directory: string = LENS_DI
     else if (lens.precheck !== null && 'semgrep' in lens.precheck && !reader.isFile(lens.precheck.semgrep)) {
       skipped.push({ path, reason: `precheck.semgrep ${lens.precheck.semgrep} is not a file` });
     } else lenses.push(lens);
+  }
+  return { lenses, skipped };
+}
+
+/** The lenses of every configured folder in order; on an id two folders use, the first folder's lens wins. */
+export async function loadLensDirectories(
+  reader: TreeReader,
+  directories: readonly string[] = [LENS_DIRECTORY],
+): Promise<{ lenses: Lens[]; skipped: { path: string; reason: string }[] }> {
+  const lenses: Lens[] = [];
+  const skipped: { path: string; reason: string }[] = [];
+  for (const directory of directories) {
+    const loaded = await loadLenses(reader, directory);
+    skipped.push(...loaded.skipped);
+    for (const lens of loaded.lenses) {
+      const first = lenses.find((kept) => kept.id === lens.id);
+      if (first === undefined) lenses.push(lens);
+      else skipped.push({ path: lens.path, reason: `${first.path} has the same id and comes from an earlier folder in lenses.directories, so it wins` });
+    }
   }
   return { lenses, skipped };
 }
@@ -333,10 +393,10 @@ export async function lensReport(
   reader: TreeReader,
   manifest: unknown,
   diff: string,
-  limits: { maxLenses: number; maxBytes: number },
+  limits: { maxLenses: number; maxBytes: number; directories?: readonly string[] },
   team?: { reader: TreeReader; label: string },
 ): Promise<LensReport | { problem: string; skipped: { path: string; reason: string }[] }> {
-  const loaded = await loadLenses(reader);
+  const loaded = await loadLensDirectories(reader, limits.directories);
   // The policy repository's lenses (docs/adr/0049) come after the repository's
   // own; on an id both use, the repository's wins, as the narrower checklist.
   const readers = new Map<string, TreeReader>(loaded.lenses.map((lens) => [lens.id, reader]));

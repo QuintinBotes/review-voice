@@ -43,7 +43,7 @@ import { defaultReproduction, type ReproductionConfig, type ReproductionRunner }
 import { DEFAULT_AGENT_TIMEOUT_MS, FAMILIES, type ExternalFamily, type Family } from '../agents/types.ts';
 import { DEFAULT_OUTCOMES, type OutcomesConfig } from '../store/approvals.ts';
 import { DEFAULT_THRESHOLDS, isSuppressionExempt } from '../scoring/score.ts';
-import { DEFAULT_MAX_LENS_BYTES, DEFAULT_MAX_LENSES } from '../lenses/lenses.ts';
+import { DEFAULT_MAX_LENS_BYTES, DEFAULT_MAX_LENSES, LENS_DIRECTORY } from '../lenses/lenses.ts';
 
 /** One `runners.<family>` block: the argv that runs an agent on that family (docs/adr/0021, amended). */
 export interface ConfiguredRunner {
@@ -110,8 +110,8 @@ export interface LoadedConfig {
   outcomes: OutcomesConfig;
   /** `evaluate:`; `stability_max_calls` is the model calls `evaluate calibration --stability` runs without `--confirm` (#484). */
   evaluate: { stabilityMaxCalls: number };
-  /** `lenses:`, the cap on the team lenses one review answers (docs/adr/0044). */
-  lenses: { maxLenses: number; maxBytes: number };
+  /** `lenses:`, the cap on the team lenses one review answers and the folders they are read from (docs/adr/0044). */
+  lenses: { maxLenses: number; maxBytes: number; directories: string[] };
   staticEvidence: {
     enabled: boolean;
     commands: { name: string; run: string; timeoutSeconds?: number; version?: string; coverage?: string }[];
@@ -290,7 +290,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   retention: ['runs_days', 'audit_days'],
   outcomes: ['approval_window_days', 'approval_escape_warn', 'recover_from'],
   evaluate: ['stability_max_calls'],
-  lenses: ['max_selected', 'max_bytes'],
+  lenses: ['max_selected', 'max_bytes', 'directories'],
   writes: ['github_posting_enabled', 'labels_enabled', 'request_reviewers_enabled'],
 };
 
@@ -1400,6 +1400,16 @@ function readLenses(block: Record<string, unknown> | null, result: LoadedConfig)
     if (typeof value === 'number' && Number.isInteger(value) && value > 0) result.lenses[field] = value;
     else result.warnings.push(`lenses.${key} must be a whole number above zero; using ${fallback}.`);
   }
+  const directories = block['directories'];
+  if (directories === undefined) return;
+  // A folder inside the repository, as `a/b`: never absolute, never climbing out with `..`.
+  const inside = (value: unknown): value is string =>
+    typeof value === 'string' && /^[\w.@-]+(\/[\w.@-]+)*\/?$/.test(value) && !value.split('/').some((part) => part === '..' || part === '.');
+  if (Array.isArray(directories) && directories.length > 0 && directories.every(inside)) {
+    result.lenses.directories = [...new Set(directories.map((folder) => folder.replace(/\/$/, '')))];
+  } else {
+    result.warnings.push(`lenses.directories must be a non-empty list of folders inside the repository, such as ${LENS_DIRECTORY}; using ${LENS_DIRECTORY}.`);
+  }
 }
 
 function contentHash(text: string): string {
@@ -1985,7 +1995,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     retention: { ...DEFAULT_RETENTION },
     outcomes: { ...DEFAULT_OUTCOMES, recoverFrom: [...DEFAULT_OUTCOMES.recoverFrom] },
     evaluate: { stabilityMaxCalls: DEFAULT_STABILITY_MAX_CALLS },
-    lenses: { maxLenses: DEFAULT_MAX_LENSES, maxBytes: DEFAULT_MAX_LENS_BYTES },
+    lenses: { maxLenses: DEFAULT_MAX_LENSES, maxBytes: DEFAULT_MAX_LENS_BYTES, directories: [LENS_DIRECTORY] },
     staticEvidence: { enabled: false, commands: [], envPassthrough: [] },
     reproduction: defaultReproduction(),
     runners: { external: {}, use: { challenge: 'claude', agentAuthoredChallenge: null } },

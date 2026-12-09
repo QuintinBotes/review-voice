@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lenses.directories` in trusted configuration names the folders team
+  lenses are read from, in order (default `['.review-voice/lenses']`), so a
+  repository can share one lens folder with another reviewer. On an id two
+  folders use, the first wins and the other is skipped with its reason. A lens
+  may also be written in the description and when format (`description`,
+  `when.paths`, `when.labels`); its id is the file name and `pass`, `model`,
+  `tools` and `effort` are ignored (docs/LENSES.md).
 - A team policy repository: `identity.policy_source` (`owner/repo`), with
   `policy_ref` and `policy_maintainers`, read only from trusted configuration
   (the base commit, `--config`, `REVIEW_VOICE_CONFIG` or the Action input).
