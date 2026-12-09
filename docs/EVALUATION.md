@@ -608,6 +608,43 @@ would be the over-claiming this document exists to prevent.
 `RV status` now counts unlabelled findings and says how to label them, because a
 gate that silently reports no data is indistinguishable from one that is passing.
 
+Labelling is cheaper since #599. `/review-voice:review` ends with one label line,
+and an answer such as `k d s` records keep, dismiss and skip for the findings in
+order; `RV feedback --quick` does the same from a terminal, one key per line
+(`k` keep, `d` dismiss, `r` rewrite then the replacement text, `s` skip). `RV
+status` prints `labels N labelled, M unlabelled` and, beside it, the strong
+fixed and dismissed outcomes GitHub settled
+([0029](adr/0029-posted-findings-are-followed-to-an-outcome.md)), so the gap
+between the two is visible every day.
+
+### The weekly digest
+
+`RV evaluate --digest --since 7d` prints a short markdown summary of the window
+(seven days without `--since`): reviews, owner-accepted precision over the labels
+recorded in it, strong-outcome precision (fixed over fixed or dismissed) over
+the runs created in it, held findings the owner promoted with `score --promote`
+or `--as-question`, and the median cost per review, or the median tokens when
+no run recorded a cost. Escalations and a split by lens are not in it: nothing
+records an escalation, and the lens breakdown follows when lenses (#591) land.
+
+### The release gate
+
+Labels live in the owner's local store, which CI never sees, so the release
+carries them as a record. Before tagging a release, run
+
+```bash
+RV evaluate --gate-against docs/evaluation/precision-<previous>.json > docs/evaluation/precision-<version>.json
+```
+
+and commit the file. The command compares `owner_accepted_precision` with the
+previous release's record, prints the verdict on stderr and the current record
+(`{owner_accepted_precision, labelled}`, where `labelled` is kept, rewritten
+and dismissed) on stdout, and exits 1 when precision fell by more than 5
+points. It is inert, exit 0, with fewer than 50 labels on either side or no
+previous file. The release workflow runs the same comparison with `--current
+docs/evaluation/precision-<version>.json` against the highest earlier record,
+and skips with a message when this release has no record or none is older.
+
 This is the honest limit of version 1.0. Everything measured above was
 established by hand, one pull request at a time, by a reader who read the code.
 That does not scale, and a release that cannot tell you whether the next one

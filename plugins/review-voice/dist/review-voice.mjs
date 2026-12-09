@@ -16368,10 +16368,12 @@ function parseStages(raw) {
     const record3 = typeof stage === "object" && stage !== null ? stage : {};
     const seconds = record3["seconds"];
     const cost = record3["costUsd"];
+    const tokens = record3["tokens"];
     return {
       name: typeof record3["name"] === "string" ? record3["name"] : null,
       seconds: typeof seconds === "number" && Number.isFinite(seconds) ? seconds : null,
-      cost: typeof cost === "number" && Number.isFinite(cost) ? cost : null
+      cost: typeof cost === "number" && Number.isFinite(cost) ? cost : null,
+      tokens: typeof tokens === "number" && Number.isFinite(tokens) ? tokens : null
     };
   });
 }
@@ -21742,8 +21744,8 @@ function recordFeedback(db, input) {
   });
   return { ok: true, feedbackId, reviewRunId, findingId };
 }
-function unlabelledFindings(db) {
-  const runs = db.prepare("SELECT review_run_id, output_json FROM review_runs").all();
+function unlabelledFindings(db, { since } = {}) {
+  const runs = since === void 0 ? db.prepare("SELECT review_run_id, output_json FROM review_runs").all() : db.prepare("SELECT review_run_id, output_json FROM review_runs WHERE created_at >= ?").all(since);
   const labelled = new Set(
     db.prepare("SELECT review_run_id, finding_id FROM feedback").all().map((row2) => `${row2.review_run_id}:${row2.finding_id}`)
   );
@@ -21762,8 +21764,11 @@ function unlabelledFindings(db) {
   }
   return unlabelled;
 }
-function feedbackTotals(db) {
-  const rows2 = db.prepare("SELECT action, COUNT(*) AS n FROM feedback GROUP BY action").all();
+function labelledFindings(db) {
+  return db.prepare("SELECT COUNT(*) AS n FROM (SELECT DISTINCT review_run_id, finding_id FROM feedback)").get().n;
+}
+function feedbackTotals(db, { since } = {}) {
+  const rows2 = since === void 0 ? db.prepare("SELECT action, COUNT(*) AS n FROM feedback GROUP BY action").all() : db.prepare("SELECT action, COUNT(*) AS n FROM feedback WHERE created_at >= ? GROUP BY action").all(since);
   const by = Object.fromEntries(rows2.map((row2) => [row2.action, row2.n]));
   const kept = by["keep"] ?? 0;
   const rewritten = by["rewrite"] ?? 0;
@@ -22358,6 +22363,8 @@ var COMMAND_HELP = {
       "review-voice evaluate calibration --labels <file> [--thresholds <file>] [--repository <o/r>] [--text]",
       "review-voice evaluate calibration --labels <file> --stability <k> [--confirm] [--thresholds <file>] [--text]",
       "review-voice evaluate label-sample --out <file> --n <k> --seed <s> [--repository <o/r>] [--since <date>]",
+      "review-voice evaluate --digest [--since <Nd>]",
+      "review-voice evaluate --gate-against <previous.json> [--current <file>]",
       "  Report the evaluation metrics against their targets. The two subcommands measure",
       "  calibration against human labels instead (#481, docs/adr/0040); each takes only its own flags.",
       "",
@@ -22371,6 +22378,14 @@ var COMMAND_HELP = {
       "                         A file from `recall --runs` gives each figure as the mean over its runs, and the",
       "                         basis states the number of runs and the range from the lowest to the highest run",
       "  --since <Nd>           Window in days for posted_fixed_rate_recent and posted_dismissed_rate_recent (default 30d)",
+      "  --digest               Instead of the metrics, a short markdown digest of the window (default 7d): reviews,",
+      "                         owner-accepted and strong-outcome precision, held findings promoted, cost per review",
+      "                         (median cost, or median tokens when no cost was recorded). Takes only --since",
+      "  --gate-against <file>  The release precision gate (#599): compare owner_accepted_precision with the previous",
+      "                         record in <file>; exits 1 when it fell by more than 5 points. Inert (exit 0) with",
+      "                         under 50 labels on either side or no such file. Prints the current record",
+      "                         {owner_accepted_precision, labelled} on stdout, the verdict on stderr",
+      "  --current <file>       With --gate-against, read the current record from <file>, never the store (CI)",
       "Model floor: with review.model_floor or review.effort_floor set in trusted configuration (docs/adr/0043),",
       '  a "below floor" line counts the recorded runs whose Claude stages ran a model or effort below the',
       "  floor as it is now (a stage that recorded no effort ran at the runner default, which counts as below",
@@ -23100,6 +23115,7 @@ var COMMAND_HELP = {
     summary: "Record feedback on a finding",
     body: lines(
       "review-voice feedback <rv_NN|run-id:rv_NN> <action> [flags]",
+      "review-voice feedback --quick",
       "  Record feedback on a finding.",
       "",
       "Positional:",
@@ -23108,8 +23124,11 @@ var COMMAND_HELP = {
       "Flags:",
       "  --reason <text>        Why",
       "  --replacement <text>   The wording to prefer (for a rewrite)",
-      "Reads: nothing on stdin.",
-      "Writes: one feedback record to the local store.",
+      "  --quick                Walk the last review's unlabelled findings, one key per line on stdin:",
+      "                         k keep, d dismiss, r rewrite (the next line is the replacement text),",
+      "                         s skip. End of input stops the walk; the rest stay unlabelled",
+      "Reads: nothing on stdin; with --quick, the keys.",
+      "Writes: one feedback record to the local store; with --quick, one per labelled finding.",
       "Exit codes: 0 recorded, 1 unknown finding, 2 bad invocation or action."
     )
   },
@@ -23134,6 +23153,7 @@ var COMMAND_HELP = {
       "review-voice status",
       "  Show what is stored locally. Takes no flags.",
       "  Says whether the baseline voice is in use or how many reviewers the corpus covers.",
+      "  Counts labelled and unlabelled findings, beside the strong fixed and dismissed outcomes.",
       "  When watch has run: its heads counted by status, and the five newest.",
       "",
       "Reads: nothing on stdin; the local store and config.",
@@ -28380,10 +28400,18 @@ function retrieveCommand(argv) {
 }
 
 // plugins/review-voice/src/cli/feedback.ts
+import { createInterface } from "node:readline";
 function feedbackCommand(argv) {
+  if (argv[0] === "--quick") {
+    if (argv.length > 1) {
+      console.error("Usage: feedback --quick (takes no other arguments)");
+      return 2;
+    }
+    return quickFeedback();
+  }
   const [findingRef, actionRaw] = argv;
   if (findingRef === void 0 || actionRaw === void 0) {
-    console.error("Usage: feedback <rv_NN> <action>");
+    console.error("Usage: feedback <rv_NN> <action>, or feedback --quick");
     return 2;
   }
   const action = normaliseAction(actionRaw);
@@ -28407,6 +28435,79 @@ function feedbackCommand(argv) {
     console.log(`Recorded ${action} for ${result.findingId}.`);
     return 0;
   } finally {
+    db.close();
+  }
+}
+var QUICK_KEYS = /* @__PURE__ */ new Map([
+  ["k", "keep"],
+  ["d", "dismiss"],
+  ["r", "rewrite"],
+  ["s", "skip"]
+]);
+async function quickFeedback() {
+  const db = openDatabase();
+  const reader = createInterface({ input: process.stdin, terminal: false });
+  const lines2 = reader[Symbol.asyncIterator]();
+  const ask = async (prompt) => {
+    process.stdout.write(prompt);
+    const next = await lines2.next();
+    return next.done === true ? null : String(next.value).trim();
+  };
+  try {
+    const run = latestRun(db);
+    if (run === null) {
+      console.error("No review has been recorded yet.");
+      return 1;
+    }
+    const labelled = new Set(
+      db.prepare("SELECT DISTINCT finding_id FROM feedback WHERE review_run_id = ?").all(run.reviewRunId).map(
+        (row2) => row2.finding_id
+      )
+    );
+    const pending = terminalSafeDeep(run.findings.filter((finding) => !labelled.has(finding.findingId)));
+    if (pending.length === 0) {
+      console.log("Every finding of the last review carries a label.");
+      return 0;
+    }
+    const counts = { keep: 0, dismiss: 0, rewrite: 0, skip: 0 };
+    walk: for (const finding of pending) {
+      console.log(`${finding.findingId} [${finding.severity}] ${finding.path}:${finding.line} ${finding.text.split("\n")[0] ?? ""}`);
+      let choice;
+      while (choice === void 0) {
+        const key2 = await ask("k keep, d dismiss, r rewrite, s skip: ");
+        if (key2 === null) break walk;
+        choice = QUICK_KEYS.get(key2.toLowerCase());
+        if (choice === void 0) console.log(`Unknown key "${key2}".`);
+      }
+      if (choice === "skip") {
+        counts.skip += 1;
+        continue;
+      }
+      let replacementText;
+      if (choice === "rewrite") {
+        replacementText = await ask("Replacement text: ") ?? "";
+        if (replacementText === "") {
+          console.log("No replacement text; skipped.");
+          counts.skip += 1;
+          continue;
+        }
+      }
+      const result = recordFeedback(db, {
+        findingRef: `${run.reviewRunId}:${finding.findingId}`,
+        action: choice,
+        replacementText,
+        actor: "owner"
+      });
+      if (!result.ok) {
+        console.error(result.error);
+        return 1;
+      }
+      counts[choice] += 1;
+    }
+    console.log(`Recorded ${counts.keep} keep, ${counts.dismiss} dismiss, ${counts.rewrite} rewrite; ${counts.skip} skipped.`);
+    return 0;
+  } finally {
+    reader.close();
     db.close();
   }
 }
@@ -29144,7 +29245,7 @@ function policyCommand(argv) {
 
 // plugins/review-voice/src/cli/evaluate.ts
 import { execFileSync as execFileSync10 } from "node:child_process";
-import { mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync4, readFileSync as readFileSync23, rmSync as rmSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { existsSync as existsSync16, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync4, readFileSync as readFileSync23, rmSync as rmSync8, writeFileSync as writeFileSync9 } from "node:fs";
 import { tmpdir as tmpdir3 } from "node:os";
 import { dirname as dirname14, join as join24 } from "node:path";
 
@@ -30289,6 +30390,82 @@ function formatStabilityText(report) {
 `;
 }
 
+// plugins/review-voice/src/evaluate/digest.ts
+var percent = (value) => `${(value * 100).toFixed(0)}%`;
+function promotionsOf(outputJson) {
+  try {
+    const scores = JSON.parse(outputJson)?.scores;
+    return Array.isArray(scores) ? scores.filter((entry) => typeof entry === "object" && entry !== null && entry.ownerPromotion != null).length : 0;
+  } catch {
+    return 0;
+  }
+}
+function weeklyDigest(db, options) {
+  const since = windowStart(options.days, options.now);
+  const runs = db.prepare("SELECT output_json, stages_json FROM review_runs WHERE created_at >= ?").all(since);
+  const labels = feedbackTotals(db, { since });
+  const labelled = labels.kept + labels.rewritten + labels.dismissed;
+  const unlabelled = unlabelledFindings(db, { since });
+  const strong = postedStats(db, { since });
+  const promoted = runs.reduce((sum, run) => sum + promotionsOf(run.output_json), 0);
+  const costs = [];
+  const tokens = [];
+  for (const run of runs) {
+    const stages = parseStages(run.stages_json);
+    if (stages === null || stages.length === 0) continue;
+    if (stages.every((stage) => stage.cost !== null)) costs.push(stages.reduce((sum, stage) => sum + stage.cost, 0));
+    if (stages.every((stage) => stage.tokens !== null)) tokens.push(stages.reduce((sum, stage) => sum + stage.tokens, 0));
+  }
+  const cost = costs.length > 0 ? `median $${median(costs).toFixed(2)} over ${costs.length} costed review(s)` : tokens.length > 0 ? `median ${median(tokens)} tokens over ${tokens.length} review(s); no cost recorded` : "not recorded";
+  return [
+    `# Review Voice digest, last ${options.days} days`,
+    "",
+    `- Reviews: ${runs.length}`,
+    `- Owner-accepted precision: ${labels.ownerPrecision === null ? "no labels recorded" : `${percent(labels.ownerPrecision)} (${labels.kept + labels.rewritten} kept or rewritten of ${labelled} labelled)`}; ${unlabelled} finding(s) unlabelled`,
+    `- Strong-outcome precision: ${strong.fixedRate === null ? "no strong outcomes" : `${percent(strong.fixedRate)} (${strong.fixed} fixed of ${strong.fixed + strong.dismissed} posted findings fixed or dismissed)`}`,
+    `- Held findings promoted: ${promoted}`,
+    `- Cost per review: ${cost}`,
+    ""
+  ].join("\n");
+}
+var GATE_MIN_LABELS = 50;
+var GATE_MAX_DROP_POINTS = 5;
+function precisionRecord(db) {
+  const totals = feedbackTotals(db);
+  return { owner_accepted_precision: totals.ownerPrecision, labelled: totals.kept + totals.rewritten + totals.dismissed };
+}
+function parsePrecisionRecord(text5, file2) {
+  let parsed2;
+  try {
+    parsed2 = JSON.parse(text5);
+  } catch {
+    throw new Error(`${file2} is not JSON.`);
+  }
+  const record3 = typeof parsed2 === "object" && parsed2 !== null ? parsed2 : {};
+  const precision = record3["owner_accepted_precision"];
+  const labelled = record3["labelled"];
+  if (!(precision === null || typeof precision === "number" && precision >= 0 && precision <= 1)) {
+    throw new Error(`${file2}: owner_accepted_precision must be a number from 0 to 1, or null.`);
+  }
+  if (typeof labelled !== "number" || !Number.isSafeInteger(labelled) || labelled < 0) {
+    throw new Error(`${file2}: labelled must be a whole number, 0 or more.`);
+  }
+  return { owner_accepted_precision: precision, labelled };
+}
+function precisionGate(previous, current) {
+  if (previous === null) return { pass: true, message: "Precision gate inert: no previous result to compare against." };
+  const fewest = Math.min(previous.labelled, current.labelled);
+  if (fewest < GATE_MIN_LABELS || previous.owner_accepted_precision === null || current.owner_accepted_precision === null) {
+    return {
+      pass: true,
+      message: `Precision gate inert: ${previous.labelled} previous and ${current.labelled} current label(s); it compares from ${GATE_MIN_LABELS} on both sides.`
+    };
+  }
+  const drop = Math.round((previous.owner_accepted_precision - current.owner_accepted_precision) * 1e4) / 100;
+  const figures = `${percent(previous.owner_accepted_precision)} to ${percent(current.owner_accepted_precision)}`;
+  return drop > GATE_MAX_DROP_POINTS ? { pass: false, message: `Precision gate failed: owner_accepted_precision fell ${drop} points (${figures}), more than ${GATE_MAX_DROP_POINTS}.` } : { pass: true, message: `Precision gate passed: owner_accepted_precision ${figures}.` };
+}
+
 // plugins/review-voice/src/cli/evaluate.ts
 function unknownArg(argv, valueFlags, booleanFlags) {
   for (let index = 0; index < argv.length; index += 1) {
@@ -30550,6 +30727,41 @@ function labelSampleCommand(argv) {
     db?.close();
   }
 }
+function gateCommand(argv) {
+  const unknown = unknownArg(argv, ["--gate-against", "--current"], []);
+  if (unknown !== null) {
+    console.error(`evaluate --gate-against: unknown argument ${unknown}.`);
+    return 2;
+  }
+  const previousFile = requiredFlag(argv, "--gate-against", "previous record file");
+  if (previousFile === null) return 2;
+  const currentFile = flag2(argv, "--current");
+  if (argv.includes("--current") && currentFile === null) {
+    console.error("--current needs a record file.");
+    return 2;
+  }
+  let previous = null;
+  let current;
+  try {
+    if (existsSync16(previousFile)) previous = parsePrecisionRecord(readFileSync23(previousFile, "utf8"), previousFile);
+    if (currentFile !== null) current = parsePrecisionRecord(readFileSync23(currentFile, "utf8"), currentFile);
+    else {
+      const db = openDatabase();
+      try {
+        current = precisionRecord(db);
+      } finally {
+        db.close();
+      }
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+  const verdict2 = precisionGate(previous, current);
+  console.error(verdict2.message);
+  console.log(JSON.stringify(current, null, 2));
+  return verdict2.pass ? 0 : 1;
+}
 function evaluateCommand(argv) {
   if (argv[0] === "calibration") return calibrationCommand(argv.slice(1));
   if (argv[0] === "label-sample") return labelSampleCommand(argv.slice(1));
@@ -30557,6 +30769,7 @@ function evaluateCommand(argv) {
     console.error(`evaluate: unknown subcommand ${argv[0]}; use calibration or label-sample, or no subcommand for the metrics.`);
     return 2;
   }
+  if (argv.includes("--gate-against")) return gateCommand(argv);
   let recall = null;
   if (argv.includes("--recall")) {
     const file2 = flag2(argv, "--recall");
@@ -30580,6 +30793,20 @@ function evaluateCommand(argv) {
       return 2;
     }
     windowDays = Number(match[1]);
+  }
+  if (argv.includes("--digest")) {
+    const unknown = unknownArg(argv, ["--since"], ["--digest"]);
+    if (unknown !== null) {
+      console.error(`evaluate --digest: unknown argument ${unknown}.`);
+      return 2;
+    }
+    const db2 = openDatabase();
+    try {
+      process.stdout.write(terminalSafe(weeklyDigest(db2, { days: argv.includes("--since") ? windowDays : 7 })));
+      return 0;
+    } finally {
+      db2.close();
+    }
   }
   const json2 = argv.includes("--json");
   const html = argv.includes("--html");
@@ -30641,12 +30868,12 @@ import { readFileSync as readFileSync24 } from "node:fs";
 import { dirname as dirname15, join as join26, sep as sep4 } from "node:path";
 
 // plugins/review-voice/src/conventions/tree.ts
-import { existsSync as existsSync16, readdirSync as readdirSync4, statSync as statSync7 } from "node:fs";
+import { existsSync as existsSync17, readdirSync as readdirSync4, statSync as statSync7 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join as join25, sep as sep3 } from "node:path";
 function filesystemReader(root) {
   return {
-    exists: (path) => existsSync16(join25(root, path)),
+    exists: (path) => existsSync17(join25(root, path)),
     isFile: (path) => {
       try {
         return statSync7(join25(root, path)).isFile();
@@ -31321,19 +31548,19 @@ function checkIntentCommand(argv) {
 }
 
 // plugins/review-voice/src/cli/recall.ts
-import { writeFileSync as writeFileSync12, mkdirSync as mkdirSync11, statSync as statSync9, lstatSync as lstatSync5, renameSync as renameSync3, rmSync as rmSync11, existsSync as existsSync19 } from "node:fs";
+import { writeFileSync as writeFileSync12, mkdirSync as mkdirSync11, statSync as statSync9, lstatSync as lstatSync5, renameSync as renameSync3, rmSync as rmSync11, existsSync as existsSync20 } from "node:fs";
 import { dirname as dirname17, isAbsolute as isAbsolute9, relative as relative5, resolve as resolve11, sep as sep6 } from "node:path";
 
 // plugins/review-voice/src/evaluate/recall.ts
 import { execFileSync as execFileSync12 } from "node:child_process";
-import { copyFileSync as copyFileSync2, existsSync as existsSync18, mkdirSync as mkdirSync10, mkdtempSync as mkdtempSync6, readdirSync as readdirSync6, readFileSync as readFileSync27, rmSync as rmSync10, statSync as statSync8 } from "node:fs";
+import { copyFileSync as copyFileSync2, existsSync as existsSync19, mkdirSync as mkdirSync10, mkdtempSync as mkdtempSync6, readdirSync as readdirSync6, readFileSync as readFileSync27, rmSync as rmSync10, statSync as statSync8 } from "node:fs";
 import { tmpdir as tmpdir5 } from "node:os";
 import { join as join28, resolve as resolve10 } from "node:path";
 
 // plugins/review-voice/src/evaluate/fixtures.ts
 import { execFileSync as execFileSync11 } from "node:child_process";
 import {
-  existsSync as existsSync17,
+  existsSync as existsSync18,
   lstatSync as lstatSync4,
   mkdirSync as mkdirSync9,
   mkdtempSync as mkdtempSync5,
@@ -31597,8 +31824,8 @@ function git3(cwd, label3, args) {
 function materializeFixture(fixtureDir, targetDir, options = {}) {
   const label3 = options.name ?? `${basename8(dirname16(resolve9(fixtureDir)))}/${basename8(resolve9(fixtureDir))}`;
   const patchPath2 = join27(fixtureDir, "diff.patch");
-  if (!existsSync17(patchPath2)) throw new Error(`${label3}: fixture has no diff.patch`);
-  if (existsSync17(targetDir) && readdirSync5(targetDir).length > 0) {
+  if (!existsSync18(patchPath2)) throw new Error(`${label3}: fixture has no diff.patch`);
+  if (existsSync18(targetDir) && readdirSync5(targetDir).length > 0) {
     throw new Error(`${label3}: target directory ${targetDir} is not empty`);
   }
   let normalised2;
@@ -31620,7 +31847,7 @@ function materializeFixture(fixtureDir, targetDir, options = {}) {
   }
   const contextDir = join27(fixtureDir, "context");
   const supplied = /* @__PURE__ */ new Map();
-  if (existsSync17(contextDir)) {
+  if (existsSync18(contextDir)) {
     for (const path of contextFiles(contextDir, label3)) supplied.set(path, readFileSync26(join27(contextDir, path), "utf8"));
   }
   mkdirSync9(targetDir, { recursive: true });
@@ -31652,7 +31879,7 @@ function materializeFixture(fixtureDir, targetDir, options = {}) {
   for (const [path, text5] of supplied) writeInside(targetDir, path, text5, label3);
   const configPath = join27(fixtureDir, "config.yaml");
   let config2 = DEFAULT_CONFIG;
-  if (existsSync17(configPath)) {
+  if (existsSync18(configPath)) {
     if (!lstatSync4(configPath).isFile()) throw new Error(`${label3}: config.yaml is not a regular file`);
     config2 = readFileSync26(configPath, "utf8");
   }
@@ -31749,17 +31976,17 @@ function readExpectation(cls, name, caseText) {
 }
 function selectFixtures(options) {
   const root = resolve10(options.fixtures);
-  if (!existsSync18(root) || !statSync8(root).isDirectory()) throw new RecallUsageError(`--fixtures ${options.fixtures} is not a directory.`);
+  if (!existsSync19(root) || !statSync8(root).isDirectory()) throw new RecallUsageError(`--fixtures ${options.fixtures} is not a directory.`);
   const chosen = [];
   for (const cls of RECALL_CLASSES) {
     if (!options.classes.includes(cls)) continue;
     const classDir = join28(root, cls);
-    if (!existsSync18(classDir) || !statSync8(classDir).isDirectory()) continue;
+    if (!existsSync19(classDir) || !statSync8(classDir).isDirectory()) continue;
     for (const name of readdirSync6(classDir).sort()) {
       const dir = join28(classDir, name);
       if (!statSync8(dir).isDirectory()) continue;
       const casePath = join28(dir, "case.yaml");
-      if (!existsSync18(casePath)) throw new RecallUsageError(`${cls}/${name}: fixture has no case.yaml`);
+      if (!existsSync19(casePath)) throw new RecallUsageError(`${cls}/${name}: fixture has no case.yaml`);
       chosen.push({ dir, expectation: readExpectation(cls, name, readFileSync27(casePath, "utf8")) });
     }
   }
@@ -31904,7 +32131,7 @@ async function runFixture(fixture, index, context2) {
     const fakes = join28(context2.root, "agents", String(index));
     mkdirSync10(fakes, { recursive: true });
     const canned = join28(fixture.dir, "agents");
-    if (existsSync18(canned)) {
+    if (existsSync19(canned)) {
       for (const entry of readdirSync6(canned, { withFileTypes: true })) {
         if (entry.isFile() && CANNED_OUTPUT.test(entry.name)) copyFileSync2(join28(canned, entry.name), join28(fakes, entry.name));
       }
@@ -31915,7 +32142,7 @@ async function runFixture(fixture, index, context2) {
     delete env["REVIEW_VOICE_AGENT_RUNNER"];
   }
   const bodyPath = join28(fixture.dir, "pr-body.md");
-  const shim = pullRequestShim(repoDir, commits, { title: expectation.name, body: existsSync18(bodyPath) ? readFileSync27(bodyPath, "utf8") : "" }, context2.deps.onRequest);
+  const shim = pullRequestShim(repoDir, commits, { title: expectation.name, body: existsSync19(bodyPath) ? readFileSync27(bodyPath, "utf8") : "" }, context2.deps.onRequest);
   const saved = process.cwd();
   let report;
   process.chdir(repoDir);
@@ -32087,7 +32314,7 @@ async function recallCommand(argv, runInProcess2) {
     console.error(`--out ${out} is inside the fixtures; recall never writes there.`);
     return 2;
   }
-  if (existsSync19(out) && statSync9(out).isDirectory()) {
+  if (existsSync20(out) && statSync9(out).isDirectory()) {
     console.error(`--out ${out} is a directory; name the results file.`);
     return 2;
   }
@@ -32127,7 +32354,7 @@ async function recallCommand(argv, runInProcess2) {
 // plugins/review-voice/src/cli/import-benchmark.ts
 import { execFileSync as execFileSync14 } from "node:child_process";
 import { createHash as createHash7, randomBytes as randomBytes2 } from "node:crypto";
-import { constants as constants4, copyFileSync as copyFileSync3, existsSync as existsSync20, lstatSync as lstatSync7, mkdirSync as mkdirSync13, readdirSync as readdirSync7, readFileSync as readFileSync29, renameSync as renameSync4, rmdirSync, rmSync as rmSync13, statSync as statSync10 } from "node:fs";
+import { constants as constants4, copyFileSync as copyFileSync3, existsSync as existsSync21, lstatSync as lstatSync7, mkdirSync as mkdirSync13, readdirSync as readdirSync7, readFileSync as readFileSync29, renameSync as renameSync4, rmdirSync, rmSync as rmSync13, statSync as statSync10 } from "node:fs";
 import { dirname as dirname18, join as join30, resolve as resolve12 } from "node:path";
 
 // plugins/review-voice/src/evaluate/benchmark.ts
@@ -32434,7 +32661,7 @@ function importBenchmarkCommand(argv) {
     }
   }
   const diffs = flag2(argv, "--diffs");
-  if (diffs !== null && !(existsSync20(diffs) && statSync10(diffs).isDirectory())) {
+  if (diffs !== null && !(existsSync21(diffs) && statSync10(diffs).isDirectory())) {
     console.error(`--diffs ${diffs} is not a directory.`);
     return 2;
   }
@@ -32450,7 +32677,7 @@ function importBenchmarkCommand(argv) {
   }
   let ancestor = out;
   const missing = [];
-  while (!existsSync20(ancestor)) {
+  while (!existsSync21(ancestor)) {
     missing.unshift(ancestor);
     ancestor = dirname18(ancestor);
   }
@@ -32625,7 +32852,7 @@ function worktreeCommand(argv) {
 
 // plugins/review-voice/src/cli/config.ts
 import { createHash as createHash8 } from "node:crypto";
-import { existsSync as existsSync21, lstatSync as lstatSync9, mkdirSync as mkdirSync14, readFileSync as readFileSync30, realpathSync as realpathSync5, rmSync as rmSync15, statSync as statSync12, writeFileSync as writeFileSync14 } from "node:fs";
+import { existsSync as existsSync22, lstatSync as lstatSync9, mkdirSync as mkdirSync14, readFileSync as readFileSync30, realpathSync as realpathSync5, rmSync as rmSync15, statSync as statSync12, writeFileSync as writeFileSync14 } from "node:fs";
 import { dirname as dirname19, isAbsolute as isAbsolute10, join as join32, resolve as resolve14 } from "node:path";
 async function configCommand(argv) {
   const dir = flag2(argv, "--dir");
@@ -32638,7 +32865,7 @@ async function configCommand(argv) {
     console.error("--pr needs a pull request number.");
     return 2;
   }
-  if (!existsSync21(resolve14(dir))) mkdirSync14(resolve14(dir), { recursive: true, mode: 448 });
+  if (!existsSync22(resolve14(dir))) mkdirSync14(resolve14(dir), { recursive: true, mode: 448 });
   if (statSync12(resolve14(dir), { throwIfNoEntry: false })?.isDirectory() !== true) {
     console.error(`--dir ${dir} is not a directory.`);
     return 2;
@@ -36578,6 +36805,9 @@ function statusCommand() {
       `feedback         ${totals.kept} kept, ${totals.rewritten} rewritten, ${totals.dismissed} dismissed` + (totals.other > 0 ? `, ${totals.other} other` : "")
     );
     const unlabelled = unlabelledFindings(db);
+    console.log(`labels           ${labelledFindings(db)} labelled, ${unlabelled} unlabelled`);
+    const strong = postedStats(db);
+    console.log(`strong outcomes  ${strong.fixed} fixed, ${strong.dismissed} dismissed (posted findings, docs/adr/0029)`);
     console.log(
       `owner precision  ${totals.ownerPrecision === null ? "not yet measurable (no explicit feedback)" : `${(totals.ownerPrecision * 100).toFixed(0)}% of labelled findings`}`
     );

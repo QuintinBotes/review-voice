@@ -31,6 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `review.effort_floor` is accepted and validated (enforced as #603 above
   describes). With none of the keys set
   nothing changes (docs/adr/0043) (#595).
+- One-key labels and a precision gate (#599). `/review-voice:review` ends with
+  one label line, and an answer such as `k d r s` records keep, dismiss,
+  rewrite and skip for its findings in order; `feedback --quick` walks the last
+  review's unlabelled findings the same way from stdin. `status` prints the
+  labelled and unlabelled counts beside the strong fixed and dismissed
+  outcomes. `evaluate --digest [--since 7d]` prints a short markdown digest:
+  owner-accepted and strong-outcome precision, held findings promoted and
+  cost per review. `evaluate --gate-against <previous.json> [--current <file>]`
+  exits 1 when `owner_accepted_precision` fell more than 5 points against the
+  previous release's record, inert below 50 labels, and the release workflow
+  runs it on the records committed under `docs/evaluation/`. Amends ADRs 0029
+  and 0040.
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`
