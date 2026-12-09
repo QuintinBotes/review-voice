@@ -221,8 +221,8 @@ export function heldBelowConfidenceGate(entry: HeldFinding): boolean {
 }
 
 /**
- * A raw entry from check-candidates `droppedAsRepeat`, score `belowGate` or score
- * `rejected`, as a held entry (#467). Anything else, including an entry already
+ * A raw entry from check-candidates `droppedAsRepeat`, score `belowGate`, `repeats` (#586)
+ * or `rejected`, as a held entry (#467). Anything else, including an entry already
  * in held shape, passes through unchanged, so `heldProblem` still refuses it.
  */
 export function normaliseHeld(entry: unknown): unknown {
@@ -233,7 +233,7 @@ export function normaliseHeld(entry: unknown): unknown {
   let mapped: { verdict: HeldVerdict; source: string; reason: string | null } | null = null;
   // A repeat of a review-body or conversation comment has commentPath null (#467).
   if ('commentPath' in e && (e['commentPath'] === null || typeof e['commentPath'] === 'string') && typeof e['author'] === 'string') {
-    mapped = { verdict: 'repeat', source: 'check-candidates', reason: str(e['reason']) };
+    mapped = { verdict: 'repeat', source: e['gate'] === 'repeat' ? 'verifier' : 'check-candidates', reason: str(e['reason']) };
   } else if (typeof e['gate'] === 'string' && e['eligible'] === undefined) {
     // A full score breakdown also carries `gate` since #485; only a belowGate entry has no `eligible`.
     const score = e['finalScore'] ?? e['technicalConfidence'];

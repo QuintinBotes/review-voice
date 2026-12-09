@@ -42,6 +42,7 @@ import {
   NOT_MATERIAL_PREFIX,
   OWNER_PRECEDENT_PREFIX,
   isSeverityFit,
+  isSuppressionExempt,
 } from '../scoring/score.ts';
 import {
   readStdin,
@@ -417,6 +418,7 @@ export function scoreCommand(argv: string[]): number {
         const material = raw['material'];
         const materialReason = raw['material_reason'] ?? raw['materialReason'];
         const severityFit = raw['severity_fit'] ?? raw['severityFit'];
+        const isRepeat = raw['is_repeat'] ?? raw['isRepeat'];
         verifications.set(id, {
           candidateId: id,
           evidenceQuality: (raw['evidence_quality'] ?? raw['evidenceQuality']) as Verification['evidenceQuality'],
@@ -444,6 +446,7 @@ export function scoreCommand(argv: string[]): number {
           material: typeof material === 'boolean' ? material : undefined,
           materialReason: typeof materialReason === 'string' ? materialReason : undefined,
           severityFit: isSeverityFit(severityFit) ? severityFit : undefined,
+          isRepeat: typeof isRepeat === 'boolean' ? isRepeat : undefined,
           reason: typeof reason === 'string' ? reason : undefined,
           // Already checked by `verificationProblem`.
           alsoAt: (raw['also_at'] ?? raw['alsoAt']) as string[] | undefined,
@@ -779,6 +782,19 @@ export function scoreCommand(argv: string[]): number {
         }
       }
 
+      // Wording overlap misses the same point in other words, so the verifier's
+      // mark holds it, but only against the comment check-candidates linked, and
+      // never in a category no suppression may reach (#586).
+      const repeatOf = candidate.threadComment;
+      if (breakdown.eligible && repeatOf !== undefined && verification?.isRepeat === true && !isSuppressionExempt(candidate.category)) {
+        breakdown.eligible = false;
+        breakdown.gate = 'repeat';
+        breakdown.rejectedBecause =
+          `the verifier judged this the same point as ${repeatOf.author}'s comment` +
+          (repeatOf.path === null ? '' : ` at ${repeatOf.path}:${repeatOf.line ?? '?'}`) +
+          ' (is_repeat: true)';
+      }
+
       // A candidate can only become a review comment where the reviewed diff
       // changed code. A nearby removed guard is valid at its right-side site;
       // an unchanged context line is not silently moved there for the analyst.
@@ -943,6 +959,25 @@ export function scoreCommand(argv: string[]): number {
           rejectedBecause: r.rejectedBecause,
         }),
       );
+    // Held as a repeat on the verifier's mark alone, in the shape `record --held`
+    // reads as a `repeat` entry (#586).
+    const repeats = results
+      .filter((r) => !r.eligible && r.gate === 'repeat')
+      .map((r) => {
+        const candidate = candidates.find((c) => c.candidateId === r.candidateId);
+        return boundLists({
+          candidateId: r.candidateId,
+          path: r.path,
+          line: r.line,
+          severity: r.severity.severity,
+          claim: candidate?.claim ?? '',
+          gate: 'repeat',
+          author: candidate?.threadComment?.author ?? '',
+          commentPath: candidate?.threadComment?.path ?? null,
+          commentLine: candidate?.threadComment?.line ?? null,
+          reason: r.rejectedBecause,
+        });
+      });
     // Everything else that is not eligible: an untraced stale consumer, a
     // repeat of the thread, a refused anchor or citation, a question past the
     // cap, a claim the verifier rejected. Each used to appear in `scores[]`
@@ -950,7 +985,7 @@ export function scoreCommand(argv: string[]): number {
     // the four lists above, every candidate that is not eligible is in
     // exactly one list.
     const listed = new Set(
-      [...belowGate, ...suppressed, ...unverified, ...absenceContradicted].map((entry) => (entry as { candidateId: string }).candidateId),
+      [...belowGate, ...suppressed, ...unverified, ...absenceContradicted, ...repeats].map((entry) => (entry as { candidateId: string }).candidateId),
     );
     const rejected = results
       .filter((r) => !r.eligible && !listed.has(r.candidateId))
@@ -1078,6 +1113,7 @@ export function scoreCommand(argv: string[]): number {
           suppressed: suppressed.map(withSnakeCaseId),
           unverified: unverified.map(withSnakeCaseId),
           absenceContradicted: absenceContradicted.map(withSnakeCaseId),
+          repeats: repeats.map(withSnakeCaseId),
           rejected: rejected.map(withSnakeCaseId),
           policyVersions,
         },

@@ -233,6 +233,14 @@ addressed. Keep the candidate only when
 the code at the head shows an instance the resolution did not cover - another
 query, another call site - and say which; otherwise reject it as a repeat.
 
+**A true repeat of another reviewer's comment.** When `kind` is `thread`, the
+candidate makes the same point as that comment, even in other words, and its
+facts hold, answer `verified: true, is_repeat: true` rather than
+`verified: false`: scoring then holds it as a repeat instead of counting a
+false claim. `is_repeat` is read only for `kind: thread`, and never holds a
+security, authorization, authentication, data_integrity or trust_boundary
+finding; reject one of those as a repeat as above.
+
 `possibleRepeatOf` may also carry `alsoNaming`: other comments on the pull
 request, on any file, that name the candidate's file or one of its symbols,
 each with author, location and excerpt. The same defect is often raised on the
@@ -655,7 +663,7 @@ answer the materiality questions, `impact_class` for a boundary finding when it 
 for a detail the candidate states wrongly, `narrowed_claim` and
 `narrowed_failure_mode` when only part of it holds,
 `premises_verified` for a question, `blocker_confirmed` for a candidate with
-a `blocker_class`, `reproduction` only when your prompt lists runners, and `partly_addressed` only when it applies. When you were given `followUps`, return an object
+a `blocker_class`, `reproduction` only when your prompt lists runners, `is_repeat` and `partly_addressed` only when they apply. When you were given `followUps`, return an object
 `{"verifications": [<the entries>], "follow_ups": [<one ruling each>]}`
 instead of a bare array.
 

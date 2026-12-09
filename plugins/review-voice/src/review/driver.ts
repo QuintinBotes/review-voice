@@ -1115,6 +1115,9 @@ async function score(run: Run): Promise<void> {
       `held by approved policy${typeof version === 'number' ? ` version ${version}` : ''} (rule ${String(entry['ruleId'] ?? '')})`,
     );
   }
+  for (const entry of list(scores['repeats'])) {
+    hold(entry, 'repeat', 'verifier', typeof entry['reason'] === 'string' ? entry['reason'] : 'the verifier judged this a repeat of the thread');
+  }
   for (const entry of list(scores['unverified'])) {
     const missing = Array.isArray(entry['requiredContextMissing']) ? entry['requiredContextMissing'].join('; ') : 'context';
     hold(entry, 'unverified', 'verifier', `could not check: ${missing}`);
