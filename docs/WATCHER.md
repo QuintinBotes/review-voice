@@ -171,6 +171,8 @@ review:
     default: sonnet
     challenge: opus                  # met by models.challenge above; a floor never raises a model itself
   model_order: [haiku, sonnet, opus] # lowest first; full ids rank by their family word
+  efforts:                           # optional claude --effort per stage, keys as models; unset runs at the runner default
+    verify: high
   lanes:                             # ADR 0023
     - name: structure
       agent: structure-analyst

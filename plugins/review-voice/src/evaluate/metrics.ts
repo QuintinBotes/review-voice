@@ -5,7 +5,7 @@ import { countWords } from '../contract/words.ts';
 import { splitFindings, parseFinding } from '../contract/parse.ts';
 import { hashDiff, storedFamilies } from '../store/runs.ts';
 import { FAMILIES } from '../agents/types.ts';
-import { belowFloor, type ModelFloor, type ModelKey } from '../review/plan.ts';
+import { belowEffortFloor, belowFloor, stageKey, type ModelFloor } from '../review/plan.ts';
 import { missedStats, postedBreakdown, postedStats, precisionBreakdown, replyStats, type PostedStats, type PrecisionStats } from '../store/outcomes.ts';
 import { approvalBasis, approvalBreakdown, approvalStats, type ApprovalStats } from '../store/approvals.ts';
 import { activeSuppressions } from '../policy/versions.ts';
@@ -379,7 +379,7 @@ export function describeByFamily(figures: ByFamily): string[] {
 }
 
 
-/** Recorded runs with an agent stage below the current floor (docs/adr/0043). */
+/** Recorded runs with an agent stage below the current model or effort floor (docs/adr/0043). */
 export interface BelowFloor {
   /** Runs read. */
   runs: number;
@@ -389,22 +389,9 @@ export interface BelowFloor {
   below: { run: string; stages: string[] }[];
 }
 
-/** The `review.models` key of each stage name a run records; any other name is a lane's. A second pass runs no Claude model. */
-const STAGE_KEYS: Readonly<Record<string, ModelKey | null>> = {
-  intent: 'intent',
-  analyst: 'analyst',
-  verify: 'verify',
-  verifier: 'verify',
-  'tie-break': 'tie-break',
-  challenge: 'challenge',
-  edit: 'edit',
-  editor: 'edit',
-  'second-pass': null,
-};
-
 /**
- * Every recorded run whose Claude stages ran a model below `floor`, judged by
- * the floor as it is now. A stage on a configured runner is the operator's
+ * Every recorded run whose Claude stages ran a model or effort below `floor`,
+ * judged by the floor as it is now. A stage on a configured runner is the operator's
  * choice and is not judged; a stage that recorded no model has nothing to judge.
  */
 export function belowFloorRuns(db: Database, floor: ModelFloor): BelowFloor {
@@ -423,14 +410,17 @@ export function belowFloorRuns(db: Database, floor: ModelFloor): BelowFloor {
     const found = new Set<string>();
     for (const stage of Array.isArray(stages) ? stages : []) {
       if (typeof stage !== 'object' || stage === null) continue;
-      const { name, model, models, family } = stage as Record<string, unknown>;
+      const { name, model, models, family, effort } = stage as Record<string, unknown>;
       if (typeof name !== 'string' || (family !== undefined && family !== 'claude')) continue;
-      const key = Object.hasOwn(STAGE_KEYS, name) ? STAGE_KEYS[name]! : 'lanes';
+      const key = stageKey(name);
       if (key === null) continue;
       for (const used of Array.isArray(models) ? models : [model]) {
         const why = typeof used === 'string' ? belowFloor(floor, key, used) : null;
         if (why !== null) found.add(`${name}: ${why}`);
       }
+      // Only a stage that ran a model ran at an effort; one recorded without an effort ran at the runner default.
+      const why = typeof model === 'string' ? belowEffortFloor(floor.effort, typeof effort === 'string' ? effort : undefined) : null;
+      if (why !== null) found.add(`${name}: ${why}`);
     }
     if (found.size > 0) below.push({ run: row.review_run_id, stages: [...found] });
   }

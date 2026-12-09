@@ -3083,6 +3083,8 @@ function resolvePlan(input) {
   const diffLane = overrides.analyst ?? overrides.lanes ?? (thorough ? OPUS : SONNET);
   const otherLanes = fast ? null : overrides.lanes ?? (thorough ? OPUS : SONNET);
   const secondPass2 = input.secondPassConfigured && !fast;
+  const efforts = input.efforts ?? {};
+  const analystEffort = efforts.analyst ?? efforts.lanes;
   return {
     mode,
     requested: input.requested,
@@ -3103,6 +3105,7 @@ function resolvePlan(input) {
     },
     laneModels: { diff: diffLane, others: otherLanes },
     overrides,
+    efforts: { ...efforts, ...analystEffort === void 0 ? {} : { analyst: analystEffort } },
     families: challengeFamily(input),
     runners: input.runners?.external ?? {}
   };
@@ -3135,6 +3138,25 @@ function belowFloor(floor, key2, model) {
   if (rank2 === null) return `${model} is not in review.model_order (${floor.order.join(", ")})`;
   return rank2 < (modelRank(wanted, floor.order) ?? Infinity) ? `${model} is below its floor ${wanted}` : null;
 }
+function belowEffortFloor(floor, effort) {
+  if (floor === null) return null;
+  if (effort === void 0) return `no effort set (the runner default), which effort_floor ${floor} cannot rank`;
+  return EFFORTS.indexOf(effort) < EFFORTS.indexOf(floor) ? `effort ${effort} is below effort_floor ${floor}` : null;
+}
+var STAGE_KEYS = {
+  intent: "intent",
+  analyst: "analyst",
+  verify: "verify",
+  verifier: "verify",
+  "tie-break": "tie-break",
+  challenge: "challenge",
+  edit: "edit",
+  editor: "edit",
+  "second-pass": null
+};
+function stageKey(name) {
+  return Object.hasOwn(STAGE_KEYS, name) ? STAGE_KEYS[name] : "lanes";
+}
 function floorViolations(plan, floor, otherLanes) {
   const models = [
     ["intent", plan.stages.intent.model],
@@ -3146,8 +3168,9 @@ function floorViolations(plan, floor, otherLanes) {
     ["edit", plan.stages.edit.model]
   ];
   return models.flatMap(([key2, model]) => {
-    const why = model === null ? null : belowFloor(floor, key2, model);
-    return why === null ? [] : [`stage ${key2}: ${why}`];
+    if (model === null) return [];
+    const why = [belowFloor(floor, key2, model), belowEffortFloor(floor.effort, plan.efforts[key2])].filter((line3) => line3 !== null);
+    return why.length === 0 ? [] : [`stage ${key2}: ${why.join(", ")}`];
   });
 }
 var CHANGE_KINDS = ["test", "docs", "config", "generated"];
@@ -16496,17 +16519,6 @@ function describeByFamily(figures) {
     })
   ];
 }
-var STAGE_KEYS = {
-  intent: "intent",
-  analyst: "analyst",
-  verify: "verify",
-  verifier: "verify",
-  "tie-break": "tie-break",
-  challenge: "challenge",
-  edit: "edit",
-  editor: "edit",
-  "second-pass": null
-};
 function belowFloorRuns(db, floor) {
   const rows2 = db.prepare("SELECT review_run_id, stages_json FROM review_runs ORDER BY created_at DESC, review_run_id").all();
   const below = [];
@@ -16520,14 +16532,16 @@ function belowFloorRuns(db, floor) {
     const found2 = /* @__PURE__ */ new Set();
     for (const stage of Array.isArray(stages) ? stages : []) {
       if (typeof stage !== "object" || stage === null) continue;
-      const { name, model, models, family } = stage;
+      const { name, model, models, family, effort } = stage;
       if (typeof name !== "string" || family !== void 0 && family !== "claude") continue;
-      const key2 = Object.hasOwn(STAGE_KEYS, name) ? STAGE_KEYS[name] : "lanes";
+      const key2 = stageKey(name);
       if (key2 === null) continue;
       for (const used of Array.isArray(models) ? models : [model]) {
-        const why = typeof used === "string" ? belowFloor(floor, key2, used) : null;
-        if (why !== null) found2.add(`${name}: ${why}`);
+        const why2 = typeof used === "string" ? belowFloor(floor, key2, used) : null;
+        if (why2 !== null) found2.add(`${name}: ${why2}`);
       }
+      const why = typeof model === "string" ? belowEffortFloor(floor.effort, typeof effort === "string" ? effort : void 0) : null;
+      if (why !== null) found2.add(`${name}: ${why}`);
     }
     if (found2.size > 0) below.push({ run: row2.review_run_id, stages: [...found2] });
   }
@@ -17891,7 +17905,8 @@ var CONFIG_KEYS = {
     "linked_repositories",
     "model_floor",
     "model_order",
-    "effort_floor"
+    "effort_floor",
+    "efforts"
   ],
   "review.human_review": [
     "max_decision_points",
@@ -18031,6 +18046,18 @@ function readCostMode(review2, result) {
     const known = MODES.find((candidate) => candidate === mode);
     if (known === void 0) result.warnings.push(`review.mode must be one of ${MODES.join(", ")}; using auto.`);
     else result.costMode.mode = known;
+  }
+  const efforts = review2["efforts"];
+  if (efforts !== void 0) {
+    const block2 = asRecord2(efforts);
+    if (block2 === null) result.warnings.push("review.efforts must be a map of stage to effort level; ignoring it.");
+    for (const [key2, value] of Object.entries(block2 ?? {})) {
+      const known = MODEL_KEYS.find((candidate) => candidate === key2);
+      const level = EFFORTS.find((candidate) => candidate === value);
+      if (known === void 0) result.warnings.push(`review.efforts.${key2} is not a stage (${MODEL_KEYS.join(", ")}); ignoring it.`);
+      else if (level === void 0) result.warnings.push(`review.efforts.${key2} must be one of ${EFFORTS.join(", ")}; using the runner default.`);
+      else result.efforts[known] = level;
+    }
   }
   const models = review2["models"];
   if (models === void 0) return;
@@ -19112,6 +19139,7 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     },
     structure: { ...DEFAULT_STRUCTURE },
     costMode: { mode: "auto", models: {} },
+    efforts: {},
     floor: { models: {}, order: DEFAULT_MODEL_ORDER, effort: null },
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
@@ -22343,9 +22371,11 @@ var COMMAND_HELP = {
       "                         A file from `recall --runs` gives each figure as the mean over its runs, and the",
       "                         basis states the number of runs and the range from the lowest to the highest run",
       "  --since <Nd>           Window in days for posted_fixed_rate_recent and posted_dismissed_rate_recent (default 30d)",
-      'Model floor: with review.model_floor set in trusted configuration (docs/adr/0043), a "below floor"',
-      "  line counts the recorded runs whose Claude stages ran a model below the floor as it is now and",
-      "  lists the newest 20 with each stage; --json adds below_floor {runs, count, below}. Nothing without one.",
+      "Model floor: with review.model_floor or review.effort_floor set in trusted configuration (docs/adr/0043),",
+      '  a "below floor" line counts the recorded runs whose Claude stages ran a model or effort below the',
+      "  floor as it is now (a stage that recorded no effort ran at the runner default, which counts as below",
+      "  an effort floor) and lists the newest 20 with each stage; --json adds below_floor {runs, count, below}.",
+      "  Nothing without one.",
       "Calibration (evaluate calibration):",
       "  --labels <file>        JSON array of {run, candidate_id, label, note?}; label is TRUE, TRUE-NOT-WORTH,",
       '                         PARTLY, FALSE, UNCHECKABLE or "" for a row not yet labelled (required). A bad',
@@ -22927,8 +22957,8 @@ var COMMAND_HELP = {
       "  --mode <mode>          fast, standard, thorough or auto; beats review.mode",
       "  --authorship <file>    authorship.json the review driver writes, naming who wrote the change from a",
       "                         Bot author and Co-authored-by trailers. A lead for the challenge family only",
-      "Reads: --files, --diff-file, --authorship, and review.mode, review.models, verification.enabled and",
-      "  the reproduction block from .review-voice/config.yaml when the working directory has one, or an",
+      "Reads: --files, --diff-file, --authorship, and review.mode, review.models, review.efforts,",
+      "  verification.enabled and the reproduction block from .review-voice/config.yaml when the working directory has one, or an",
       "  absolute REVIEW_VOICE_CONFIG; runners only from an absolute REVIEW_VOICE_CONFIG whose source is the",
       "  operator's (no REVIEW_VOICE_CONFIG_SOURCE beside it, or flag or env there; the review driver passes",
       "  its --config file as flag), never from the working directory's .review-voice/config.yaml or a",
@@ -22940,15 +22970,18 @@ var COMMAND_HELP = {
       "  (the challenge then runs on none and its findings are held, never challenged on claude instead;",
       "  no incremental or interdiff review releases such a hold, and a full review, review --full,",
       "  is what re-checks the finding once the value is fixed)",
-      "  and `runners` (the configured runner blocks); config warnings on stderr.",
+      "  `efforts` (review.efforts, analyst falling back to lanes; a stage left out runs at the runner",
+      "  default and the review driver passes no --effort) and `runners` (the configured runner blocks);",
+      "  config warnings on stderr.",
       "Model floor: review.model_floor, review.model_order and review.effort_floor are read only from",
       "  trusted configuration (--config, an absolute REVIEW_VOICE_CONFIG, or a base commit copy whose",
       "  REVIEW_VOICE_CONFIG_SOURCE is base), never the working directory's file, which warns (docs/adr/0043).",
-      "  A stage whose model is below its floor, or is a model review.model_order does not rank, is",
-      '  refused: "plan: refused, stage <key>: ..." first on stderr, no plan, exit 2. The model is never',
-      "  raised to meet it. review.effort_floor only warns: no stage sets an effort to check.",
+      "  A stage whose model is below its floor, or is a model review.model_order does not rank, or whose",
+      "  review.efforts level is below review.effort_floor or not set (the runner default is not known), is",
+      '  refused: "plan: refused, stage <key>: ..." first on stderr, no plan, exit 2. The model or effort is',
+      "  never raised to meet it.",
       "Exit codes: 0 ok, 2 bad invocation, unreadable input (an --authorship file included) or a stage",
-      "  below its model floor."
+      "  below its model or effort floor."
     )
   },
   lanes: {
@@ -23239,6 +23272,7 @@ var COMMAND_HELP = {
       "Flags:",
       "  --name <agent>         The agent file name, e.g. diff-analyst",
       "  --model <model>        The model to run it on, e.g. haiku",
+      "  --effort <level>       claude --effort: low, medium, high, xhigh or max (default: none, the runner default)",
       "  --schema <file.json>   The JSON Schema its answer must satisfy",
       "  --cwd <dir>            The repository clone it may read (default: the current directory)",
       "  --timeout <seconds>    Kill the call after this long (default 600, at most 3600)",
@@ -23247,9 +23281,11 @@ var COMMAND_HELP = {
       "Writes: the result as JSON on stdout ({ok, output, costUsd, seconds, error}); the fake",
       "  backend records each call under <dir>/.calls/.",
       "Model floor: --model below review.model_floor for the agent's stage (as `plan` reads it; an",
-      "  agent that is no named stage's is a lane's) is refused with exit 2 before any call (docs/adr/0043).",
+      "  agent that is no named stage's is a lane's) is refused with exit 2 before any call (docs/adr/0043),",
+      "  and so is --effort below review.effort_floor, or no --effort while one is set.",
       "Exit codes: 0 the agent returned valid output, 1 the agent failed or timed out,",
-      "  2 bad invocation (unknown agent, unreadable schema, disallowed tool) or a model below its floor."
+      "  2 bad invocation (unknown agent, unreadable schema, disallowed tool, unknown --effort) or a model",
+      "  or effort below its floor."
     )
   },
   doctor: {
@@ -23626,6 +23662,7 @@ function claudeArguments(spec, addDirs, env) {
     agentFile(spec.name),
     "--model",
     spec.model,
+    ...spec.effort === void 0 ? [] : ["--effort", spec.effort],
     // An empty value is how claude disables every built-in tool; leaving the
     // flag out would grant the default set.
     "--tools",
@@ -24034,6 +24071,7 @@ function runFake(spec, prompt, dir, cwd = "", addDirs = []) {
       {
         name: spec.name,
         model: spec.model,
+        ...spec.effort === void 0 ? {} : { effort: spec.effort },
         tools: spec.tools,
         timeoutMs: spec.timeoutMs ?? null,
         cwd,
@@ -25926,10 +25964,10 @@ function noteConfigChange(run) {
 function skip(run, name, reason2) {
   run.stages.push({ name, seconds: 0, skipped: reason2 });
 }
-function account(run, name, model, result, family = "claude") {
+function account(run, name, model, result, family = "claude", effort) {
   let stage = run.stages.find((entry) => entry.name === name && entry.skipped === void 0);
   if (stage === void 0) {
-    stage = { name, seconds: 0, model, family };
+    stage = { name, seconds: 0, model, family, ...effort === void 0 ? {} : { effort } };
     run.stages.push(stage);
   }
   stage.models = [...stage.models ?? [], model];
@@ -25945,7 +25983,16 @@ function account(run, name, model, result, family = "claude") {
 async function agent(run, stage, name, model, schema4, prompt, check, runner) {
   let current = prompt;
   let refusal2 = "";
-  const spec = { name, model, tools: readAgentTools(name), schema: schema4, ...runner === void 0 ? {} : { runner, timeoutMs: runner.timeoutSeconds * 1e3 } };
+  const key2 = stageKey(stage);
+  const effort = runner === void 0 && key2 !== null ? run.plan?.efforts?.[key2] : void 0;
+  const spec = {
+    name,
+    model,
+    ...effort === void 0 ? {} : { effort },
+    tools: readAgentTools(name),
+    schema: schema4,
+    ...runner === void 0 ? {} : { runner, timeoutMs: runner.timeoutSeconds * 1e3 }
+  };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let result;
     try {
@@ -25953,7 +26000,7 @@ async function agent(run, stage, name, model, schema4, prompt, check, runner) {
     } catch (error) {
       result = { ok: false, output: null, costUsd: null, seconds: 0, error: error instanceof Error ? error.message : String(error) };
     }
-    account(run, stage, model, result, runner?.family);
+    account(run, stage, model, result, runner?.family, effort);
     const problem = result.ok ? await check(result.output) : `the call failed: ${result.error ?? "no output"}`;
     if (problem === null) return { ok: true, output: result.output };
     refusal2 = problem;
@@ -30553,7 +30600,7 @@ function evaluateCommand(argv) {
   const db = openDatabase();
   try {
     const metrics = [...computeMetrics(db, { windowDays }), ...recallMetrics(recall)];
-    const belowFloor2 = floor === void 0 || Object.keys(floor.models).length === 0 ? null : belowFloorRuns(db, floor);
+    const belowFloor2 = floor === void 0 || Object.keys(floor.models).length === 0 && floor.effort === null ? null : belowFloorRuns(db, floor);
     if (json2 || html) {
       const report = terminalSafeDeep({ ...evaluationReport(db, metrics, { windowDays }), ...belowFloor2 === null ? {} : { below_floor: belowFloor2 } });
       if (json2) {
@@ -34417,6 +34464,7 @@ async function planCommand(argv) {
   const plan = resolvePlan({
     requested: requested ?? config2?.costMode.mode ?? "auto",
     models: config2?.costMode.models ?? {},
+    efforts: config2?.efforts ?? {},
     ...change,
     complexity,
     removedControls: structureEntries(manifest["structure"], "removedControls"),
@@ -34427,16 +34475,12 @@ async function planCommand(argv) {
   });
   const below = config2 === null ? [] : floorViolations(plan, config2.floor, config2.lanes.length > 1);
   if (below.length > 0) {
-    console.error(`plan: refused, ${below.join("; ")}. Set review.models for the stage at or above its floor, or change review.model_floor in the trusted configuration.`);
+    console.error(
+      `plan: refused, ${below.join("; ")}. Set review.models or review.efforts for the stage at or above its floor, or change review.model_floor or review.effort_floor in the trusted configuration.`
+    );
   }
   for (const warning of config2?.warnings ?? []) console.error(`Warning: ${warning}`);
   if (below.length > 0) return 2;
-  const effort = config2?.floor.effort ?? null;
-  if (effort !== null) {
-    console.error(
-      `Warning: review.effort_floor is ${effort}, but Review Voice sets no effort on any stage; each agent runs at its runner's default effort, which plan cannot check.`
-    );
-  }
   console.log(JSON.stringify(plan, null, 2));
   return 0;
 }
@@ -36109,11 +36153,22 @@ async function agentCommand(argv) {
     console.error("agent needs --name <agent>, --model <model> and --schema <file.json>.");
     return 2;
   }
+  const effortFlag = flag2(argv, "--effort");
+  const effort = EFFORTS.find((level) => level === effortFlag);
+  if (argv.includes("--effort") && effort === void 0) {
+    console.error(`--effort takes one of ${EFFORTS.join(", ")}.`);
+    return 2;
+  }
   const config2 = repositoryConfig();
   const key2 = AGENT_KEYS[name] ?? "lanes";
   const below = config2 === null ? null : belowFloor(config2.floor, key2, model);
   if (below !== null) {
     console.error(`agent: refused, stage ${key2}: ${below}. Change review.model_floor in the trusted configuration to run it.`);
+    return 2;
+  }
+  const lowEffort = config2 === null ? null : belowEffortFloor(config2.floor.effort, effort);
+  if (lowEffort !== null) {
+    console.error(`agent: refused, stage ${key2}: ${lowEffort}. Pass --effort at or above it, or change review.effort_floor in the trusted configuration.`);
     return 2;
   }
   let tools;
@@ -36166,7 +36221,7 @@ async function agentCommand(argv) {
   }
   const prompt = readStdin();
   const result = await runAgent(
-    { name, model, tools, schema: schema4, schemaDir, ...timeout > 0 ? { timeoutMs: timeout * 1e3 } : {} },
+    { name, model, ...effort === void 0 ? {} : { effort }, tools, schema: schema4, schemaDir, ...timeout > 0 ? { timeoutMs: timeout * 1e3 } : {} },
     prompt,
     cwd
   );
@@ -36197,6 +36252,7 @@ var STAGE_FIELDS = {
   diffFiles: true,
   model: true,
   models: true,
+  effort: true,
   costUsd: true,
   family: true
 };
@@ -36234,11 +36290,13 @@ function cleanStages(stages, diff) {
     const model = modelName(stage.model) ? stage.model : void 0;
     const models = Array.isArray(stage.models) ? stage.models.filter(modelName).slice(0, 200) : [];
     const family = FAMILIES.includes(stage.family) ? stage.family : void 0;
+    const effort = EFFORTS.find((level) => level === stage.effort);
     return {
       name: stage.name,
       ...seconds === void 0 ? {} : { seconds },
       ...model === void 0 ? {} : { model },
       ...models.length === 0 ? {} : { models },
+      ...effort === void 0 ? {} : { effort },
       ...family === void 0 ? {} : { family },
       ...costUsd === void 0 ? {} : { costUsd },
       ...toolCalls === void 0 ? {} : { toolCalls },

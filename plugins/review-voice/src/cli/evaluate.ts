@@ -389,12 +389,12 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
     console.error('--out needs a path.');
     return 2;
   }
-  // With no model floor configured the report is what it always was (docs/adr/0043).
+  // With no model or effort floor configured the report is what it always was (docs/adr/0043).
   const floor = repositoryConfig()?.floor;
   const db = openDatabase();
   try {
     const metrics = [...computeMetrics(db, { windowDays }), ...recallMetrics(recall)];
-    const belowFloor = floor === undefined || Object.keys(floor.models).length === 0 ? null : belowFloorRuns(db, floor);
+    const belowFloor = floor === undefined || (Object.keys(floor.models).length === 0 && floor.effort === null) ? null : belowFloorRuns(db, floor);
     if (json || html) {
       // A rule id holds the category the analyst gave, which nothing checks against a list.
       const report = terminalSafeDeep({ ...evaluationReport(db, metrics, { windowDays }), ...(belowFloor === null ? {} : { below_floor: belowFloor }) });

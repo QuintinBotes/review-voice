@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A per-stage effort level: `review.efforts` (the `review.models` keys, values
+  `low`, `medium`, `high`, `xhigh`, `max`) is passed to `claude` as
+  `--effort <level>` and recorded as `effort` on the run's stage, beside its
+  model. A stage on a configured external runner gets none. `plan` now
+  enforces `review.effort_floor`: a stage below it, or with no effort set
+  (the runner default is not known), is refused with exit 2 and the stage
+  named, before any agent call, and is never raised; `agent --effort` is
+  checked the same way. `evaluate` lists recorded runs below the effort floor
+  in `below_floor`. With no `review.efforts` keys the runner command line is
+  unchanged (docs/adr/0043) (#603).
 - A per-stage model floor: `review.model_floor` (`default` and the
   `review.models` keys) and `review.model_order` (lowest first; a full model id
   ranks by the family word it contains). `plan` refuses a stage whose model is
@@ -18,8 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read only from `--config`, an absolute `REVIEW_VOICE_CONFIG` or the base
   commit, never a checkout, which warns and ignores them. `evaluate` lists the
   recorded runs below the current floor (`below_floor` in `--json`).
-  `review.effort_floor` is accepted and validated, but no stage sets an effort
-  yet, so `plan` warns that it cannot check it. With none of the keys set
+  `review.effort_floor` is accepted and validated (enforced as #603 above
+  describes). With none of the keys set
   nothing changes (docs/adr/0043) (#595).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,

@@ -47,9 +47,8 @@ refuses a stage below it, and never raises the stage to meet it.**
   20 with each stage (`below_floor` in `--json`). A stage on a configured
   runner is the operator's choice and is not judged.
 - **Effort.** `effort_floor` (`low`, `medium`, `high`, `xhigh`, `max`, the
-  Claude CLI's `--effort` levels) is validated and loaded, but no stage sets
-  an effort and no run records one, so `plan` warns that it cannot check it
-  rather than refusing every run or passing in silence.
+  Claude CLI's `--effort` levels) is enforced as described under "Effort per
+  stage" below (#603).
 - **Invalid values** warn and are ignored, as every other key does. With none
   of the keys set, nothing changes.
 
@@ -67,5 +66,29 @@ refuses a stage below it, and never raises the stage to meet it.**
   `verify: opus` with no override refuses every `standard` run, by design.
 - An external runner (0034) is not checked against the floor; it is configured
   only by the operator.
-- An effort floor needs a per-stage effort setting, passed to the runner and
-  recorded, before it can be enforced. That is a separate decision.
+- With an effort floor set, every stage the plan runs needs a `review.efforts`
+  entry, since a stage left at the runner default is refused.
+
+## Effort per stage (#603)
+
+- **Setting.** `review.efforts` maps the `review.models` keys to an effort
+  level, with the same fallback (`analyst` falls back to `lanes`). It is unset
+  by default, so a stage without one gets no `--effort` and the runner command
+  line is what it was. It is honoured from any configuration, a checkout
+  included: the trusted `effort_floor` bounds it, as `model_floor` bounds
+  `review.models`.
+- **Passed and recorded.** The driver passes `--effort <level>` to `claude`
+  for a stage that sets one. A stage on a configured external runner (0034)
+  gets none. The stage record keeps `effort` beside `model` in the run's
+  stages, so no migration is needed and `purge` removes it with the run.
+- **Refused, never raised.** `plan` refuses a stage whose effort is below
+  `effort_floor`, naming it, with exit 2 before any agent call, in the same
+  line as a model below its floor. A stage with no effort runs at the runner
+  default, which Review Voice cannot know, so while a floor is set it is
+  refused, as an unranked model is. `agent --effort` is checked the same way.
+- **`evaluate`** lists a recorded Claude stage below the effort floor in
+  `below_floor`. A stage that recorded a model but no effort ran at the
+  runner default and is listed too; one that recorded no model is not judged.
+- **Rejected: an unset effort passes the floor.** The runner default can
+  change between releases of the CLI, and a floor that passes whatever the
+  default is checks nothing.

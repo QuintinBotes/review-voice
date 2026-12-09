@@ -39,6 +39,7 @@ export async function planCommand(argv: string[]): Promise<number> {
   const plan = resolvePlan({
     requested: (requested ?? config?.costMode.mode ?? 'auto') as RequestedMode,
     models: config?.costMode.models ?? {},
+    efforts: config?.efforts ?? {},
     ...change,
     complexity,
     removedControls: structureEntries(manifest['structure'], 'removedControls'),
@@ -47,21 +48,17 @@ export async function planCommand(argv: string[]): Promise<number> {
     runners: config?.runners,
     authorship,
   });
-  // A stage below its floor is refused, never raised, so no agent runs on a model the team ruled out (docs/adr/0043).
+  // A stage below its floor is refused, never raised, so no agent runs on a model or effort the team ruled out (docs/adr/0043).
   // The refusal comes first: the review driver reports only the first lines of stderr.
   const below = config === null ? [] : floorViolations(plan, config.floor, config.lanes.length > 1);
   if (below.length > 0) {
-    console.error(`plan: refused, ${below.join('; ')}. Set review.models for the stage at or above its floor, or change review.model_floor in the trusted configuration.`);
+    console.error(
+      `plan: refused, ${below.join('; ')}. Set review.models or review.efforts for the stage at or above its floor, ` +
+        'or change review.model_floor or review.effort_floor in the trusted configuration.',
+    );
   }
   for (const warning of config?.warnings ?? []) console.error(`Warning: ${warning}`);
   if (below.length > 0) return 2;
-  const effort = config?.floor.effort ?? null;
-  if (effort !== null) {
-    console.error(
-      `Warning: review.effort_floor is ${effort}, but Review Voice sets no effort on any stage; ` +
-        "each agent runs at its runner's default effort, which plan cannot check.",
-    );
-  }
   console.log(JSON.stringify(plan, null, 2));
   return 0;
 }

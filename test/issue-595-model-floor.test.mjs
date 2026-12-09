@@ -164,10 +164,10 @@ test('invalid values for the new keys warn and are ignored', (t) => {
   assert.deepEqual(good.floor, { models: { default: 'Sonnet', verify: 'opus' }, order: DEFAULT_MODEL_ORDER, effort: 'medium' });
 });
 
-test('an effort floor is accepted, and plan says it cannot check it, since no stage sets an effort', (t) => {
+test('an effort floor with no review.efforts refuses the plan, since the runner default is not known (#603)', (t) => {
   const run = plan(t, yaml('review:', '  effort_floor: medium'));
-  assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stderr, /review\.effort_floor is medium, but Review Voice sets no effort on any stage/);
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /^plan: refused, stage intent: no effort set \(the runner default\), which effort_floor medium cannot rank;/);
 });
 
 test('agent --model below the floor for its stage is refused before any call', (t) => {

@@ -18,6 +18,7 @@ import { suggestedPatchOf, type SuggestedPatch } from '../scoring/score.ts';
 import { redact } from '../redact/redact.ts';
 import { terminalSafe } from '../terminal.ts';
 import type { EvidenceSignal } from '../evidence/types.ts';
+import type { Effort } from '../review/plan.ts';
 import type { ReproductionRecord, ReproductionRun } from '../evidence/reproduce.ts';
 import { flatten, MACHINE_PATH } from '../publish/evidence-block.ts';
 import { FAMILIES, type Family } from '../agents/types.ts';
@@ -973,6 +974,8 @@ export interface StageTiming {
   model?: string | undefined;
   /** One model per agent call, in order: the challenge stage picks one per finding. */
   models?: string[] | undefined;
+  /** The `claude --effort` level the stage ran at; absent when none was set, so the runner default (docs/adr/0043). */
+  effort?: Effort | undefined;
   costUsd?: number | undefined;
   /** The model family the stage ran on; `claude` unless a configured runner ran it. */
   family?: Family | undefined;

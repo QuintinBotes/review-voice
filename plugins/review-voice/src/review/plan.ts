@@ -17,6 +17,8 @@ export const MODES: readonly RequestedMode[] = ['fast', 'standard', 'thorough', 
 export const MODEL_KEYS = ['intent', 'analyst', 'lanes', 'verify', 'tie-break', 'challenge', 'edit'] as const;
 export type ModelKey = (typeof MODEL_KEYS)[number];
 export type ModelOverrides = Partial<Record<ModelKey, string>>;
+/** `review.efforts`: the `claude --effort` level per stage; a stage without one runs at the runner default (docs/adr/0043). */
+export type EffortOverrides = Partial<Record<ModelKey, Effort>>;
 
 export interface StagePlan {
   mode: Mode;
@@ -28,6 +30,8 @@ export interface StagePlan {
   laneModels: { diff: string; others: string | null };
   /** The configured overrides, kept so a per-finding model honours them. */
   overrides: ModelOverrides;
+  /** `review.efforts` with `analyst` falling back to `lanes`, as its model does; a key left out runs at the runner default. */
+  efforts: EffortOverrides;
   /**
    * The family the challenger runs on, and the rule that chose it (docs/adr/0034).
    * `notRun` is set when the configuration asked for a family it does not
@@ -41,6 +45,7 @@ export interface StagePlan {
 export interface PlanInput {
   requested: RequestedMode;
   models?: ModelOverrides;
+  efforts?: EffortOverrides;
   productionSourceChanged: boolean;
   productionLinesChanged: number;
   complexity: 'normal' | 'high';
@@ -122,6 +127,8 @@ export function resolvePlan(input: PlanInput): StagePlan {
   const diffLane = overrides.analyst ?? overrides.lanes ?? (thorough ? OPUS : SONNET);
   const otherLanes = fast ? null : (overrides.lanes ?? (thorough ? OPUS : SONNET));
   const secondPass = input.secondPassConfigured && !fast;
+  const efforts = input.efforts ?? {};
+  const analystEffort = efforts.analyst ?? efforts.lanes;
 
   return {
     mode,
@@ -145,6 +152,7 @@ export function resolvePlan(input: PlanInput): StagePlan {
     },
     laneModels: { diff: diffLane, others: otherLanes },
     overrides,
+    efforts: { ...efforts, ...(analystEffort === undefined ? {} : { analyst: analystEffort }) },
     families: challengeFamily(input),
     runners: input.runners?.external ?? {},
   };
@@ -212,11 +220,40 @@ export function belowFloor(floor: ModelFloor, key: ModelKey, model: string): str
 }
 
 /**
- * Every stage the plan runs on a model below its floor, one line each. The
- * weakest model a stage can run on is the one checked: in standard mode a
- * minor finding is verified and challenged on the stage's model, and in fast
- * mode the challenge still runs above a nit. `otherLanes` is whether any lane
- * beside the diff lane is configured.
+ * Why `effort` is below `review.effort_floor`, or null when it meets it or no
+ * floor is set. No effort is the runner default, which is not known, so it is
+ * refused as an unranked model is.
+ */
+export function belowEffortFloor(floor: Effort | null, effort: string | undefined): string | null {
+  if (floor === null) return null;
+  if (effort === undefined) return `no effort set (the runner default), which effort_floor ${floor} cannot rank`;
+  return EFFORTS.indexOf(effort as Effort) < EFFORTS.indexOf(floor) ? `effort ${effort} is below effort_floor ${floor}` : null;
+}
+
+/** The `review.models` key of each stage name a run records; any other name is a lane's. A second pass runs no Claude model. */
+const STAGE_KEYS: Readonly<Record<string, ModelKey | null>> = {
+  intent: 'intent',
+  analyst: 'analyst',
+  verify: 'verify',
+  verifier: 'verify',
+  'tie-break': 'tie-break',
+  challenge: 'challenge',
+  edit: 'edit',
+  editor: 'edit',
+  'second-pass': null,
+};
+
+/** The `review.models` key a recorded stage name runs under, or null for one that runs no Claude model. */
+export function stageKey(name: string): ModelKey | null {
+  return Object.hasOwn(STAGE_KEYS, name) ? STAGE_KEYS[name]! : 'lanes';
+}
+
+/**
+ * Every stage the plan runs on a model or effort below its floor, one line
+ * each. The weakest model a stage can run on is the one checked: in standard
+ * mode a minor finding is verified and challenged on the stage's model, and in
+ * fast mode the challenge still runs above a nit. `otherLanes` is whether any
+ * lane beside the diff lane is configured.
  */
 export function floorViolations(plan: StagePlan, floor: ModelFloor, otherLanes: boolean): string[] {
   const models: [ModelKey, string | null][] = [
@@ -229,8 +266,9 @@ export function floorViolations(plan: StagePlan, floor: ModelFloor, otherLanes: 
     ['edit', plan.stages.edit.model],
   ];
   return models.flatMap(([key, model]) => {
-    const why = model === null ? null : belowFloor(floor, key, model);
-    return why === null ? [] : [`stage ${key}: ${why}`];
+    if (model === null) return [];
+    const why = [belowFloor(floor, key, model), belowEffortFloor(floor.effort, plan.efforts[key])].filter((line) => line !== null);
+    return why.length === 0 ? [] : [`stage ${key}: ${why.join(', ')}`];
   });
 }
 
