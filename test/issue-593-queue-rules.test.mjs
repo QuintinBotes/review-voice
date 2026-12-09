@@ -134,7 +134,7 @@ const summary = (result) =>
 test('wait_for_reviews_from: waiting names the login, waited-out after the limit, a review at the head clears it, one at an older head does not', async () => {
   const [h1, h2, h3, h4] = [sha('1'), sha('2'), sha('3'), sha('4')];
   const impl = fakeGitHub({
-    search: { requested: [1, 2, 3, 4, 5].map((n) => item('acme/web', n)) },
+    search: { requested: [1, 2, 3, 4, 5, 6, 7].map((n) => item('acme/web', n)) },
     pulls: {
       'acme/web#1': pull({ head: h1 }),
       'acme/web#2': pull({ head: h2 }),
@@ -142,10 +142,13 @@ test('wait_for_reviews_from: waiting names the login, waited-out after the limit
       'acme/web#4': pull({ head: h4 }),
       // Its head commit cannot be read: waited out, never waiting for ever.
       'acme/web#5': pull({ head: sha('5') }),
+      // The author sets the committer date: far in the future reads as unreadable; within clock skew it still waits.
+      'acme/web#6': pull({ head: sha('6') }),
+      'acme/web#7': pull({ head: sha('7') }),
     },
     // A bot's plain comment review counts as its review; one at an older head does not.
     reviews: { 'acme/web#3': [review('Some-Review-Bot[bot]', 'COMMENTED', h3)], 'acme/web#4': [review(BOT, 'COMMENTED', sha('9'))] },
-    commits: { [h1]: minutesAgo(60), [h2]: minutesAgo(180), [h3]: minutesAgo(10), [h4]: minutesAgo(30) },
+    commits: { [h1]: minutesAgo(60), [h2]: minutesAgo(180), [h3]: minutesAgo(10), [h4]: minutesAgo(30), [sha('6')]: '2099-01-01T00:00:00Z', [sha('7')]: minutesAgo(-2) },
   });
   await withDb(async (db) => {
     const result = await queue(impl, db, config({ sources: ['requested'], waitForReviewsFrom: { logins: [BOT], maxWaitMinutes: 90 } }));
@@ -155,6 +158,8 @@ test('wait_for_reviews_from: waiting names the login, waited-out after the limit
       'review acme/web#3',
       'wait acme/web#4',
       'review:waited-out acme/web#5',
+      'review:waited-out acme/web#6',
+      'wait acme/web#7',
     ]);
     assert.deepEqual(result.entries[0].action, { kind: 'wait', logins: [BOT] });
     const lines = renderQueue(result).split('\n');
@@ -165,7 +170,7 @@ test('wait_for_reviews_from: waiting names the login, waited-out after the limit
     assert.ok(!impl.calls.some((call) => call.includes(`/commits/${h3}`)));
     // A waiting entry is not a review, so it takes no max_per_pass slot.
     const capped = await queue(impl, db, config({ sources: ['requested'], maxPerPass: 1, waitForReviewsFrom: { logins: [BOT], maxWaitMinutes: 90 } }));
-    assert.deepEqual(summary(capped), ['wait acme/web#1', 'review:waited-out acme/web#2', 'wait acme/web#4']);
+    assert.deepEqual(summary(capped), ['wait acme/web#1', 'review:waited-out acme/web#2', 'wait acme/web#4', 'wait acme/web#7']);
   });
 });
 

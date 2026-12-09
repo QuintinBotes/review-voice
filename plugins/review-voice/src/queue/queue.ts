@@ -282,8 +282,10 @@ async function classify(deps: PassDeps, candidate: Candidate): Promise<QueueEntr
       const commit = await client
         .get<{ commit?: { committer?: { date?: string } } }>(`/repos/${candidate.repository}/commits/${head}`)
         .then(({ data }) => data, () => null);
-      const since = Date.parse(commit?.commit?.committer?.date ?? '');
-      if (deps.now.getTime() - since < wait.maxWaitMinutes * 60_000) return entry({ kind: 'wait', logins: wait.logins });
+      // The author sets the committer date: one more than five minutes ahead
+      // (clock skew aside) is treated as unreadable, or it would wait for ever.
+      const waited = deps.now.getTime() - Date.parse(commit?.commit?.committer?.date ?? '');
+      if (waited >= -5 * 60_000 && waited < wait.maxWaitMinutes * 60_000) return entry({ kind: 'wait', logins: wait.logins });
       return entry({ kind: 'review', note: 'waited-out' });
     }
   }

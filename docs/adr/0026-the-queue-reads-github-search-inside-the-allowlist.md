@@ -97,7 +97,8 @@ without their blocks the queue is unchanged.
   date: one `GET /repos/{repo}/commits/{sha}` for a waiting entry only. The
   pull request's `updated_at` needs no read but moves on every comment, so a
   busy pull request would never time out; it was rejected. A date that cannot
-  be read counts as waited out. After `max_wait_minutes` (default 90) the entry
+  be read counts as waited out, and so does one more than five minutes after
+  now, since the author sets it and a future date would wait for ever. After `max_wait_minutes` (default 90) the entry
   is a `review` with the note `waited-out`. A `wait` entry takes no
   `max_per_pass` slot, and the watcher records no row for it, as for a
   `surface` entry (docs/adr/0038), so each pass reads it again.

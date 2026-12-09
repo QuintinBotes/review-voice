@@ -19556,8 +19556,8 @@ async function classify2(deps, candidate) {
     );
     if (!reviewed) {
       const commit = await client.get(`/repos/${candidate.repository}/commits/${head}`).then(({ data }) => data, () => null);
-      const since = Date.parse(commit?.commit?.committer?.date ?? "");
-      if (deps.now.getTime() - since < wait.maxWaitMinutes * 6e4) return entry({ kind: "wait", logins: wait.logins });
+      const waited = deps.now.getTime() - Date.parse(commit?.commit?.committer?.date ?? "");
+      if (waited >= -5 * 6e4 && waited < wait.maxWaitMinutes * 6e4) return entry({ kind: "wait", logins: wait.logins });
       return entry({ kind: "review", note: "waited-out" });
     }
   }
