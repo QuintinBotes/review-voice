@@ -10962,14 +10962,14 @@ function raisedBecause(result, requested, why) {
   return { ...result, reason: `${result.reason}, raised above the requested ${requested} because ${why}` };
 }
 function applyLaneSeverity(derived, candidate, lane, verification2) {
-  const { cap, escalate } = lane?.severity ?? {};
+  const { cap, escalate: escalate2 } = lane?.severity ?? {};
   if (lane === void 0 || derived.severity === "question") return derived;
   const rank2 = (tier) => TIER_ORDER.indexOf(tier);
   let result = derived;
   if (cap !== void 0 && rank2(result.severity) > rank2(cap)) {
     result = { ...result, severity: cap, reason: `${result.reason}, capped at ${cap} by lane ${lane.name}` };
   }
-  if (escalate === void 0 || verification2?.blockerConfirmed !== true || rank2(result.severity) >= rank2(escalate.to)) {
+  if (escalate2 === void 0 || verification2?.blockerConfirmed !== true || rank2(result.severity) >= rank2(escalate2.to)) {
     return result;
   }
   const confidence = verifierConfidence(verification2.technicalConfidence, verification2.evidenceQuality);
@@ -10982,8 +10982,8 @@ function applyLaneSeverity(derived, candidate, lane, verification2) {
   if (isInterrogativeClaim(candidate.claim)) return held("the claim is framed as a question");
   return {
     ...result,
-    severity: escalate.to,
-    reason: `${result.reason}, raised to ${escalate.to} by lane ${lane.name} because the verifier confirmed the blocker and traced its impact at confidence ${confidence.toFixed(2)}`
+    severity: escalate2.to,
+    reason: `${result.reason}, raised to ${escalate2.to} by lane ${lane.name} because the verifier confirmed the blocker and traced its impact at confidence ${confidence.toFixed(2)}`
   };
 }
 var materialityHold = (reason2) => reason2 === "" ? NOT_MATERIAL_PREFIX : `${NOT_MATERIAL_PREFIX} ${reason2}`;
@@ -14738,7 +14738,8 @@ function recordRun(db, input) {
         ...input.structure === void 0 ? {} : { structure: input.structure },
         ...input.exclusions === void 0 ? {} : { exclusions: input.exclusions },
         ...input.leftOut === void 0 ? {} : { leftOut: input.leftOut },
-        ...input.suggestedLabels === void 0 ? {} : { suggestedLabels: input.suggestedLabels }
+        ...input.suggestedLabels === void 0 ? {} : { suggestedLabels: input.suggestedLabels },
+        ...input.labels === void 0 ? {} : { labels: input.labels }
       }),
       (/* @__PURE__ */ new Date()).toISOString(),
       JSON.stringify(input.stages ?? []),
@@ -14830,6 +14831,7 @@ function runDetail(db, reviewRunId) {
     exclusions: parseExclusions(parsed2.exclusions),
     leftOut: Array.isArray(parsed2.leftOut) && parsed2.leftOut.every((path) => typeof path === "string") ? parsed2.leftOut : null,
     suggestedLabels: Array.isArray(parsed2.suggestedLabels) ? parsed2.suggestedLabels.filter((label3) => typeof label3 === "string") : [],
+    labels: Array.isArray(parsed2.labels) ? parsed2.labels.filter((label3) => typeof label3 === "string") : [],
     // Older rows predate the column, so absence is normal rather than an error.
     stages: (() => {
       const raw = row2["stages_json"];
@@ -15884,6 +15886,70 @@ function commentSignature(comment) {
 function idempotencyKey(repository, pullNumber, payload) {
   const digest = createHash4("sha256").update(JSON.stringify(payload)).digest("hex");
   return `${repository.toLowerCase()}#${pullNumber}@${payload.commit_id}:${digest}`;
+}
+
+// plugins/review-voice/src/review/escalation.ts
+var ROUTE_KINDS = ["paths", "signals", "labels", "lenses"];
+var OWNER = /^@?([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9._-]+)?)$/;
+function ownerName(value) {
+  return OWNER.exec(value)?.[1] ?? null;
+}
+var FALLBACK_RULE = "review.human_review.route_fallback (codeowners)";
+function matchRoute(routes, facts) {
+  for (const [index, route] of routes.entries()) {
+    const matched = route.kind === "paths" ? governsAny(route.values, facts.paths) : route.kind === "labels" ? route.values.some((label3) => hasLabel(facts.labels, label3)) : route.values.some((value) => (route.kind === "signals" ? facts.signals : facts.lenses).includes(value));
+    if (matched) return { owners: route.owners, rule: `review.human_review.route[${index}] (${route.kind})` };
+  }
+  return null;
+}
+function firedSignals(structure) {
+  const files2 = structure?.files ?? [];
+  const fired = {
+    "removed-controls": files2.some((file2) => Object.keys(file2.removedControls).length > 0),
+    "risk-markers": files2.some((file2) => Object.keys(file2.riskMarkers).length > 0),
+    "type-escapes": files2.some((file2) => file2.typeEscapes > 0),
+    "branch-growth": files2.some((file2) => file2.branchGrowth > 0),
+    "size-crossing": files2.some((file2) => file2.sizeCrossing !== null)
+  };
+  return LANE_SIGNALS.filter((signal2) => fired[signal2]);
+}
+function trippedPaths(complexity, structure) {
+  const paths = new Set(complexity.sensitivePaths);
+  const densest = complexity.densestHunk;
+  if (densest !== null && densest.decisionPoints > complexity.limits.maxHunkDecisionPoints) paths.add(densest.path);
+  const counted = (prefix) => complexity.reasons.some((reason2) => reason2.startsWith(prefix));
+  for (const file2 of structure?.files ?? []) {
+    if (counted("removed-control signal") && Object.keys(file2.removedControls).length > 0 || counted("branch-growth signal") && file2.branchGrowth > 0 || counted("file-line crossing signal") && file2.sizeCrossing !== null) {
+      paths.add(file2.path);
+    }
+  }
+  return [...paths];
+}
+function codeownersFallback(entries, paths) {
+  const owners = paths.flatMap((path) => codeownersOwners(entries, path) ?? []).map(ownerName);
+  return [...new Set(owners.filter((owner) => owner !== null))];
+}
+function reviewerRequest(repository, owners) {
+  const org = repository.split("/")[0].toLowerCase();
+  const reviewers = [];
+  const teams = [];
+  const leftOut = [];
+  for (const owner of owners) {
+    const [first, slug] = owner.split("/");
+    if (slug === void 0) reviewers.push(owner);
+    else if (first.toLowerCase() === org) teams.push(slug);
+    else leftOut.push(owner);
+  }
+  return { reviewers, team_reviewers: teams, leftOut };
+}
+function escalationLine(escalation) {
+  return `Escalated to ${escalation.owners.map((owner) => `\`${owner}\``).join(", ")} by \`${escalation.rule}\`.`;
+}
+function describeEscalation(value) {
+  const record3 = typeof value === "object" && value !== null ? value : {};
+  const owners = Array.isArray(record3.owners) ? record3.owners.filter((owner) => typeof owner === "string") : [];
+  if (owners.length === 0 || typeof record3.rule !== "string") return null;
+  return `Escalated to ${owners.join(", ")} by ${record3.rule}`;
 }
 
 // plugins/review-voice/src/queue/config.ts
@@ -18383,8 +18449,11 @@ var CONFIG_KEYS = {
     "generated_paths",
     "cap_approval",
     "structure",
-    "dependency_review"
+    "dependency_review",
+    "route",
+    "route_fallback"
   ],
+  "review.human_review.route[]": ["paths", "signals", "labels", "lenses", "owners"],
   "review.human_review.structure": ["file_line_crossing", "branch_growth", "removed_controls"],
   "review.structure": ["max_file_lines", "max_added_branches_per_function", "simplify"],
   "review.lanes[]": ["name", "agent", "prefix", "when", "severity"],
@@ -18430,7 +18499,7 @@ var CONFIG_KEYS = {
   outcomes: ["approval_window_days", "approval_escape_warn", "recover_from"],
   evaluate: ["stability_max_calls"],
   lenses: ["max_selected", "max_bytes"],
-  writes: ["github_posting_enabled", "labels_enabled"]
+  writes: ["github_posting_enabled", "labels_enabled", "request_reviewers_enabled"]
 };
 function section(value, path, warnings) {
   const block = asRecord2(value);
@@ -18489,6 +18558,39 @@ function readHumanReview(block, result) {
   result.humanReview.structure.fileLineCrossing = enabled2("file_line_crossing") ?? result.humanReview.structure.fileLineCrossing;
   result.humanReview.structure.branchGrowth = enabled2("branch_growth") ?? result.humanReview.structure.branchGrowth;
   result.humanReview.structure.removedControls = enabled2("removed_controls") ?? result.humanReview.structure.removedControls;
+}
+function readEscalation(block, result) {
+  const fallback = block["route_fallback"];
+  if (fallback === "codeowners" || fallback === "none") result.escalation.fallback = fallback === "none" ? null : fallback;
+  else if (fallback !== void 0) result.warnings.push("review.human_review.route_fallback must be codeowners or none; using none.");
+  const routes = block["route"];
+  if (routes === void 0) return;
+  if (!Array.isArray(routes)) {
+    result.warnings.push("review.human_review.route must be a list; ignoring it.");
+    return;
+  }
+  const names = (value) => Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === "string" && item.trim() !== "");
+  routes.forEach((entry, index) => {
+    const at2 = `review.human_review.route[${index}]`;
+    const route = section(entry, at2, result.warnings);
+    const kinds = ROUTE_KINDS.filter((kind2) => route?.[kind2] !== void 0);
+    const owners = route?.["owners"];
+    if (kinds.length !== 1) {
+      result.warnings.push(`${at2} must name exactly one of ${ROUTE_KINDS.join(", ")}; dropping the route.`);
+      return;
+    }
+    const kind = kinds[0];
+    const values = route[kind];
+    if (!names(values)) {
+      result.warnings.push(`${at2}.${kind} must be a list of names; dropping the route.`);
+    } else if (kind === "signals" && !values.every((value) => LANE_SIGNALS.includes(value))) {
+      result.warnings.push(`${at2}.signals must name signals from ${LANE_SIGNALS.join(", ")}; dropping the route.`);
+    } else if (!names(owners) || owners.some((owner) => ownerName(owner) === null)) {
+      result.warnings.push(`${at2}.owners must be a list of logins or org/team names; dropping the route.`);
+    } else {
+      result.escalation.route.push({ kind, values, owners: [...new Set(owners.map((owner) => ownerName(owner)))] });
+    }
+  });
 }
 function readStructure(block, result) {
   if (block === null) return;
@@ -18598,10 +18700,10 @@ function parseLane(entry, taken, path, warnings) {
       severity.cap = cap;
     }
     if (rule["escalate"] !== void 0) {
-      const escalate = section(rule["escalate"], `${path}.severity.escalate`, warnings);
-      const to = tier(escalate?.["to"]);
+      const escalate2 = section(rule["escalate"], `${path}.severity.escalate`, warnings);
+      const to = tier(escalate2?.["to"]);
       if (to === void 0) return `severity.escalate.to must be one of ${LANE_TIERS.join(", ")}`;
-      if (escalate?.["requires"] !== "blocker_confirmed") return "severity.escalate.requires must be blocker_confirmed";
+      if (escalate2?.["requires"] !== "blocker_confirmed") return "severity.escalate.requires must be blocker_confirmed";
       severity.escalate = { to, requires: "blocker_confirmed" };
     }
   }
@@ -19440,6 +19542,9 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners) {
   const labelsEnabled = writes?.["labels_enabled"];
   if (typeof labelsEnabled === "boolean") result.labelsEnabled = labelsEnabled;
   else if (labelsEnabled !== void 0) result.warnings.push("writes.labels_enabled must be true or false; using false.");
+  const requestReviewers = writes?.["request_reviewers_enabled"];
+  if (typeof requestReviewers === "boolean") result.requestReviewersEnabled = requestReviewers;
+  else if (requestReviewers !== void 0) result.warnings.push("writes.request_reviewers_enabled must be true or false; using false.");
   const ci = section(doc["ci"], "ci", result.warnings);
   const gateChecks = Array.isArray(ci?.["gate_checks"]) ? ci["gate_checks"] : [];
   for (const [index, entry] of gateChecks.entries()) {
@@ -19523,7 +19628,9 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners) {
   }
   const review2 = section(doc["review"], "review", result.warnings);
   if (review2 !== null) {
-    readHumanReview(section(review2["human_review"], "review.human_review", result.warnings), result);
+    const humanReview = section(review2["human_review"], "review.human_review", result.warnings);
+    readHumanReview(humanReview, result);
+    if (humanReview !== null) readEscalation(humanReview, result);
     readStructure(section(review2["structure"], "review.structure", result.warnings), result);
     readCostMode(review2, result);
     readThresholds(review2, result);
@@ -19609,6 +19716,8 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     modeByLabel: [],
     labelRules: [],
     labelsEnabled: false,
+    escalation: { route: [], fallback: null },
+    requestReviewersEnabled: false,
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},
@@ -20158,6 +20267,8 @@ var REVIEW_EVENTS = ["APPROVE", "COMMENT", "REQUEST_CHANGES"];
 var REVIEW_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/reviews$/;
 var REPLY_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/comments\/([1-9][0-9]*)\/replies$/;
 var LABELS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/issues\/([1-9][0-9]*)\/labels$/;
+var REVIEWERS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/requested_reviewers$/;
+var REVIEWER_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
 var LABEL_MAX_LENGTH = 50;
 var REPLY_MAX_LENGTH = 600;
 var SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -20208,20 +20319,28 @@ var ReviewWriter = class {
     }
     await this.request("POST", `/repos/${repository}/issues/${pullNumber}/labels`, { labels });
   }
+  /** Requests reviewers on a pull request, with exactly `{ reviewers?, team_reviewers? }`. */
+  async requestReviewers(repository, pullNumber, body) {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused reviewers on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    await this.request("POST", `/repos/${repository}/pulls/${pullNumber}/requested_reviewers`, body);
+  }
   /**
-   * Every request goes through here, and here admits one method and three paths.
+   * Every request goes through here, and here admits one method and four paths.
    * Public so the refusal can be tested directly rather than inferred.
    */
   async request(method, path, body) {
     if (method !== "POST") {
-      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment and opted-in labels; refused a ${method} to ${path}.`);
+      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment, opted-in labels and opted-in reviewer requests; refused a ${method} to ${path}.`);
     }
-    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path);
+    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path) ?? REVIEWERS_PATH.exec(path);
     if (match === null) {
-      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment and opted-in labels; refused a POST to ${path}.`);
+      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment, opted-in labels and opted-in reviewer requests; refused a POST to ${path}.`);
     }
     if (REPLY_PATH.test(path)) assertReplyBody(body);
     if (LABELS_PATH.test(path)) assertLabelsBody(body);
+    if (REVIEWERS_PATH.test(path)) assertReviewersBody(body);
     const repository = `${match[1]}/${match[2]}`;
     if (!this.allowlist.has(repository.toLowerCase())) {
       throw new NotAllowlisted(`${repository} is not a repository this writer may post to.`);
@@ -20281,6 +20400,15 @@ function assertLabelsBody(body) {
   const labels = typeof body === "object" && body !== null ? body.labels : void 0;
   if (Object.keys(body ?? {}).join(",") !== "labels" || !Array.isArray(labels) || labels.length === 0 || labels.length > 10 || !labels.every((label3) => typeof label3 === "string" && label3.trim() !== "" && label3.length <= LABEL_MAX_LENGTH)) {
     throw new WriteViolation("Refused a label write that is not { labels } with one to ten label names.");
+  }
+}
+function assertReviewersBody(body) {
+  const record3 = typeof body === "object" && body !== null && !Array.isArray(body) ? body : null;
+  const keys = Object.keys(record3 ?? {});
+  const lists = keys.map((key2) => record3?.[key2]);
+  const names = lists.flatMap((list3) => Array.isArray(list3) ? list3 : []);
+  if (keys.length === 0 || !keys.every((key2) => key2 === "reviewers" || key2 === "team_reviewers") || !lists.every((list3) => Array.isArray(list3) && list3.length > 0) || names.length > 15 || !names.every((name) => typeof name === "string" && REVIEWER_NAME.test(name))) {
+    throw new WriteViolation("Refused a reviewers request that is not { reviewers, team_reviewers } with one to fifteen logins or team slugs.");
   }
 }
 function assertReplyBody(payload) {
@@ -20608,7 +20736,8 @@ function refusal(head, reason2) {
       key: null,
       preview: null,
       withheldSuggestions: [],
-      evidenceBlocks: 0
+      evidenceBlocks: 0,
+      escalation: null
     }
   };
 }
@@ -20816,6 +20945,33 @@ async function ciNotOnThread(options, ci, policy) {
   const open = (entries) => entries.filter((entry) => threadRaisesCheck(entry.name, comments, isOwn) === null);
   return { state: ci.state, failed: open(ci.failed), rerun: open(ci.rerun) };
 }
+async function escalate(options, run, complexity, reasons) {
+  const config2 = options.escalation;
+  if (config2 === void 0 || config2.route.length === 0 && config2.fallback === null) return null;
+  let changed = null;
+  const changedPaths = async () => changed ??= (await readChangedPaths(options.client, options.repository, options.pullNumber, options.head.toLowerCase())).paths;
+  const routed = matchRoute(config2.route, {
+    paths: config2.route.some((route) => route.kind === "paths") ? await changedPaths() : [],
+    signals: firedSignals(run.structure),
+    labels: run.labels,
+    lenses: (run.lenses ?? []).map((lens) => lens.id)
+  });
+  if (routed !== null || config2.fallback === null) return routed;
+  const { data } = await options.client.get(`/repos/${options.repository}/pulls/${options.pullNumber}`);
+  const base = typeof data?.base?.sha === "string" ? data.base.sha : "";
+  const read = await readCodeowners(options.client, options.repository, base);
+  if (read.kind !== "found") {
+    reasons.push(`no route named an owner, and CODEOWNERS ${read.kind === "missing" ? "is not at the base" : `at the base could not be read (${read.detail})`}`);
+    return null;
+  }
+  const tripped = trippedPaths(complexity, run.structure);
+  const owners = codeownersFallback(read.entries, tripped.length > 0 ? tripped : await changedPaths());
+  if (owners.length === 0) {
+    reasons.push("no route named an owner, and CODEOWNERS names no login or team for the files that raised the change");
+    return null;
+  }
+  return { owners, rule: FALLBACK_RULE };
+}
 async function computeVerdict(options) {
   const head = options.head.toLowerCase();
   if (!SHA2.test(head)) return refusal(options.head, "--head must be the full commit sha the review read");
@@ -20860,6 +21016,13 @@ async function computeVerdict(options) {
     decision.annotations = open.failed.length + open.rerun.length === 0 ? [] : ciAnnotations(open, policy);
   }
   if (complexity === null) decision.reasons.push("no complexity assessment was recorded for this run");
+  let escalation = null;
+  if (needsHuman && policy.capApproval && !headMoved && complexity !== null) {
+    escalation = await escalate(options, run, complexity, decision.reasons).catch((error) => {
+      decision.reasons.push(`nobody was named for the escalation: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`);
+      return null;
+    });
+  }
   const staleRequestChanges = !(decision.event === "APPROVE" && decision.action !== "refuse") && (needsHuman || (options.owner ?? "") !== "") ? await staleRequest(options, planned, decision.reasons) : null;
   let payload = null;
   let preview = null;
@@ -20893,6 +21056,7 @@ async function computeVerdict(options) {
     let body = full2.body;
     if (policy.readingGuide) body = withScopeBlock(body, readingGuide(run));
     if (policy.scopeBlock) body = withScopeBlock(body, scopeBlock(run, planned, policy));
+    if (escalation !== null) body = withScopeBlock(body, escalationLine(escalation));
     payload = { ...full2, body: withAnnotations(body, decision.annotations), comments: evidence.comments };
     preview = renderPreview({
       repository: options.repository,
@@ -20937,7 +21101,8 @@ async function computeVerdict(options) {
       key: key2,
       preview,
       withheldSuggestions,
-      evidenceBlocks
+      evidenceBlocks,
+      escalation
     }
   };
 }
@@ -21054,6 +21219,28 @@ async function addSuggestedLabels(options, writer, subject, labels) {
     const message = (error instanceof Error ? error.message : String(error)).slice(0, 300);
     recordAudit(options.db, "review_post_labels_failed", subject, { labels, message });
     return { failed: [...labels], error: message };
+  }
+}
+async function requestEscalationReviewers(options, writer, subject, escalation) {
+  if (options.requestReviewersEnabled !== true || escalation === null) return null;
+  let request = { reviewers: [], team_reviewers: [] };
+  let leftOut = [];
+  try {
+    const { data } = await options.client.get(`/repos/${options.repository}/pulls/${options.pullNumber}`);
+    const author = typeof data?.user?.login === "string" ? data.user.login.toLowerCase() : null;
+    ({ leftOut, ...request } = reviewerRequest(options.repository, escalation.owners.filter((owner) => owner.toLowerCase() !== author)));
+    leftOut.push(...escalation.owners.filter((owner) => owner.toLowerCase() === author));
+    if (request.reviewers.length + request.team_reviewers.length === 0) throw new Error("no owner can be requested on this pull request");
+    await writer.requestReviewers(options.repository, options.pullNumber, {
+      ...request.reviewers.length === 0 ? {} : { reviewers: request.reviewers },
+      ...request.team_reviewers.length === 0 ? {} : { team_reviewers: request.team_reviewers }
+    });
+    recordAudit(options.db, "review_post_reviewers_requested", subject, { ...request, rule: escalation.rule, leftOut });
+    return { requested: request, leftOut };
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    recordAudit(options.db, "review_post_reviewers_failed", subject, { ...request, rule: escalation.rule, leftOut, message });
+    return { failed: [...escalation.owners], error: message, leftOut };
   }
 }
 async function postReview(options) {
@@ -21216,6 +21403,7 @@ async function postReview(options) {
       url: review2.htmlUrl
     });
     const labels = await addSuggestedLabels(options, writer, subject, run.suggestedLabels);
+    const reviewers = await requestEscalationReviewers(options, writer, subject, verdict2.escalation);
     return {
       exitCode: 0,
       output: {
@@ -21225,7 +21413,8 @@ async function postReview(options) {
         verdict: verdict2,
         postCheck,
         review: { id: review2.id, url: review2.htmlUrl, state: review2.state },
-        ...labels === null ? {} : { labels }
+        ...labels === null ? {} : { labels },
+        ...reviewers === null ? {} : { reviewers }
       }
     };
   } catch (error) {
@@ -21646,6 +21835,7 @@ async function runPass(options, json2) {
       counts.set(row2.status, (counts.get(row2.status) ?? 0) + 1);
       const event = row2.event === null ? "" : ` ${row2.event}`;
       lines2.push(`${summary2}${event} (${row2.status} ${row2.reviewUrl ?? row2.detail ?? ""})`.replace(/ \)$/, ")"));
+      if (typeof outcome.escalation === "string") lines2.push(`  ${outcome.escalation}`);
       const listed = (outcome.held ?? []).map((line3) => `  ${line3}`);
       lines2.push(...listed);
       held.push(...listed);
@@ -21733,7 +21923,8 @@ async function review(options, entry) {
       // A failed-closed head is left for a person, so its detail says so in the words the review reported.
       detail: isFailure2(status) ? `${status === "failed-closed" ? "failed_closed: " : ""}${result.detail ?? `review exited ${result.exitCode}`}` : result.detail
     },
-    ...held.length === 0 ? {} : { held }
+    ...held.length === 0 ? {} : { held },
+    escalation: result.escalation ?? null
   };
 }
 async function verdict(options, client, db, entry, recheck) {
@@ -21753,10 +21944,12 @@ async function verdict(options, client, db, entry, recheck) {
     gateChecks: config2.ciGateChecks,
     ciRules: config2.ciRules,
     owner: config2.ownerReviewer,
-    policy: config2.verdictPolicy
+    policy: config2.verdictPolicy,
+    escalation: config2.escalation
   };
   const computed = await computeVerdict({ ...target, recheck });
   const { exitCode, output } = computed;
+  const escalation = describeEscalation(output.escalation);
   const waiting = (code4) => code4 === 4 || code4 === 5 ? "waiting-ci" : code4 === 6 ? "held" : null;
   if (exitCode === 3) return { row: null, detail: "head moved" };
   const paused = waiting(exitCode);
@@ -21765,7 +21958,7 @@ async function verdict(options, client, db, entry, recheck) {
     return { row: { ...base, event: output.event, status: "posted", detail: "approval is left to a person by policy" } };
   }
   if (exitCode !== 0) return { row: { ...base, event: output.event, status: "failed", detail: output.reasons.join("; ") || `verdict exited ${exitCode}` } };
-  if (!options.post) return { row: { ...base, event: output.event, status: "reviewed", detail: null } };
+  if (!options.post) return { row: { ...base, event: output.event, status: "reviewed", detail: null }, escalation };
   if (run.repository === null || !client.allows(run.repository)) return { row: { ...base, event: output.event, status: "skipped", detail: NOT_ALLOWED } };
   const sent = await postReview({
     ...target,
@@ -21774,6 +21967,7 @@ async function verdict(options, client, db, entry, recheck) {
     event: output.event ?? void 0,
     postingEnabled: config2.postingEnabled,
     labelsEnabled: config2.labelsEnabled,
+    requestReviewersEnabled: config2.requestReviewersEnabled ?? false,
     // On under watch (docs/adr/0028): an unattended post must not talk over a person.
     recheckThread: true
   });
@@ -21782,7 +21976,7 @@ async function verdict(options, client, db, entry, recheck) {
     return { row: { ...base, event: null, reviewUrl: result.reviewUrl ?? null, status: "carried", detail: null } };
   }
   if (sent.exitCode === 0 && result.status === "sent") {
-    return { row: { ...base, event: result.verdict?.event ?? output.event, reviewUrl: result.review?.url ?? null, status: "posted", detail: null } };
+    return { row: { ...base, event: result.verdict?.event ?? output.event, reviewUrl: result.review?.url ?? null, status: "posted", detail: null }, escalation };
   }
   if (sent.exitCode === 3) return { row: null, detail: result.reasons.join("; ") || "head moved" };
   const status = waiting(sent.exitCode) ?? "failed";
@@ -21837,6 +22031,7 @@ function reviewResult(exitCode, stdout, stderr) {
   const failure = typeof doc["failure"] === "object" && doc["failure"] !== null ? doc["failure"] : {};
   const failureMode = failure["mode"] === "failed_open" || failure["mode"] === "failed_closed" ? failure["mode"] : null;
   const heldQueue2 = Array.isArray(doc["heldQueue"]) ? doc["heldQueue"].filter(isHeldQueueEntry) : [];
+  const escalation = describeEscalation(verdict2["escalation"]);
   return {
     exitCode,
     runId: text5(doc["runId"]),
@@ -21845,7 +22040,8 @@ function reviewResult(exitCode, stdout, stderr) {
     detail,
     carried,
     ...failureMode === null ? {} : { failureMode },
-    ...heldQueue2.length === 0 ? {} : { heldQueue: heldQueue2 }
+    ...heldQueue2.length === 0 ? {} : { heldQueue: heldQueue2 },
+    ...escalation === null ? {} : { escalation }
   };
 }
 var DRAIN_MS = 1e3;
@@ -22918,6 +23114,17 @@ var COMMAND_HELP = {
       "                                          dependency with a GitHub advisory at or above it holds",
       "                                          an approval (dependency-graph/compare); licences and",
       "                                          an unchecked dependency change are a local note",
+      "  review.human_review.route: []           routes { paths | signals | labels | lenses, owners }:",
+      "                                          when the cap holds the change, the first route that",
+      "                                          matches (changed paths, a structural signal, a pull",
+      "                                          request label ignoring case, a selected lens id) names",
+      '                                          its owners in "escalation": {owners, rule}, and the',
+      "                                          posted body gains one line naming them as code (no",
+      "                                          mention) and the rule, never a path (docs/adr/0012)",
+      "  review.human_review.route_fallback: none",
+      "                                          codeowners: with no route matching, the CODEOWNERS",
+      "                                          owners at the base commit of the files that tripped",
+      "                                          the cap (GET pulls/<n> and contents)",
       "  verdict.never_approve: false            true turns every APPROVE into COMMENT;",
       "                                          approval is left to a person",
       "  verdict.never_approve_paths: []         globs; a pull request changing a matching path",
@@ -23027,7 +23234,10 @@ var COMMAND_HELP = {
       "  sets it from `config resolve`, so a pull request's head cannot choose its own verdict.",
       "Writes: JSON on stdout. With --confirm, WRITES the review to GitHub (see reply for the other write). With",
       "  writes.labels_enabled also true, a sent review is followed by the labels review.label_rules suggested for",
-      "  the run (POST issues/<n>/labels, adding only), reported in `labels` and audited (docs/adr/0046).",
+      "  the run (POST issues/<n>/labels, adding only), reported in `labels` and audited (docs/adr/0046). With",
+      "  writes.request_reviewers_enabled also true, a sent review with an `escalation` is followed by a request",
+      "  for its owners (POST pulls/<n>/requested_reviewers: logins as reviewers, teams of the repository's",
+      "  organisation as team_reviewers), reported in `reviewers` and audited (docs/adr/0012).",
       "Exit codes: 0 sent, previewed or carried, 1 the send failed, 2 refused or bad invocation,",
       "  3 the head moved, 4 CI still running on an approval, 5 CI red, 6 CI needs a rerun,",
       '  8 the thread re-check found a finding someone else raised ({refused: "thread-changed",',
@@ -27236,6 +27446,8 @@ async function record2(run, extra) {
   run.posted = output["status"] === "sent";
   const labels = output["labels"];
   if (isRecord6(labels) && typeof labels["error"] === "string") run.notes.push(`The suggested labels were not added: ${labels["error"]}`);
+  const reviewers = output["reviewers"];
+  if (isRecord6(reviewers) && typeof reviewers["error"] === "string") run.notes.push(`The escalation's owners were not requested: ${reviewers["error"]}`);
   const review2 = isRecord6(output["review"]) ? output["review"]["url"] : output["reviewUrl"];
   if (typeof review2 === "string") run.reviewUrl = review2;
   const reasons = output["reasons"];
@@ -27523,6 +27735,8 @@ function reportText(report) {
   if (typeof verdict2["event"] === "string" || typeof verdict2["action"] === "string") {
     lines2.push(`Verdict: ${String(verdict2["event"] ?? "none")} (${String(verdict2["action"] ?? "")})`);
   }
+  const escalation = describeEscalation(verdict2["escalation"]);
+  if (escalation !== null) lines2.push(escalation);
   if (report.reviewUrl !== null) lines2.push(`${report.posted ? "Posted" : "Review"}: ${report.reviewUrl}`);
   if (report.provenance !== null) lines2.push(describeProvenance(report.provenance), describeFamilies(report.families));
   const source = report.configSource;
@@ -35055,7 +35269,8 @@ async function verdictCommand(argv) {
       gateChecks: config2?.ciGateChecks ?? [],
       ciRules: config2?.ciRules ?? {},
       owner: config2?.ownerReviewer ?? null,
-      policy: config2?.verdictPolicy
+      policy: config2?.verdictPolicy,
+      escalation: config2?.escalation
     });
     console.log(JSON.stringify(terminalSafeDeep(output), null, 2));
     return exitCode;
@@ -35082,10 +35297,12 @@ async function postCommand(argv) {
       event: flag2(argv, "--event")?.toUpperCase(),
       postingEnabled: config2?.postingEnabled ?? false,
       labelsEnabled: config2?.labelsEnabled ?? false,
+      requestReviewersEnabled: config2?.requestReviewersEnabled ?? false,
       gateChecks: config2?.ciGateChecks ?? [],
       ciRules: config2?.ciRules ?? {},
       owner: config2?.ownerReviewer ?? null,
       policy: config2?.verdictPolicy,
+      escalation: config2?.escalation,
       recheckThread: argv.includes("--recheck-thread")
     });
     console.log(JSON.stringify(terminalSafeDeep(output), null, 2));
@@ -38999,6 +39216,7 @@ async function recordCommand(argv) {
   let exclusions;
   let leftOut;
   let suggestedLabels;
+  let labels;
   const knownPaths = /* @__PURE__ */ new Set();
   const pullFiles = /* @__PURE__ */ new Set();
   let pullFilesListed = false;
@@ -39034,6 +39252,7 @@ async function recordCommand(argv) {
       if (Array.isArray(manifest.labelSuggestions)) {
         suggestedLabels = manifest.labelSuggestions.map((entry) => typeof entry === "object" && entry !== null ? entry.label : void 0).filter((label3) => typeof label3 === "string" && label3.trim() !== "");
       }
+      if (Array.isArray(manifest.labels)) labels = manifestLabels(manifest);
       if (manifest.exclusions !== void 0 && manifest.exclusions !== null) {
         exclusions = parseExclusions(manifest.exclusions) ?? void 0;
         if (exclusions === void 0) console.error(`The excluded file counts in ${filesFile} are malformed; recording without them.`);
@@ -39397,6 +39616,7 @@ async function recordCommand(argv) {
       ...exclusions === void 0 ? {} : { exclusions },
       ...leftOut === void 0 ? {} : { leftOut },
       ...suggestedLabels === void 0 || suggestedLabels.length === 0 ? {} : { suggestedLabels },
+      ...labels === void 0 || labels.length === 0 ? {} : { labels },
       toolSignals,
       conventions,
       provenance: {

@@ -276,3 +276,63 @@ the configuration the same way before either, and a head that sets
 A review of the working tree with no
 `--pr`, and a stage command run by hand with neither the option nor the
 variables, read the checkout, which is the person's own. The decision itself is unchanged.
+
+## Amendment - 2026-12-09: the capped change names who, by rule
+
+The record said a person picks the change up, and never which person
+(issue 596). Routing is a lookup, as ADR 0046 made labels and CODEOWNERS one:
+no model decides to escalate, and none picks who.
+
+- **Routes.** `review.human_review.route` lists `{ <kind>: [...], owners: [...] }`,
+  each matching on exactly one kind: `paths` (globs against the pull
+  request's changed paths), `signals` (a structural signal with an entry in
+  the recorded run, the names `review.lanes[].when.signals` takes), `labels`
+  (the pull request's labels as recorded with the run, ignoring case) or
+  `lenses` (the id of a lens the run selected, ADR 0044). Owners are logins
+  or `org/team` names, with or without `@`; a route may name one login. The
+  first route that matches, in file order, names the owners. A route that does
+  not load warns and is dropped; the rest still load. Labels are set by whoever
+  can label the pull request, the author included, so a `labels` route placed
+  before another route lets them choose between the two; a route that must
+  hold goes first.
+- **Fallback.** With no route matching, `route_fallback: codeowners` names the
+  owners CODEOWNERS gives, at the pull request's base commit, for the files
+  that tripped the cap: the sensitive paths, the densest hunk over its limit
+  and the files of each structural signal the cap counted (ADR 0020), or every
+  changed path when only a total, such as decision points across the change,
+  did. An email owner is left out. `none`, the default, names nobody.
+- **When.** Whenever the cap is in force for the change (the assessment is
+  high and `cap_approval` is true) and the head has not moved, whatever the
+  findings map to: the approval is still a person's. Nothing is read for it
+  unless a route or the fallback needs it, and then only with GETs.
+- **Where.** `verdict` and `post` carry `escalation: { owners, rule }`, null
+  when nobody is named; the review report, the watcher's pass output and the
+  Action's job summary print it. The rule names the setting and the kind,
+  `review.human_review.route[0] (paths)` or
+  `review.human_review.route_fallback (codeowners)`, never a path or a glob.
+- **Posted.** This narrows the 2026-10-06 amendment: when a rule names owners,
+  the posted body ends, before any CI annotation, with one line naming them
+  as inline code, so nobody is mentioned or notified by it, and the rule. It
+  is added after the idempotency key is taken, as the scope block is. The
+  summary line, the reasons and the would-have verdict stay local. With no
+  route and no fallback configured, the default, the posted body is unchanged.
+- **Requesting reviewers is a fourth write, opt-in.** The alternative this
+  record rejected for now, requesting a human reviewer, is taken up behind its
+  own switch. With `writes.github_posting_enabled` and also
+  `writes.request_reviewers_enabled`, a confirmed post that sent its review
+  asks the escalation's owners with
+  `POST /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`: logins as
+  `reviewers`, and teams of the repository's own organisation by slug as
+  `team_reviewers`. A team of another organisation is left out and reported,
+  since its slug alone would name the repository organisation's team of that
+  name, and so is the pull request's author, for whom GitHub refuses the whole
+  request. The writer admits that path only with exactly `{ reviewers,
+  team_reviewers }` (either may be absent, not both), one to fifteen names.
+  The outcome is audited as `review_post_reviewers_requested` or
+  `review_post_reviewers_failed`, kept with the post's own rows, and a failed
+  request is reported in the post's `reviewers` and never fails a sent review.
+  Posting a review is one consent and asking people for their time is
+  another, so this is not folded into `github_posting_enabled`.
+
+The cap itself, the `--recheck` refusal and the sticky assessment are
+unchanged.

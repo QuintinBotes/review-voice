@@ -17,6 +17,7 @@ import { DEFAULT_VERDICT_POLICY, POSTED_TIERS, type VerdictPolicy } from '../pub
 import { globToRegExp } from '../conventions/globs.ts';
 import { CHANGE_KINDS, MODEL_KEYS, MODES, type ChangeKind, type Mode, type ModelOverrides, type RequestedMode, type Tier } from '../review/plan.ts';
 import type { LabelRule } from '../review/labels.ts';
+import { ownerName, ROUTE_KINDS, type EscalationConfig, type RouteKind } from '../review/escalation.ts';
 import { agentExists, DIFF_LANE, LANE_SIGNALS, LANE_TIERS, type Lane, type LaneSignal } from '../review/lanes.ts';
 import { allowlistEntryProblem } from '../github/client.ts';
 import {
@@ -141,6 +142,10 @@ export interface LoadedConfig {
   labelRules: LabelRule[];
   /** `writes.labels_enabled`: a confirmed post may also add the suggested labels. Off by default. */
   labelsEnabled: boolean;
+  /** `review.human_review.route` and `route_fallback`: who a capped change is escalated to (docs/adr/0012). */
+  escalation: EscalationConfig;
+  /** `writes.request_reviewers_enabled`: a confirmed post may also request the escalation's owners. Off by default. */
+  requestReviewersEnabled: boolean;
   /** `verdict:`, `review.human_review.cap_approval` and `review.suggestions`; see docs/adr/0028 and 0033. */
   verdictPolicy: VerdictPolicy;
   /** `review.lanes` after the built-in diff lane, which is always first (docs/adr/0023). */
@@ -211,8 +216,9 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   'review.label_rules[]': ['paths', 'label'],
   'review.human_review': [
     'max_decision_points', 'max_hunk_decision_points', 'sensitive_paths', 'sensitive_exempt_paths', 'test_paths',
-    'generated_paths', 'cap_approval', 'structure', 'dependency_review',
+    'generated_paths', 'cap_approval', 'structure', 'dependency_review', 'route', 'route_fallback',
   ],
+  'review.human_review.route[]': ['paths', 'signals', 'labels', 'lenses', 'owners'],
   'review.human_review.structure': ['file_line_crossing', 'branch_growth', 'removed_controls'],
   'review.structure': ['max_file_lines', 'max_added_branches_per_function', 'simplify'],
   'review.lanes[]': ['name', 'agent', 'prefix', 'when', 'severity'],
@@ -246,7 +252,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   outcomes: ['approval_window_days', 'approval_escape_warn', 'recover_from'],
   evaluate: ['stability_max_calls'],
   lenses: ['max_selected', 'max_bytes'],
-  writes: ['github_posting_enabled', 'labels_enabled'],
+  writes: ['github_posting_enabled', 'labels_enabled', 'request_reviewers_enabled'],
 };
 
 /**
@@ -320,6 +326,42 @@ function readHumanReview(block: Record<string, unknown> | null, result: LoadedCo
     enabled('file_line_crossing') ?? result.humanReview.structure.fileLineCrossing;
   result.humanReview.structure.branchGrowth = enabled('branch_growth') ?? result.humanReview.structure.branchGrowth;
   result.humanReview.structure.removedControls = enabled('removed_controls') ?? result.humanReview.structure.removedControls;
+}
+
+/** An invalid route is reported and dropped; the rest still load, in file order. */
+function readEscalation(block: Record<string, unknown>, result: LoadedConfig): void {
+  const fallback = block['route_fallback'];
+  if (fallback === 'codeowners' || fallback === 'none') result.escalation.fallback = fallback === 'none' ? null : fallback;
+  else if (fallback !== undefined) result.warnings.push('review.human_review.route_fallback must be codeowners or none; using none.');
+  const routes = block['route'];
+  if (routes === undefined) return;
+  if (!Array.isArray(routes)) {
+    result.warnings.push('review.human_review.route must be a list; ignoring it.');
+    return;
+  }
+  const names = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string' && item.trim() !== '');
+  routes.forEach((entry, index) => {
+    const at = `review.human_review.route[${index}]`;
+    const route = section(entry, at, result.warnings);
+    const kinds = ROUTE_KINDS.filter((kind) => route?.[kind] !== undefined);
+    const owners = route?.['owners'];
+    if (kinds.length !== 1) {
+      result.warnings.push(`${at} must name exactly one of ${ROUTE_KINDS.join(', ')}; dropping the route.`);
+      return;
+    }
+    const kind = kinds[0] as RouteKind;
+    const values = route![kind];
+    if (!names(values)) {
+      result.warnings.push(`${at}.${kind} must be a list of names; dropping the route.`);
+    } else if (kind === 'signals' && !values.every((value) => (LANE_SIGNALS as readonly string[]).includes(value))) {
+      result.warnings.push(`${at}.signals must name signals from ${LANE_SIGNALS.join(', ')}; dropping the route.`);
+    } else if (!names(owners) || owners.some((owner) => ownerName(owner) === null)) {
+      result.warnings.push(`${at}.owners must be a list of logins or org/team names; dropping the route.`);
+    } else {
+      result.escalation.route.push({ kind, values, owners: [...new Set(owners.map((owner) => ownerName(owner)!))] });
+    }
+  });
 }
 
 /** Same rule as the human-review limits: a limit must be a whole number above zero. */
@@ -1450,6 +1492,9 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
   const labelsEnabled = writes?.['labels_enabled'];
   if (typeof labelsEnabled === 'boolean') result.labelsEnabled = labelsEnabled;
   else if (labelsEnabled !== undefined) result.warnings.push('writes.labels_enabled must be true or false; using false.');
+  const requestReviewers = writes?.['request_reviewers_enabled'];
+  if (typeof requestReviewers === 'boolean') result.requestReviewersEnabled = requestReviewers;
+  else if (requestReviewers !== undefined) result.warnings.push('writes.request_reviewers_enabled must be true or false; using false.');
 
   const ci = section(doc['ci'], 'ci', result.warnings);
   const gateChecks = Array.isArray(ci?.['gate_checks']) ? (ci['gate_checks'] as unknown[]) : [];
@@ -1548,7 +1593,9 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
   const review = section(doc['review'], 'review', result.warnings);
   if (review !== null) {
     // The user's own config is trusted: they wrote it, in their checkout.
-    readHumanReview(section(review['human_review'], 'review.human_review', result.warnings), result);
+    const humanReview = section(review['human_review'], 'review.human_review', result.warnings);
+    readHumanReview(humanReview, result);
+    if (humanReview !== null) readEscalation(humanReview, result);
     readStructure(section(review['structure'], 'review.structure', result.warnings), result);
     readCostMode(review, result);
     readThresholds(review, result);
@@ -1660,6 +1707,8 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     modeByLabel: [],
     labelRules: [],
     labelsEnabled: false,
+    escalation: { route: [], fallback: null },
+    requestReviewersEnabled: false,
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},

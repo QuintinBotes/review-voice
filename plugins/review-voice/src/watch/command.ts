@@ -7,6 +7,7 @@ import { computeVerdict, postReview, type VerdictOptions } from '../publish/post
 import { buildQueue, type QueueEntry } from '../queue/queue.ts';
 import type { QueueConfig, QueueSource } from '../queue/config.ts';
 import { heldQueueLines } from '../review/held-queue.ts';
+import { describeEscalation } from '../review/escalation.ts';
 import { MODES } from '../review/plan.ts';
 import type { Database } from '../store/db.ts';
 import { checkOutcomes } from '../store/outcomes.ts';
@@ -25,7 +26,7 @@ type WatchSettings = Pick<
   'allowlist' | 'queue' | 'watch' | 'warnings' | 'postingEnabled' | 'labelsEnabled' | 'ciGateChecks' | 'ciRules' | 'ownerReviewer' | 'verdictPolicy'
 > &
   // Optional so a settings reader that predates the block still gets the documented defaults.
-  Partial<Pick<LoadedConfig, 'retention' | 'outcomes'>>;
+  Partial<Pick<LoadedConfig, 'retention' | 'outcomes' | 'escalation' | 'requestReviewersEnabled'>>;
 
 export interface WatchCommandDeps {
   /** The config file watch was started with (`watchConfigSource`); null when there is none. */
@@ -79,7 +80,7 @@ export function reviewSpawnOptions(dataDir: string, config: { source: ConfigSour
  * A row to write, or null when the head moved and the next pass retries it.
  * `held` is the review's held queue as report lines, when it carried one.
  */
-type Outcome = { row: Omit<WatchHead, 'attempts' | 'updatedAt'>; held?: string[] } | { row: null; detail: string };
+type Outcome = { row: Omit<WatchHead, 'attempts' | 'updatedAt'>; held?: string[]; escalation?: string | null } | { row: null; detail: string };
 
 interface PassOptions {
   deps: WatchCommandDeps;
@@ -289,6 +290,7 @@ async function runPass(options: PassOptions, json: boolean): Promise<boolean> {
       counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
       const event = row.event === null ? '' : ` ${row.event}`;
       lines.push(`${summary}${event} (${row.status} ${row.reviewUrl ?? row.detail ?? ''})`.replace(/ \)$/, ')'));
+      if (typeof outcome.escalation === 'string') lines.push(`  ${outcome.escalation}`);
       const listed = (outcome.held ?? []).map((line) => `  ${line}`);
       lines.push(...listed);
       held.push(...listed);
@@ -409,6 +411,7 @@ async function review(options: PassOptions, entry: QueueEntry): Promise<Outcome>
       detail: isFailure(status) ? `${status === 'failed-closed' ? 'failed_closed: ' : ''}${result.detail ?? `review exited ${result.exitCode}`}` : result.detail,
     },
     ...(held.length === 0 ? {} : { held }),
+    escalation: result.escalation ?? null,
   };
 }
 
@@ -432,9 +435,11 @@ async function verdict(options: PassOptions, client: GitHubClient, db: Database,
     ciRules: config.ciRules,
     owner: config.ownerReviewer,
     policy: config.verdictPolicy,
+    escalation: config.escalation,
   };
   const computed = await computeVerdict({ ...target, recheck });
   const { exitCode, output } = computed;
+  const escalation = describeEscalation(output.escalation);
   const waiting = (code: number): HeadStatus | null => (code === 4 || code === 5 ? 'waiting-ci' : code === 6 ? 'held' : null);
   if (exitCode === 3) return { row: null, detail: 'head moved' };
   const paused = waiting(exitCode);
@@ -444,7 +449,7 @@ async function verdict(options: PassOptions, client: GitHubClient, db: Database,
     return { row: { ...base, event: output.event, status: 'posted', detail: 'approval is left to a person by policy' } };
   }
   if (exitCode !== 0) return { row: { ...base, event: output.event, status: 'failed', detail: output.reasons.join('; ') || `verdict exited ${exitCode}` } };
-  if (!options.post) return { row: { ...base, event: output.event, status: 'reviewed', detail: null } };
+  if (!options.post) return { row: { ...base, event: output.event, status: 'reviewed', detail: null }, escalation };
   // postReview's writer is built from the run's repository; the allowlist as it is now must still cover it.
   if (run.repository === null || !client.allows(run.repository)) return { row: { ...base, event: output.event, status: 'skipped', detail: NOT_ALLOWED } };
 
@@ -455,6 +460,7 @@ async function verdict(options: PassOptions, client: GitHubClient, db: Database,
     event: output.event ?? undefined,
     postingEnabled: config.postingEnabled,
     labelsEnabled: config.labelsEnabled,
+    requestReviewersEnabled: config.requestReviewersEnabled ?? false,
     // On under watch (docs/adr/0028): an unattended post must not talk over a person.
     recheckThread: true,
   });
@@ -463,7 +469,7 @@ async function verdict(options: PassOptions, client: GitHubClient, db: Database,
     return { row: { ...base, event: null, reviewUrl: result.reviewUrl ?? null, status: 'carried', detail: null } };
   }
   if (sent.exitCode === 0 && result.status === 'sent') {
-    return { row: { ...base, event: result.verdict?.event ?? output.event, reviewUrl: result.review?.url ?? null, status: 'posted', detail: null } };
+    return { row: { ...base, event: result.verdict?.event ?? output.event, reviewUrl: result.review?.url ?? null, status: 'posted', detail: null }, escalation };
   }
   if (sent.exitCode === 3) return { row: null, detail: result.reasons.join('; ') || 'head moved' };
   const status = waiting(sent.exitCode) ?? 'failed';

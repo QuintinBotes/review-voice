@@ -34,6 +34,9 @@ export type AuditAction =
   // under review_post_ so retention keeps them with the review they followed.
   | 'review_post_labels_added'
   | 'review_post_labels_failed'
+  // The escalation's owners requested as reviewers after a sent review under writes.request_reviewers_enabled (docs/adr/0012).
+  | 'review_post_reviewers_requested'
+  | 'review_post_reviewers_failed'
   // An unchanged scope whose owner approval stands: nothing was posted (docs/adr/0028).
   | 'review_carried'
   // A review that could not complete: ids, the exit code, the stage and the failure mode (docs/adr/0022).

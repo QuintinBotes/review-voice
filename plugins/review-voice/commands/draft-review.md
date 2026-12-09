@@ -53,8 +53,8 @@ RV verdict --repository <owner/repo> --pr <number> --head <sha> [--run <id>] < <
 `--run` defaults to the newest recorded run of that pull request. Nothing is
 sent. The JSON carries `event`, `action`, `reasons`, `head`, `ci`, `held`,
 `complexity`, `humanReviewNote`, `wouldHaveEvent`, `wouldHaveSummary`,
-`staleRequestChanges`, `annotations`, `carriedReviewUrl`, `payload` and
-`preview`.
+`staleRequestChanges`, `annotations`, `carriedReviewUrl`, `payload`,
+`preview` and `escalation`.
 
 `RV verdict` computes the whole decision - event, action, reasons, CI, the
 complexity cap, held findings and the payload preview - and never posts. A
@@ -191,6 +191,11 @@ problems found.`): the verdict without the complexity cap, as a starting point
 for the human reviewer. `wouldHaveEvent` is the same as an event. Like the
 note, it is for the user only and must not be added to the review or to any
 pull request comment.
+
+**If `escalation` is not null, print `Escalated to <owners> by <rule>`** on its
+own line beside the note: the owners a configured rule names for the capped
+change (docs/adr/0012). The payload already carries the one posted line for it;
+add nothing more.
 
 **If `staleRequestChanges` is not null, tell the user** that their earlier
 request for changes (`url`, review `reviewId`) still blocks the pull request,

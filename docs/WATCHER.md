@@ -190,6 +190,10 @@ review:
   # The challenge stage (ADR 0024) runs in standard and thorough mode and has no switch of its own.
   human_review:
     cap_approval: true               # ADR 0028; false lets a clean complex change approve
+    route:                           # ADR 0012; who a capped change is escalated to, first match wins
+      - { paths: ['**/migrations/**'], owners: [acme/data] }
+      - { signals: [removed-controls], owners: [security-lead-login] }
+    route_fallback: codeowners       # none by default; codeowners names the base CODEOWNERS owners
 
 verdict:                             # ADR 0028
   ci_pending: wait                   # wait | proceed
@@ -223,7 +227,14 @@ watch:                               # ADR 0027
 writes:
   github_posting_enabled: false      # unchanged; still required to post
   labels_enabled: false              # ADR 0046; true adds suggested labels after a sent review
+  request_reviewers_enabled: false   # ADR 0012; true requests the escalation's owners after a sent review
 ```
+
+When the approval cap holds a change for a person, the pass output prints the
+escalation under the pull request's line, for example
+`  Escalated to acme/data by review.human_review.route[0] (paths)`. A route
+matches on exactly one of `paths`, `signals`, `labels` or `lenses`; no model
+decides who is named.
 
 `review.lanes` is opt-in. The structure lane above is an example, and the
 shipped configuration enables no extra lanes. A lane's `when.signals` accepts

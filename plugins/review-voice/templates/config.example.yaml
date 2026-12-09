@@ -172,6 +172,25 @@ review:
     # marked `linguist-generated` in .gitattributes, and these globs (none by
     # default), e.g. what a generator in this repository writes.
     generated_paths: []
+    # Who a change held for a human is escalated to, by rule only; no model
+    # decides (docs/adr/0012). The first route that matches names its owners in
+    # the verdict's `escalation`, the report, the watcher and the job summary,
+    # and the posted review gains one line naming them and the rule, never a
+    # path. Each route matches on exactly one of paths (changed paths), signals
+    # (removed-controls, risk-markers, type-escapes, branch-growth,
+    # size-crossing), labels (pull request labels, ignoring case) or lenses
+    # (lens ids the run selected). Owners are logins or org/team names.
+    # route:
+    #   - paths: ['**/migrations/**']
+    #     owners: [your-org/data-team]
+    #   - signals: [removed-controls]
+    #     owners: [security-lead-login]
+    #   - lenses: [authz-checks]
+    #     owners: [your-org/security]
+    # codeowners: with no route matching, name the CODEOWNERS owners, at the
+    # base commit, of the files that raised the change. none (the default)
+    # names nobody.
+    # route_fallback: codeowners
 
 ci:
   # Checks that fail by design until something else happens. `name` is a glob
@@ -468,3 +487,7 @@ writes:
   # With posting on, a confirmed post also adds the labels review.label_rules
   # suggested, after the review is sent (docs/adr/0046). Adds only; never removes.
   labels_enabled: false
+  # With posting on, a confirmed post also requests the owners the escalation
+  # names as reviewers, after the review is sent (docs/adr/0012). Users and
+  # teams of this repository's organisation only; requests, never removes.
+  request_reviewers_enabled: false

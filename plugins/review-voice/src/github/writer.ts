@@ -55,6 +55,16 @@ const REPLY_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za
  */
 const LABELS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/issues\/([1-9][0-9]*)\/labels$/;
 
+/**
+ * The fourth, only under `writes.request_reviewers_enabled`: asking the owners
+ * a capped change is escalated to for a review (docs/adr/0012 amendment).
+ * Requesting only; nothing may follow `requested_reviewers`.
+ */
+const REVIEWERS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/requested_reviewers$/;
+
+/** A login, or a team slug, as a reviewers request names them. */
+const REVIEWER_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
+
 /** GitHub's longest label name. */
 const LABEL_MAX_LENGTH = 50;
 
@@ -69,10 +79,12 @@ const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  * Kept apart from `GitHubClient` on purpose. That client still refuses every
  * non-GET request, and its test still says so; widening it would have turned
  * one permitted write into a general capability that every reader holds. This
- * class can make exactly three requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`,
- * `POST /repos/{owner}/{repo}/pulls/{n}/comments/{id}/replies` and, only under
+ * class can make exactly four requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`,
+ * `POST /repos/{owner}/{repo}/pulls/{n}/comments/{id}/replies`, only under
  * `writes.labels_enabled`, `POST /repos/{owner}/{repo}/issues/{n}/labels`, and
- * checks that in code before anything reaches the network.
+ * only under `writes.request_reviewers_enabled`,
+ * `POST /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`, and checks that
+ * in code before anything reaches the network.
  *
  * It never retries. A review or a reply is not idempotent, so a retry after a timeout
  * is how one review becomes two; the caller's audit log is what decides
@@ -139,20 +151,29 @@ export class ReviewWriter {
     await this.request('POST', `/repos/${repository}/issues/${pullNumber}/labels`, { labels });
   }
 
+  /** Requests reviewers on a pull request, with exactly `{ reviewers?, team_reviewers? }`. */
+  async requestReviewers(repository: string, pullNumber: number, body: { reviewers?: string[]; team_reviewers?: string[] }): Promise<void> {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused reviewers on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    await this.request('POST', `/repos/${repository}/pulls/${pullNumber}/requested_reviewers`, body);
+  }
+
   /**
-   * Every request goes through here, and here admits one method and three paths.
+   * Every request goes through here, and here admits one method and four paths.
    * Public so the refusal can be tested directly rather than inferred.
    */
   async request(method: string, path: string, body: unknown): Promise<unknown> {
     if (method !== 'POST') {
-      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment and opted-in labels; refused a ${method} to ${path}.`);
+      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment, opted-in labels and opted-in reviewer requests; refused a ${method} to ${path}.`);
     }
-    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path);
+    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path) ?? REVIEWERS_PATH.exec(path);
     if (match === null) {
-      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment and opted-in labels; refused a POST to ${path}.`);
+      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment, opted-in labels and opted-in reviewer requests; refused a POST to ${path}.`);
     }
     if (REPLY_PATH.test(path)) assertReplyBody(body);
     if (LABELS_PATH.test(path)) assertLabelsBody(body);
+    if (REVIEWERS_PATH.test(path)) assertReviewersBody(body);
     const repository = `${match[1]}/${match[2]}`;
     if (!this.allowlist.has(repository.toLowerCase())) {
       throw new NotAllowlisted(`${repository} is not a repository this writer may post to.`);
@@ -248,6 +269,23 @@ function assertLabelsBody(body: unknown): void {
     !labels.every((label) => typeof label === 'string' && label.trim() !== '' && label.length <= LABEL_MAX_LENGTH)
   ) {
     throw new WriteViolation('Refused a label write that is not { labels } with one to ten label names.');
+  }
+}
+
+/** Reviewers are `{ reviewers?, team_reviewers? }` and nothing else: at least one name, at most fifteen in all. */
+function assertReviewersBody(body: unknown): void {
+  const record = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+  const keys = Object.keys(record ?? {});
+  const lists = keys.map((key) => record?.[key]);
+  const names = lists.flatMap((list) => (Array.isArray(list) ? list : []));
+  if (
+    keys.length === 0 ||
+    !keys.every((key) => key === 'reviewers' || key === 'team_reviewers') ||
+    !lists.every((list) => Array.isArray(list) && list.length > 0) ||
+    names.length > 15 ||
+    !names.every((name) => typeof name === 'string' && REVIEWER_NAME.test(name))
+  ) {
+    throw new WriteViolation('Refused a reviewers request that is not { reviewers, team_reviewers } with one to fifteen logins or team slugs.');
   }
 }
 

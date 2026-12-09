@@ -50,6 +50,7 @@ export async function verdictCommand(argv: string[]): Promise<number> {
       ciRules: config?.ciRules ?? {},
       owner: config?.ownerReviewer ?? null,
       policy: config?.verdictPolicy,
+      escalation: config?.escalation,
     });
     console.log(JSON.stringify(terminalSafeDeep(output), null, 2));
     return exitCode;
@@ -82,10 +83,12 @@ export async function postCommand(argv: string[]): Promise<number> {
       event: flag(argv, '--event')?.toUpperCase(),
       postingEnabled: config?.postingEnabled ?? false,
       labelsEnabled: config?.labelsEnabled ?? false,
+      requestReviewersEnabled: config?.requestReviewersEnabled ?? false,
       gateChecks: config?.ciGateChecks ?? [],
       ciRules: config?.ciRules ?? {},
       owner: config?.ownerReviewer ?? null,
       policy: config?.verdictPolicy,
+      escalation: config?.escalation,
       recheckThread: argv.includes('--recheck-thread'),
     });
     console.log(JSON.stringify(terminalSafeDeep(output), null, 2));

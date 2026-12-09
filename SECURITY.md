@@ -58,7 +58,7 @@ valuable bug report, not an embarrassment.
 Prompt injection is an open research problem. These defences reduce risk
 substantially; they do not eliminate it.
 
-### Three writes, behind guards
+### Four writes, behind guards
 
 The GitHub client that reads review history sends REST requests only as GET.
 Its one POST is a GraphQL read of review-thread state: only a document that is
@@ -81,6 +81,13 @@ off unless `writes.labels_enabled` is also true, adds the labels
 `review.label_rules` suggested to the pull request a confirmed post just went
 to, with exactly `{ labels }` and audit rows; it never removes or replaces a
 label ([ADR 0046](docs/adr/0046-routing-by-label-and-codeowners-is-a-lookup.md)).
+The fourth, off unless `writes.request_reviewers_enabled` is also true, asks
+the owners a capped change is escalated to for a review, on the pull request a
+confirmed post just went to, with exactly `{ reviewers, team_reviewers }`
+naming one to fifteen logins or team slugs, and audit rows. The owners come
+from `review.human_review.route` or CODEOWNERS at the base commit, never from a
+model, and a team of another organisation is left out rather than asked by its
+slug ([ADR 0012](docs/adr/0012-complex-changes-need-human-approval.md)).
 It never merges, dismisses reviews, resolves threads or sets a status.
 
 ### Static analysis commands are opt-in

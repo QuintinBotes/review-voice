@@ -33,6 +33,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imply and the pull request lacks in a local note, and with
   `writes.labels_enabled: true` (off by default) a confirmed post adds it after
   the review is sent (#592, ADR 0046).
+- A change the approval cap holds for a person names who, by rule only.
+  `review.human_review.route` lists routes that each match on paths, signals,
+  labels or fired lenses and name owners (logins or `org/team`); the first
+  match is the verdict's `escalation: { owners, rule }`, printed by the review
+  report, the watcher and the Action job summary, and named in one posted line
+  that gives the rule, never a path, and mentions nobody. With no route
+  matching, `route_fallback: codeowners` names the CODEOWNERS owners, at the
+  base commit, of the files that tripped the cap. With
+  `writes.request_reviewers_enabled: true` (off by default) a confirmed post
+  also requests them as reviewers, users and teams split (#596, ADRs 0012,
+  0020).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`

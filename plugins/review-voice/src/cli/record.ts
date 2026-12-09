@@ -59,6 +59,7 @@ import { repositoryRoot } from '../diff/acquire.ts';
 import { SAFE_GIT } from '../review/worktree.ts';
 import { GIT_READ_TIMEOUT_MS, boundedGit } from '../git-exec.ts';
 import type { EvidenceSignal } from '../evidence/types.ts';
+import { manifestLabels } from '../review/labels.ts';
 
 /** A path as the diff spells it. A held entry keeps the analyst's spelling, `./src/app.ts` included, so both sides of a comparison go through here. */
 const plainPath = (path: string): string => posix.normalize(path.split('\\').join('/')).replace(/^\.\//, '');
@@ -213,6 +214,7 @@ export async function recordCommand(argv: string[]): Promise<number> {
   let exclusions: ExclusionSummary | undefined;
   let leftOut: string[] | undefined;
   let suggestedLabels: string[] | undefined;
+  let labels: string[] | undefined;
   const knownPaths = new Set<string>();
   // The pull request's own file list, a rename under both names; empty when the manifest carries none.
   const pullFiles = new Set<string>();
@@ -254,6 +256,8 @@ export async function recordCommand(argv: string[]): Promise<number> {
           .map((entry) => (typeof entry === 'object' && entry !== null ? (entry as { label?: unknown }).label : undefined))
           .filter((label): label is string => typeof label === 'string' && label.trim() !== '');
       }
+      // Kept with the run so a label route can name who a capped change is escalated to (docs/adr/0012).
+      if (Array.isArray(manifest.labels)) labels = manifestLabels(manifest);
       if (manifest.exclusions !== undefined && manifest.exclusions !== null) {
         exclusions = parseExclusions(manifest.exclusions) ?? undefined;
         if (exclusions === undefined) console.error(`The excluded file counts in ${filesFile} are malformed; recording without them.`);
@@ -735,6 +739,7 @@ export async function recordCommand(argv: string[]): Promise<number> {
       ...(exclusions === undefined ? {} : { exclusions }),
       ...(leftOut === undefined ? {} : { leftOut }),
       ...(suggestedLabels === undefined || suggestedLabels.length === 0 ? {} : { suggestedLabels }),
+      ...(labels === undefined || labels.length === 0 ? {} : { labels }),
       toolSignals,
       conventions,
       provenance: {

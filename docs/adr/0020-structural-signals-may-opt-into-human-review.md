@@ -67,3 +67,13 @@ the cap only turns an otherwise APPROVE into COMMENT. Nothing about it is
 posted, and no GitHub write is added. A value that is not `true` or `false`
 warns and keeps the default. With the setting off, every assessment, note and
 verdict is what it was before this amendment.
+
+## Amendment - 2026-12-09
+
+A structural signal may also choose who a capped change is escalated to
+([0012](0012-complex-changes-need-human-approval.md), amendment of the same
+date). A `review.human_review.route` entry with `signals` matches when the
+recorded run has an entry for one of them, whether or not that signal is the
+one that capped the change; and under `route_fallback: codeowners`, the files of
+each signal this record opted into the cap count among the files that tripped
+it. Neither changes when the cap applies, adds a finding or changes a tier.

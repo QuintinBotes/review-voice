@@ -23,6 +23,7 @@ import { parseChallengeVerdicts } from '../verify/challenge.ts';
 import { parseTieBreaks } from '../verify/reconcile.ts';
 import { detectAuthorship, type Authorship } from './authorship.ts';
 import { heldQueue, type HeldQueueEntry, type PromoteCall } from './held-queue.ts';
+import { describeEscalation } from './escalation.ts';
 import type { Lane, LaneEligibility } from './lanes.ts';
 import { modelForFinding, type RequestedMode, type StagePlan } from './plan.ts';
 import * as prompts from './prompts.ts';
@@ -1421,6 +1422,8 @@ async function record(run: Run, extra: string[]): Promise<void> {
   run.posted = output['status'] === 'sent';
   const labels = output['labels'];
   if (isRecord(labels) && typeof labels['error'] === 'string') run.notes.push(`The suggested labels were not added: ${labels['error']}`);
+  const reviewers = output['reviewers'];
+  if (isRecord(reviewers) && typeof reviewers['error'] === 'string') run.notes.push(`The escalation's owners were not requested: ${reviewers['error']}`);
   const review = isRecord(output['review']) ? output['review']['url'] : output['reviewUrl'];
   if (typeof review === 'string') run.reviewUrl = review;
   // Posting off is the config's choice, not a failed review: the first pull request adding a config is read against a
@@ -1771,6 +1774,8 @@ export function reportText(report: ReviewReport): string {
   if (typeof verdict['event'] === 'string' || typeof verdict['action'] === 'string') {
     lines.push(`Verdict: ${String(verdict['event'] ?? 'none')} (${String(verdict['action'] ?? '')})`);
   }
+  const escalation = describeEscalation(verdict['escalation']);
+  if (escalation !== null) lines.push(escalation);
   if (report.reviewUrl !== null) lines.push(`${report.posted ? 'Posted' : 'Review'}: ${report.reviewUrl}`);
   if (report.provenance !== null) lines.push(describeProvenance(report.provenance), describeFamilies(report.families));
   const source = report.configSource;
