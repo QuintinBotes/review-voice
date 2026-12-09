@@ -10584,7 +10584,7 @@ ${pullRequest.body}`;
 // plugins/review-voice/src/lenses/lenses.ts
 var LENS_DIRECTORY = ".review-voice/lenses";
 var DEFAULT_MAX_LENSES = 8;
-var DEFAULT_MAX_LENS_BYTES = 12e3;
+var DEFAULT_MAX_LENS_BYTES = 4e4;
 var LENS_CHECK_STATUSES = ["clear", "finding", "not_applicable"];
 var LENS_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var MAX_FILE_BYTES = 64 * 1024;
@@ -23818,7 +23818,7 @@ var COMMAND_HELP = {
       "  --format <name>        export: review (REVIEW.md), copilot (.github/instructions/<id>.instructions.md),",
       "                         cursor (.cursor/rules/<id>.mdc) or bugbot (.cursor/BUGBOT.md)",
       "  --out <dir>            export: where to write; an existing file is never replaced",
-      "Reads: lenses.max_selected (8), lenses.max_bytes (12000) and lenses.directories",
+      "Reads: lenses.max_selected (8), lenses.max_bytes (40000) and lenses.directories",
       "  ([.review-voice/lenses]) from the configuration. Every folder in lenses.directories is read in",
       "  order, and on an id two folders use the first wins. A lens there may also be in the description",
       "  and when format (description, when.paths, when.labels): its id is the file name, it is version 1",

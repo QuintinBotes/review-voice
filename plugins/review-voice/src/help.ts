@@ -263,7 +263,7 @@ export const COMMAND_HELP: Record<string, CommandHelp> = {
       '  --format <name>        export: review (REVIEW.md), copilot (.github/instructions/<id>.instructions.md),',
       '                         cursor (.cursor/rules/<id>.mdc) or bugbot (.cursor/BUGBOT.md)',
       '  --out <dir>            export: where to write; an existing file is never replaced',
-      'Reads: lenses.max_selected (8), lenses.max_bytes (12000) and lenses.directories',
+      'Reads: lenses.max_selected (8), lenses.max_bytes (40000) and lenses.directories',
       '  ([.review-voice/lenses]) from the configuration. Every folder in lenses.directories is read in',
       '  order, and on an id two folders use the first wins. A lens there may also be in the description',
       '  and when format (description, when.paths, when.labels): its id is the file name, it is version 1',

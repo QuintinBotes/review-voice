@@ -166,7 +166,7 @@ test('a selection over the cap fails loudly and writes nothing', (t) => {
   const run = cli(repo.dir, ['lenses', '--files', repo.files, '--diff-file', repo.diff, '--ref', repo.base]);
   assert.equal(run.code, 1);
   assert.equal(run.stdout, '');
-  assert.match(run.stderr, /2 lenses \(data-writes, orm-n-plus-one\).*over the cap of 1 lenses and 12000 bytes.*Nothing was trimmed/s);
+  assert.match(run.stderr, /2 lenses \(data-writes, orm-n-plus-one\).*over the cap of 1 lenses and 40000 bytes.*Nothing was trimmed/s);
 
   writeFileSync(join(repo.dir, '.review-voice', 'config.yaml'), 'lenses:\n  max_selected: 8\n  max_bytes: 50\n');
   const bytes = cli(repo.dir, ['lenses', '--files', repo.files, '--diff-file', repo.diff, '--ref', repo.base]);
@@ -180,10 +180,10 @@ test('a bad cap in the configuration warns and keeps the default', (t) => {
   mkdirSync(join(dir, '.review-voice'));
   writeFileSync(join(dir, '.review-voice', 'config.yaml'), 'lenses:\n  max_selected: 0\n  max_bytes: big\n  bogus: 1\n');
   const config = loadConfig(dir, join(tmpdir(), 'rv-no-such-baseline.yaml'));
-  assert.deepEqual(config.lenses, { maxLenses: 8, maxBytes: 12000, directories: ['.review-voice/lenses'] });
+  assert.deepEqual(config.lenses, { maxLenses: 8, maxBytes: 40000, directories: ['.review-voice/lenses'] });
   for (const warning of [
     'lenses.max_selected must be a whole number above zero; using 8.',
-    'lenses.max_bytes must be a whole number above zero; using 12000.',
+    'lenses.max_bytes must be a whole number above zero; using 40000.',
     'lenses.bogus is not a setting Review Voice reads; ignoring it.',
   ]) assert.ok(config.warnings.includes(warning), config.warnings.join('\n'));
 });

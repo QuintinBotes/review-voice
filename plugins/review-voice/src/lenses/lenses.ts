@@ -18,7 +18,7 @@ import { isMappedCategory, MAPPED_CATEGORIES } from '../scoring/severity.ts';
 
 export const LENS_DIRECTORY = '.review-voice/lenses';
 export const DEFAULT_MAX_LENSES = 8;
-export const DEFAULT_MAX_LENS_BYTES = 12_000;
+export const DEFAULT_MAX_LENS_BYTES = 40_000;
 export const LENS_CHECK_STATUSES = ['clear', 'finding', 'not_applicable'] as const;
 export type LensCheckStatus = (typeof LENS_CHECK_STATUSES)[number];
 
