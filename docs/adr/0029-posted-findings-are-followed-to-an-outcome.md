@@ -150,3 +150,18 @@ ending in `[bot]` matches only itself. The thread checks in
 was made from, by id, so a confirmed claim posts as Review Voice's own rather
 than being held as an echo of that comment; any other comment saying the same
 still holds it as a repeat.
+
+## Amendment - 2026-12-09 (unposted runs against a baseline, #598)
+
+A team that runs reviews on demand and posts nothing had nothing to compare.
+`evaluate --baseline <login> --unposted` also takes every run of a pull
+request recorded in the window that has no `review_post_sent` row and names
+its head. Its findings are paired with the baseline's comments at that head
+exactly as posted ones are, and each pair says `origin: local`. A local
+finding was never on GitHub, so it has no outcome: it is `unknown` and weak,
+and the owner's newest feedback on it is shown as `label`, never turned into
+a strong outcome. A reviewer's strong fix still counts as neither but fixed.
+A local run is compared only at a head the baseline reviewed (a review whose
+commit is that head, or an inline comment made on it); otherwise it is listed
+as not comparable and counted nowhere, since "only Review Voice" would be
+claimed against a reviewer that never looked. Posted runs are unchanged.

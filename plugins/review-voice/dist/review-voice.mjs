@@ -17967,15 +17967,20 @@ function sentRuns(db, options) {
     reviewIdsByRun.set(run, ids);
   }
   const rows2 = db.prepare(
-    `SELECT review_run_id, repository, pull_number, head_ref FROM review_runs
+    `SELECT review_run_id, repository, pull_number, head_ref, created_at FROM review_runs
        WHERE repository IS NOT NULL AND pull_number IS NOT NULL ORDER BY created_at, rowid`
   ).all();
   const wanted = options.repository?.toLowerCase();
   const runs = [];
   for (const row2 of rows2) {
     const reviewIds = reviewIdsByRun.get(row2.review_run_id);
-    if (reviewIds === void 0) continue;
     if (wanted !== void 0 && row2.repository.toLowerCase() !== wanted) continue;
+    if (reviewIds === void 0) {
+      if (options.unposted === true && row2.head_ref !== null && row2.created_at >= options.since) {
+        runs.push({ runId: row2.review_run_id, repository: row2.repository, pullNumber: row2.pull_number, headRef: row2.head_ref, reviewIds: [], recovered: false, local: true });
+      }
+      continue;
+    }
     runs.push({
       runId: row2.review_run_id,
       repository: row2.repository,
@@ -18054,9 +18059,10 @@ function sameHead(a, b) {
 }
 async function checkOutcomes(options) {
   const allowed = new Set(options.allowlist.map((name) => name.toLowerCase()));
-  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [] };
+  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], notComparable: [] };
   const byPull = /* @__PURE__ */ new Map();
-  for (const run of sentRuns(options.db, { since: options.since, repository: options.repository })) {
+  const unposted = options.unposted === true && (options.baseline ?? "") !== "";
+  for (const run of sentRuns(options.db, { since: options.since, repository: options.repository, unposted })) {
     if (options.pullNumber !== void 0 && run.pullNumber !== options.pullNumber) continue;
     const key2 = `${run.repository.toLowerCase()}#${run.pullNumber}`;
     byPull.set(key2, [...byPull.get(key2) ?? [], run]);
@@ -18079,6 +18085,7 @@ async function checkOutcomes(options) {
       if (cut5 && options.pullNumber !== void 0) result.warnings.push(`${repository}#${pullNumber}: only the first ${READ_LIMIT} inline comments were read, so no reply is offered on it`);
       const own = /* @__PURE__ */ new Set();
       for (const run of runs) {
+        if (run.local === true) continue;
         const followed2 = await followRun(options, context2, run, viewerLogin);
         result.outcomes.push(...followed2.outcomes);
         if (!cut5) result.questions.push(...followed2.questions);
@@ -18086,11 +18093,41 @@ async function checkOutcomes(options) {
       }
       result.reviewerFindings.push(...await followReviewers(options, context2, runs, own));
       if (options.baseline !== void 0) result.baselineFindings.push(...await followReviewers(options, context2, runs, own, true));
+      const local = runs.filter((run) => run.local === true);
+      if (local.length > 0) {
+        const heads = await baselineHeads(options, context2, result.warnings);
+        for (const run of local) {
+          if (!heads.some((head) => sameHead(head, run.headRef))) {
+            result.notComparable.push({ repository, pullNumber, reviewRunId: run.runId, head: run.headRef });
+            continue;
+          }
+          for (const finding of runDetail(options.db, run.runId)?.findings ?? []) {
+            result.localFindings.push({ reviewRunId: run.runId, findingId: finding.findingId, repository, pullNumber, path: finding.path, line: finding.line, label: newestLabel(options.db, run.runId, finding.findingId) });
+          }
+        }
+      }
     } catch (error) {
       result.warnings.push(`${repository}#${pullNumber}: not checked (${error instanceof Error ? error.message.slice(0, 160) : String(error)})`);
     }
   }
   return terminalSafeDeep(result);
+}
+async function baselineHeads(options, context2, warnings) {
+  const login = options.baseline ?? "";
+  let reviews = [];
+  try {
+    reviews = await options.client.paginate(`/repos/${context2.repository}/pulls/${context2.pullNumber}/reviews?per_page=100`, READ_LIMIT);
+  } catch (error) {
+    warnings.push(`${context2.repository}#${context2.pullNumber}: could not read the reviews (${error instanceof Error ? error.message.slice(0, 120) : String(error)}); only heads the baseline commented on are compared`);
+  }
+  return [
+    ...reviews.filter((review2) => isBaselineLogin(review2.user?.login ?? "", login)).map((review2) => review2.commit_id),
+    ...context2.replies.filter((comment) => isBaselineLogin(comment.user?.login ?? "", login)).map((comment) => comment.original_commit_id)
+  ].filter((sha2) => typeof sha2 === "string");
+}
+function newestLabel(db, run, finding) {
+  const row2 = db.prepare("SELECT action FROM feedback WHERE review_run_id = ? AND finding_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(run, finding);
+  return row2?.action ?? null;
 }
 async function readPull(client, repository, pullNumber, warnings) {
   const { data: pull } = await client.get(`/repos/${repository}/pulls/${pullNumber}`);
@@ -24204,7 +24241,12 @@ var COMMAND_HELP = {
       "                         identity.reviewers comment the author fixed). Per pull request, in total and by lens,",
       "                         then each pair with its strong outcome (fixed or dismissed). Reads GitHub for the",
       "                         allowlisted repositories as `outcomes` does, stores nothing and posts nothing. Takes",
-      "                         --json and --since, not --html or --recall",
+      "                         --json, --since and --unposted, not --html or --recall",
+      "  --unposted             With --baseline, also compare the runs of a pull request recorded in the window that",
+      "                         were never posted, for a team that runs reviews on demand only. Their pairs say local,",
+      "                         carry no GitHub outcome, and show the owner's newest feedback as label. A run at a head",
+      "                         the baseline left no review or inline comment on is listed as not comparable, not",
+      "                         counted as only Review Voice",
       "Model floor: with review.model_floor or review.effort_floor set in trusted configuration (docs/adr/0043),",
       '  a "below floor" line counts the recorded runs whose Claude stages ran a model or effort below the',
       "  floor as it is now (a stage that recorded no effort ran at the runner default, which counts as below",
@@ -31313,18 +31355,27 @@ function lensReader(db) {
 }
 function compareBaseline(input) {
   const pairs2 = [];
-  const runs = /* @__PURE__ */ new Set([...input.outcomes.map((o) => o.reviewRunId), ...input.baselineFindings.map((b) => b.reviewRunId), ...input.reviewerFindings.map((r) => r.reviewRunId)]);
+  const skipped = new Set((input.notComparable ?? []).map((entry) => entry.reviewRunId));
+  const local = new Set((input.localFindings ?? []).map((l) => l.reviewRunId));
+  const all = [
+    ...input.outcomes.map((o) => ({ ...o, origin: "posted" })),
+    ...(input.localFindings ?? []).map((l) => ({ ...l, origin: "local" }))
+  ];
+  const runs = /* @__PURE__ */ new Set([...all.map((o) => o.reviewRunId), ...input.baselineFindings.map((b) => b.reviewRunId), ...input.reviewerFindings.map((r) => r.reviewRunId)]);
   for (const run of runs) {
-    const ours = input.outcomes.filter((o) => o.reviewRunId === run);
+    if (skipped.has(run)) continue;
+    const origin = local.has(run) ? "local" : "posted";
+    const ours = all.filter((o) => o.reviewRunId === run);
     const theirs = input.baselineFindings.filter((b) => b.reviewRunId === run);
     const matched = pairLocations(ours, theirs);
     const asBaseline = (b) => ({ comment: b.commentId, class: b.class, stage: b.stage, ...followed(b) });
     ours.forEach((o, index) => {
       const other = matched.find(([mine]) => mine === index);
       const b = other === void 0 ? null : theirs[other[1]];
-      const rv = { finding: o.findingId, ...followed(o) };
+      const rv = "label" in o ? { finding: o.findingId, label: o.label, outcome: "unknown", strength: "weak" } : { finding: o.findingId, ...followed(o) };
       pairs2.push({
         kind: b === null ? "only_review_voice" : "both",
+        origin: o.origin,
         repository: o.repository,
         pull: o.pullNumber,
         run,
@@ -31339,13 +31390,14 @@ function compareBaseline(input) {
     });
     theirs.forEach((b, index) => {
       if (matched.some(([, at2]) => at2 === index)) return;
-      pairs2.push({ kind: "only_baseline", repository: b.repository, pull: b.pullNumber, run, path: b.path, line: b.line, lens: "none", review_voice: null, baseline: asBaseline(b), reviewer: null, outcome: strong(b) });
+      pairs2.push({ kind: "only_baseline", origin, repository: b.repository, pull: b.pullNumber, run, path: b.path, line: b.line, lens: "none", review_voice: null, baseline: asBaseline(b), reviewer: null, outcome: strong(b) });
     });
     for (const r of input.reviewerFindings) {
       if (r.reviewRunId !== run || r.outcome !== "fixed" || r.strength !== "strong" || r.class === "also_posted") continue;
       if (pairLocations([r], theirs).length > 0) continue;
       pairs2.push({
         kind: "neither_but_fixed",
+        origin,
         repository: r.repository,
         pull: r.pullNumber,
         run,
@@ -31378,7 +31430,8 @@ function compareBaseline(input) {
     totals,
     by_pull: [...byPull.values()].sort((a, b) => a.repository.localeCompare(b.repository) || a.pull - b.pull),
     by_lens: Object.fromEntries([...byLens.entries()].sort(([a], [b]) => a.localeCompare(b))),
-    pairs: pairs2
+    pairs: pairs2,
+    not_comparable: (input.notComparable ?? []).map((entry) => ({ repository: entry.repository, pull: entry.pullNumber, run: entry.reviewRunId, head: entry.head }))
   };
 }
 var counted = (counts) => `only Review Voice ${counts.only_review_voice}, only baseline ${counts.only_baseline}, both ${counts.both}, neither but fixed ${counts.neither_but_fixed}`;
@@ -31391,8 +31444,10 @@ function formatBaselineText(comparison) {
     ...lenses.length === 0 ? [] : ["by lens", ...lenses.map(([lens, counts]) => `  ${lens.padEnd(24)} ${counted(counts)}`)],
     ...comparison.pairs.map((pair) => {
       const outcome = pair.outcome === null ? "no strong outcome" : pair.outcome;
-      return `${pair.repository}#${pair.pull} ${pair.kind} ${pair.path}:${pair.line} ${outcome}`;
-    })
+      const label3 = pair.review_voice?.label === void 0 ? "" : ` label ${pair.review_voice.label ?? "none"}`;
+      return `${pair.repository}#${pair.pull} ${pair.kind}${pair.origin === "local" ? " local" : ""} ${pair.path}:${pair.line} ${outcome}${label3}`;
+    }),
+    ...comparison.not_comparable.map((entry) => `${entry.repository}#${entry.pull} not comparable: the baseline did not review ${entry.head.slice(0, 12)} (run ${entry.run})`)
   ];
 }
 
@@ -32910,7 +32965,7 @@ function gateCommand(argv) {
   console.log(JSON.stringify(current, null, 2));
   return verdict2.pass ? 0 : 1;
 }
-async function baselineCommand(login, windowDays, json2) {
+async function baselineCommand(login, windowDays, json2, unposted) {
   const config2 = repositoryConfig();
   const allowlist = config2?.allowlist ?? [];
   const db = openDatabase();
@@ -32923,6 +32978,7 @@ async function baselineCommand(login, windowDays, json2) {
       ownerReviewer: config2?.ownerReviewer ?? null,
       reviewers: config2?.reviewers ?? [],
       baseline: login,
+      unposted,
       store: false
     });
     for (const warning of result.warnings) console.error(warning);
@@ -33006,7 +33062,11 @@ function evaluateCommand(argv) {
       console.error("--baseline prints its own table, as text or with --json; it takes neither --html nor --recall.");
       return 2;
     }
-    return baselineCommand(login, windowDays, json2);
+    return baselineCommand(login, windowDays, json2, argv.includes("--unposted"));
+  }
+  if (argv.includes("--unposted")) {
+    console.error("--unposted needs --baseline <login>.");
+    return 2;
   }
   const floor = repositoryConfig()?.floor;
   const db = openDatabase();

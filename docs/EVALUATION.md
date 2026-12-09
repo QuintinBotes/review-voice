@@ -304,7 +304,7 @@ A team running Review Voice beside another bot reviewer can compare the two,
 pull request by pull request (#598):
 
 ```
-RV evaluate --baseline coderabbitai[bot] [--since 30d] [--json]
+RV evaluate --baseline coderabbitai[bot] [--unposted] [--since 30d] [--json]
 ```
 
 It follows the posted reviews of the window as `RV outcomes` does, with the
@@ -333,6 +333,14 @@ total, a `by lens` block and each row; `--json` gives `totals`, `by_pull`,
 a finding raised under no lens, in `none`. Run `RV outcomes --recover` first to
 include the reviews the Action posted (docs/adr/0042). Nothing is posted, and
 the figures are local like every other `evaluate` figure.
+
+A team that runs reviews on demand and posts nothing adds `--unposted`: the
+runs of a pull request recorded in the window that were never posted are
+paired the same way, at the head they reviewed. Their rows say `origin:
+local` (the text adds `local`), carry no GitHub outcome, and show the owner's
+newest feedback on the finding as `label`. A local run at a head the baseline
+left no review or inline comment on is listed under `not_comparable` and
+counted nowhere.
 
 With `review.baseline_as_evidence: true` and `review.baseline_login` naming
 the bot (both off by default; matched as `--baseline` is), `check-candidates
