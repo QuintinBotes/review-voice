@@ -896,7 +896,8 @@ async function raisedByOthers(
       fixConfidence: null,
       technicalConfidence: 0,
     };
-    const match = thread.find((entry) => alreadySaidOnThread(candidate, [entry.comment]) !== null);
+    // A baseline claim (#598) is not a repeat of the one comment it was made from.
+    const match = thread.find((entry) => (candidate.baselineCommentId === undefined || entry.comment.id !== candidate.baselineCommentId) && alreadySaidOnThread(candidate, [entry.comment]) !== null);
     if (match !== undefined) {
       raised.push({ path: finding.path, line: finding.line, raisedBy: match.comment.author, commentUrl: match.url });
     }

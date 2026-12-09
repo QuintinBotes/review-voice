@@ -255,18 +255,18 @@ const BASELINE_CLAIM_CAP = 1000;
 type BaselineCandidate = RawCandidate & { source: 'baseline'; baseline_comment: { author: string; id: number; url?: string } };
 
 /**
- * Another bot reviewer's open root inline comments as candidates (#598): its
- * login ends in `[bot]` and is not one `ours` names (the owner, and the logins
- * the Action posts as). The redacted text is untrusted data the verifier checks
- * like any claim; it never decides anything by itself, so it starts at no
- * confidence of its own and `score` reads only the verifier's.
+ * The `review.baseline_login` reviewer's open root inline comments as
+ * candidates (#598); `[bot]` on either side is ignored. The redacted text is
+ * untrusted data the verifier checks like any claim; it never decides anything
+ * by itself, so it starts at no confidence of its own and `score` reads only
+ * the verifier's.
  */
-export function baselineCandidates(thread: readonly ThreadComment[], ours: ReadonlySet<string>): BaselineCandidate[] {
+export function baselineCandidates(thread: readonly ThreadComment[], login: string): BaselineCandidate[] {
+  const bare = (name: string): string => name.toLowerCase().replace(/\[bot\]$/, '');
   return thread.flatMap((comment) => {
-    const author = comment.author.toLowerCase();
     if (comment.kind !== 'review-comment' || comment.inReplyTo !== undefined || typeof comment.id !== 'number') return [];
     if (comment.path === null || comment.line === null || comment.outdated === true || comment.resolved === true) return [];
-    if (!author.endsWith('[bot]') || ours.has(author)) return [];
+    if (bare(comment.author) !== bare(login)) return [];
     return [
       {
         candidate_id: `cand_baseline_${comment.id}`,
@@ -585,16 +585,17 @@ export async function checkCandidatesCommand(argv: string[]): Promise<number> {
     const located = citedLocations(thread);
     const droppable = located.filter((comment) => !(isOwn(comment) && comment.path !== null && comment.line !== null));
 
-    // review.baseline_as_evidence (#598): another bot's open inline comments on
+    // review.baseline_as_evidence (#598): baseline_login's open inline comments on
     // changed lines join as candidates for the verifier, never as findings. Each
     // is checked against the thread without its own comment, which would drop it
-    // as a repeat of itself; `score` still sees that comment, so nothing is said twice.
+    // as a repeat of itself; `score` and `post` skip that one comment too.
     const sources = new Map<number, number>();
     const config = repositoryConfig();
-    if (argv.includes('--thread') && config?.baselineAsEvidence === true) {
-      const ours = new Set([...config.outcomes.recoverFrom.map((login) => login.toLowerCase()), ...(owner === null ? [] : [owner])]);
+    if (argv.includes('--thread') && config?.baselineAsEvidence === true && config.baselineLogin === null) {
+      console.error('Warning: review.baseline_as_evidence is on but review.baseline_login names no login; no baseline comment was added.');
+    } else if (argv.includes('--thread') && config?.baselineAsEvidence === true && config.baselineLogin !== null) {
       const ids = new Set(candidates.map((candidate) => candidate.candidateId));
-      for (const entry of baselineCandidates(thread, ours)) {
+      for (const entry of baselineCandidates(thread, config.baselineLogin)) {
         const candidate = normaliseCandidate(entry, raw.length);
         if (ids.has(candidate.candidateId) || !anchorFor(hunks, candidate).ok) continue;
         ids.add(candidate.candidateId);
@@ -639,9 +640,10 @@ export async function checkCandidatesCommand(argv: string[]): Promise<number> {
         });
         return;
       }
-      // Only this command sets `possibleRepeatOf`; one arriving from the
-      // analyst is not evidence of anything, and `score` trusts the own-comment kind.
-      const { possibleRepeatOf: _ignored, ...original } = raw[index] as Record<string, unknown>;
+      // Only this command sets `possibleRepeatOf`, or a baseline source (#598); one
+      // arriving from the analyst is not evidence of anything, and `score` trusts both.
+      const { possibleRepeatOf: _ignored, source: _source, baseline_comment: sourceComment, ...rest } = raw[index] as Record<string, unknown>;
+      const original = source === undefined ? rest : { ...rest, source: 'baseline', baseline_comment: sourceComment };
       const heldMatch = matchHeld(candidate, held);
       if (heldMatch !== null && heldMatch.drop) {
         droppedAsHeld.push({

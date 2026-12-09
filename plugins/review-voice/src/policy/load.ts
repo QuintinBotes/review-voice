@@ -152,6 +152,8 @@ export interface LoadedConfig {
    * the verifier, never as findings. Off by default.
    */
   baselineAsEvidence: boolean;
+  /** `review.baseline_login`: the bot whose comments `baseline_as_evidence` adds, with or without `[bot]`. None by default. */
+  baselineLogin: string | null;
   /**
    * `review.first_party_paths`: globs for paths that are never classified as
    * a vendored dependency (issue 351). None by default.
@@ -206,7 +208,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   repositories: ['include'],
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
-    'lanes', 'suggestions', 'linked_issues', 'baseline_as_evidence', 'max_findings', 'max_words_per_finding', 'max_total_words', 'first_party_paths',
+    'lanes', 'suggestions', 'linked_issues', 'baseline_as_evidence', 'baseline_login', 'max_findings', 'max_words_per_finding', 'max_total_words', 'first_party_paths',
     'linked_repositories', 'model_floor', 'model_order', 'effort_floor', 'efforts',
   ],
   'review.human_review': [
@@ -1568,6 +1570,9 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     const baselineAsEvidence = review['baseline_as_evidence'];
     if (typeof baselineAsEvidence === 'boolean') result.baselineAsEvidence = baselineAsEvidence;
     else if (baselineAsEvidence !== undefined) result.warnings.push('review.baseline_as_evidence must be true or false; using false.');
+    const baselineLogin = review['baseline_login'];
+    if (typeof baselineLogin === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/.test(baselineLogin)) result.baselineLogin = baselineLogin;
+    else if (baselineLogin !== undefined && baselineLogin !== null) result.warnings.push('review.baseline_login must be a GitHub login such as coderabbitai[bot]; ignored.');
     result.firstPartyPaths = readFirstPartyPaths(review['first_party_paths'], result.warnings);
     for (const entry of asStringArray(review['linked_repositories'])) {
       const problem = allowlistEntryProblem(entry);
@@ -1669,6 +1674,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     thresholds: {},
     linkedIssues: false,
     baselineAsEvidence: false,
+    baselineLogin: null,
     firstPartyPaths: [],
     linkedRepositories: [],
     layers: [],

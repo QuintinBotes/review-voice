@@ -141,7 +141,9 @@ the ones `outcomes` makes, with nothing stored, so a baseline comment is never
 a `reviewer_findings` row and never a miss. Posted findings and baseline
 comments of one run are paired by path and line within the agreement
 tolerance, each at most once, and each row carries the strong outcome, the
-posted finding's first. `review.baseline_as_evidence` (off by default) adds the
-baseline's open comments on changed lines as candidates for the verifier,
-never as findings, and leaves `score`'s thread check as it is, so a confirmed
-claim the bot already made is held as an echo rather than posted again.
+posted finding's first. `review.baseline_as_evidence` (off by default) adds
+the open comments on changed lines of the login `review.baseline_login` names
+as candidates for the verifier, never as findings. The thread checks in
+`check-candidates`, `score` and `post` skip exactly the comment a candidate
+was made from, by id, so a confirmed claim posts as Review Voice's own; any
+other comment saying the same still holds it as a repeat.

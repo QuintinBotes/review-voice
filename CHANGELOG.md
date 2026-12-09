@@ -50,9 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   neither raised is neither but fixed (#550). Each pair carries its strong
   outcome, the table breaks down by a finding's lens when one is recorded, and
   `--json` gives the same figures. GitHub is read as `outcomes` reads it;
-  nothing is stored or posted. `review.baseline_as_evidence: true` (off by
-  default) passes the bot's open comments on changed lines to the verifier as
-  untrusted candidates, never as findings (#598).
+  nothing is stored or posted. `review.baseline_as_evidence: true` with
+  `review.baseline_login` (both off by default) passes that bot's open comments
+  on changed lines to the verifier as untrusted candidates, never as findings;
+  a confirmed one posts as Review Voice's own, with every thread comment but its
+  own source still checked for a repeat (#598).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`
