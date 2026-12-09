@@ -17,9 +17,9 @@ after that gate. 0021 to 0031 make Review Voice a watcher; see
 | [0003](0003-static-analysis-adapters.md) | Static analysis adapter strategy | Accepted, amended 2026-11-08, amended 2026-11-09 (reproductions), amended 2026-11-09 (SARIF), amended 2026-11-10 (configured runners), amended 2026-11-10 (macOS reproductions), amended 2026-11-28 (coverage reports) |
 | [0004](0004-outcome-inference-limits.md) | Outcome inference limits | Accepted, amended by 0029, amended 2026-11-08 |
 | [0005](0005-data-encryption.md) | Data encryption at rest | Accepted |
-| [0006](0006-team-governance.md) | Team and policy governance | Accepted |
+| [0006](0006-team-governance.md) | Team and policy governance | Accepted, amended 2026-12-09 by 0049 (team mode) |
 | [0007](0007-comment-posting.md) | GitHub comment posting | Accepted, superseded in part by 0010 |
-| [0008](0008-policy-sharing.md) | Policy sharing and export | Accepted |
+| [0008](0008-policy-sharing.md) | Policy sharing and export | Accepted, amended 2026-12-09 by 0049 (`policy export --pr`) |
 | [0009](0009-severity-from-computed-reach.md) | Severity from category and computed reach | Accepted, amended 2026-10-06 and 2026-11-28 |
 | [0010](0010-review-verdict-posting.md) | Posting a review with its verdict | Accepted, amended by 0012, 0013, 0017, 0018 and 0028, amended 2026-11-09 by 0035 (a second checked write path, the reply), amended 2026-12-09 by 0048 (the claim check run) |
 | [0011](0011-severity-escalation-needs-traced-impact.md) | Severity escalation needs traced impact | Accepted |
@@ -57,3 +57,4 @@ after that gate. 0021 to 0031 make Review Voice a watcher; see
 | [0044](0044-team-lenses-are-selected-by-code-and-answered.md) | Team lenses are selected by code and answered | Accepted |
 | [0046](0046-routing-by-label-and-codeowners-is-a-lookup.md) | Routing by label and CODEOWNERS is a lookup | Accepted |
 | [0048](0048-claims-through-the-check-run-and-pooled-outcomes.md) | Claims through the check run, and pooled outcomes | Accepted |
+| [0049](0049-a-team-policy-repository-approved-by-maintainers.md) | A team policy repository, approved by its maintainers | Accepted |

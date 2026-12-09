@@ -5,6 +5,7 @@ import { filesystemReader, gitTreeReader, type TreeReader } from '../conventions
 import { EXPORT_FORMATS, exportLenses } from '../lenses/export.ts';
 import { lensReport, loadLenses } from '../lenses/lenses.ts';
 import { loadConfig } from '../policy/load.ts';
+import { readSnapshot } from '../policy/source.ts';
 import { flag, refExists } from './shared.ts';
 
 /**
@@ -70,8 +71,12 @@ export async function lensesCommand(argv: string[]): Promise<number> {
     console.error(`Cannot read the change: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
   }
-  const { lenses: limits } = loadConfig(root);
-  const report = await lensReport(reader, manifest, diff, limits);
+  const { lenses: limits, policySource } = loadConfig(root);
+  // In team mode the last approved commit of the policy repository adds its lenses (docs/adr/0049).
+  const snapshot = policySource === null ? null : readSnapshot(policySource.repository);
+  if (policySource !== null && snapshot === null) console.error(`No approved commit of ${policySource.repository} has been fetched; run \`review-voice policy fetch\`. Its lenses are not read.`);
+  const team = snapshot === null ? undefined : { reader: filesystemReader(snapshot.root), label: `${snapshot.repository}@${snapshot.sha.slice(0, 7)}` };
+  const report = await lensReport(reader, manifest, diff, limits, team);
   // On stderr, where the reviewer reads it; the JSON below goes to a file.
   for (const entry of report.skipped) console.error(`Lens ${entry.path} skipped: ${entry.reason}`);
   if ('problem' in report) {

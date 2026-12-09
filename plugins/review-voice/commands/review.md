@@ -63,7 +63,13 @@ this review reads, the way the review driver does. That is an absolute
 pull request's base commit, copied to `<tmpdir>/config.yaml`, else the built-in
 defaults. It prints `path`, `source` and `notes`.
 
-It also writes both to `<tmpdir>/trusted-config.json`. Then run every `RV`
+Then run `RV policy fetch --trusted-config <tmpdir>`. With `identity.policy_source`
+in that configuration it brings the team policy repository's policies and lenses
+to their last maintainer-approved commit (docs/adr/0049); without it, it prints
+`{"policy_source": null}`. A fetch that is refused or fails is a note for the
+report; the review goes on with the last approved commit.
+
+`config resolve` also writes both to `<tmpdir>/trusted-config.json`. Then run every `RV`
 command of this review with `--trusted-config <tmpdir>` at the end, as
 `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" <command> ... --trusted-config <tmpdir>`,
 which sets `REVIEW_VOICE_CONFIG` and `REVIEW_VOICE_CONFIG_SOURCE` for that

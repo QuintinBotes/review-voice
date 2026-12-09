@@ -303,7 +303,7 @@ async function dispatch(argv: string[]): Promise<number> {
       return calibrateCommand();
 
     case 'policy':
-      return policyCommand(argv.slice(1));
+      return await policyCommand(argv.slice(1));
 
     case 'check-candidates':
       return await checkCandidatesCommand(argv.slice(1));

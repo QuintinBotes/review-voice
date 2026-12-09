@@ -93,24 +93,42 @@ export function claimLogin(title: string): string | null {
   return login !== undefined && LOGIN.test(login) ? login : null;
 }
 
+/**
+ * The sixth, `policy export --pr` (docs/adr/0049): a branch named
+ * `review-voice/policy-<id>`, one `policies/<name>.yaml` file on it, and a pull
+ * request from it. Nothing may follow `refs`, the file name or `pulls`.
+ */
+const BRANCH_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/git\/refs$/;
+const POLICY_FILE_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/contents\/policies\/[a-z0-9][a-z0-9-]{0,99}\.yaml$/;
+const PULLS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls$/;
+
+/** The only branch an export creates or writes to. */
+const POLICY_BRANCH = /^review-voice\/policy-[0-9a-f]{1,40}$/;
+/** A base branch name: no `..`, no leading dash, nothing GitHub would read as a ref expression. */
+const BASE_BRANCH = /^(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9._/-]{0,99}$/;
+/** A proposal is small; this bounds the base64 of a 64 KiB file. */
+const POLICY_CONTENT_MAX = 90_000;
+
 /** The longest reply body; the renderer holds the same bound. */
 export const REPLY_MAX_LENGTH = 600;
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /**
- * The only thing in Review Voice that writes to GitHub (docs/adr/0010, 0012, 0035, 0046, 0048).
+ * The only thing in Review Voice that writes to GitHub (docs/adr/0010, 0012, 0035, 0046, 0048, 0049).
  *
  * Kept apart from `GitHubClient` on purpose. That client still refuses every
  * non-GET request, and its test still says so; widening it would have turned
  * one permitted write into a general capability that every reader holds. This
- * class can make exactly six requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`,
+ * class can make exactly nine requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`,
  * `POST /repos/{owner}/{repo}/pulls/{n}/comments/{id}/replies`, only under
  * `writes.labels_enabled`, `POST /repos/{owner}/{repo}/issues/{n}/labels`,
  * only under `writes.request_reviewers_enabled`,
  * `POST /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`, and the claim's
  * `POST /repos/{owner}/{repo}/check-runs` and `PATCH .../check-runs/{id}`, and
- * checks that in code before anything reaches the network.
+ * for a policy export `POST .../git/refs`, `PUT .../contents/policies/<name>.yaml`
+ * and `POST .../pulls`, and checks that in code before anything reaches the
+ * network.
  *
  * It never retries. A review or a reply is not idempotent, so a retry after a timeout
  * is how one review becomes two; the caller's audit log is what decides
@@ -206,19 +224,45 @@ export class ReviewWriter {
     });
   }
 
+  /** Creates the export's branch at `sha` of the policy repository: exactly `{ ref, sha }` (docs/adr/0049). */
+  async createPolicyBranch(repository: string, branch: string, sha: string): Promise<void> {
+    await this.request('POST', `/repos/${repository}/git/refs`, { ref: `refs/heads/${branch}`, sha });
+  }
+
+  /** Writes one `policies/` file on the export's branch: exactly `{ message, content, branch, sha? }`. */
+  async putPolicyFile(repository: string, path: string, body: { message: string; content: string; branch: string; sha?: string }): Promise<void> {
+    await this.request('PUT', `/repos/${repository}/contents/${path}`, body);
+  }
+
+  /** Opens the export's pull request: exactly `{ title, head, base, body }`. */
+  async openPolicyPullRequest(repository: string, body: { title: string; head: string; base: string; body: string }): Promise<{ number: number | null; url: string | null }> {
+    const data = await this.request('POST', `/repos/${repository}/pulls`, body);
+    const record = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+    return { number: typeof record['number'] === 'number' ? record['number'] : null, url: typeof record['html_url'] === 'string' ? record['html_url'] : null };
+  }
+
   /**
-   * Every request goes through here, and here admits two methods and six paths.
+   * Every request goes through here, and here admits three methods and nine paths.
    * Public so the refusal can be tested directly rather than inferred.
    */
   async request(method: string, path: string, body: unknown): Promise<unknown> {
-    const writes = 'Review Voice writes a review, a reply to its own comment, opted-in labels, opted-in reviewer requests and its own claim check run';
-    if (method !== 'POST' && method !== 'PATCH') {
+    const writes =
+      'Review Voice writes a review, a reply to its own comment, opted-in labels, opted-in reviewer requests, its own claim check run and a policy export';
+    if (method !== 'POST' && method !== 'PATCH' && method !== 'PUT') {
       throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
     }
     const match =
       method === 'PATCH'
         ? CHECK_RUN_PATH.exec(path)
-        : (REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path) ?? REVIEWERS_PATH.exec(path) ?? CHECK_RUNS_PATH.exec(path));
+        : method === 'PUT'
+          ? POLICY_FILE_PATH.exec(path)
+          : (REVIEW_PATH.exec(path) ??
+            REPLY_PATH.exec(path) ??
+            LABELS_PATH.exec(path) ??
+            REVIEWERS_PATH.exec(path) ??
+            CHECK_RUNS_PATH.exec(path) ??
+            BRANCH_PATH.exec(path) ??
+            PULLS_PATH.exec(path));
     if (match === null) {
       throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
     }
@@ -226,13 +270,16 @@ export class ReviewWriter {
     if (LABELS_PATH.test(path)) assertLabelsBody(body);
     if (REVIEWERS_PATH.test(path)) assertReviewersBody(body);
     if (method === 'PATCH' || CHECK_RUNS_PATH.test(path)) assertClaimBody(method, body);
+    if (BRANCH_PATH.test(path)) assertBranchBody(body);
+    if (method === 'PUT') assertPolicyFileBody(body);
+    if (PULLS_PATH.test(path)) assertPullBody(body);
     const repository = `${match[1]}/${match[2]}`;
     if (!this.allowlist.has(repository.toLowerCase())) {
       throw new NotAllowlisted(`${repository} is not a repository this writer may post to.`);
     }
 
     const response = await this.doFetch(`${this.baseUrl}${path}`, {
-      ...(method === 'PATCH' ? { method: 'PATCH' } : { method: 'POST' }),
+      ...(method === 'PATCH' ? { method: 'PATCH' } : method === 'PUT' ? { method: 'PUT' } : { method: 'POST' }),
       redirect: 'manual',
       headers: {
         accept: 'application/vnd.github+json',
@@ -366,6 +413,51 @@ function assertClaimBody(method: string, payload: unknown): void {
         record['status'] === 'completed' &&
         (record['conclusion'] === 'neutral' || record['conclusion'] === 'cancelled');
   if (!ok || !outputOk) throw new WriteViolation(`Refused a claim check run that is not exactly what a claim sends.`);
+}
+
+const exactKeys = (body: unknown, keys: string[], optional: string[] = []): Record<string, unknown> | null => {
+  const record = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+  if (record === null) return null;
+  const present = Object.keys(record);
+  return keys.every((key) => present.includes(key)) && present.every((key) => keys.includes(key) || optional.includes(key)) ? record : null;
+};
+
+/** The export's branch: `{ ref, sha }`, the ref under `refs/heads/review-voice/policy-`. */
+function assertBranchBody(body: unknown): void {
+  const record = exactKeys(body, ['ref', 'sha']);
+  const ref = record?.['ref'];
+  const sha = record?.['sha'];
+  if (typeof ref !== 'string' || !ref.startsWith('refs/heads/') || !POLICY_BRANCH.test(ref.slice('refs/heads/'.length)) || typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) {
+    throw new WriteViolation('Refused a branch that is not { ref: refs/heads/review-voice/policy-<id>, sha }.');
+  }
+}
+
+/** The export's file: `{ message, content, branch, sha? }`, on the export's branch only. */
+function assertPolicyFileBody(body: unknown): void {
+  const record = exactKeys(body, ['message', 'content', 'branch'], ['sha']);
+  const { message, content, branch, sha } = record ?? {};
+  if (
+    typeof message !== 'string' || message.length === 0 || message.length > 200 ||
+    typeof content !== 'string' || content.length > POLICY_CONTENT_MAX || !/^[A-Za-z0-9+/]*={0,2}$/.test(content) ||
+    typeof branch !== 'string' || !POLICY_BRANCH.test(branch) ||
+    (sha !== undefined && (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)))
+  ) {
+    throw new WriteViolation('Refused a policy file that is not { message, content, branch, sha? } on a review-voice/policy- branch.');
+  }
+}
+
+/** The export's pull request: `{ title, head, base, body }`, from the export's branch. */
+function assertPullBody(body: unknown): void {
+  const record = exactKeys(body, ['title', 'head', 'base', 'body']);
+  const { title, head, base, body: text } = record ?? {};
+  if (
+    typeof title !== 'string' || title.length === 0 || title.length > 200 ||
+    typeof head !== 'string' || !POLICY_BRANCH.test(head) ||
+    typeof base !== 'string' || !BASE_BRANCH.test(base) ||
+    typeof text !== 'string' || text.length > 4000
+  ) {
+    throw new WriteViolation('Refused a pull request that is not { title, head: review-voice/policy-<id>, base, body }.');
+  }
 }
 
 /** A reply is `{ body }` and nothing else: no event, no anchor, no edit of what it answers. */

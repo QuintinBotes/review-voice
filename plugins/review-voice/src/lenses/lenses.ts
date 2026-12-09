@@ -189,13 +189,13 @@ export function parseLens(path: string, text: string): Lens | string {
   };
 }
 
-/** Every lens file in the tree, in name order, and each one left out with its reason. */
-export async function loadLenses(reader: TreeReader): Promise<{ lenses: Lens[]; skipped: { path: string; reason: string }[] }> {
+/** Every lens file in the tree's `directory`, in name order, and each one left out with its reason. */
+export async function loadLenses(reader: TreeReader, directory: string = LENS_DIRECTORY): Promise<{ lenses: Lens[]; skipped: { path: string; reason: string }[] }> {
   const lenses: Lens[] = [];
   const skipped: { path: string; reason: string }[] = [];
-  if (!reader.exists(LENS_DIRECTORY)) return { lenses, skipped };
-  for (const name of reader.list(LENS_DIRECTORY).filter((entry) => entry.endsWith('.md')).sort()) {
-    const path = `${LENS_DIRECTORY}/${name}`;
+  if (!reader.exists(directory)) return { lenses, skipped };
+  for (const name of reader.list(directory).filter((entry) => entry.endsWith('.md')).sort()) {
+    const path = `${directory}/${name}`;
     if (!reader.isFile(path)) continue;
     if (reader.size(path) > MAX_FILE_BYTES) {
       skipped.push({ path, reason: `larger than ${MAX_FILE_BYTES} bytes` });
@@ -331,8 +331,25 @@ export async function lensReport(
   manifest: unknown,
   diff: string,
   limits: { maxLenses: number; maxBytes: number },
+  team?: { reader: TreeReader; label: string },
 ): Promise<LensReport | { problem: string; skipped: { path: string; reason: string }[] }> {
   const loaded = await loadLenses(reader);
+  // The policy repository's lenses (docs/adr/0049) come after the repository's
+  // own; on an id both use, the repository's wins, as the narrower checklist.
+  const readers = new Map<string, TreeReader>(loaded.lenses.map((lens) => [lens.id, reader]));
+  if (team !== undefined) {
+    const shared = await loadLenses(team.reader, 'lenses');
+    for (const entry of shared.skipped) loaded.skipped.push({ path: `${team.label}:${entry.path}`, reason: entry.reason });
+    for (const lens of shared.lenses) {
+      const path = `${team.label}:${lens.path}`;
+      if (readers.has(lens.id)) {
+        loaded.skipped.push({ path, reason: `the repository's own lens ${lens.id} has the same id and wins` });
+        continue;
+      }
+      readers.set(lens.id, team.reader);
+      loaded.lenses.push({ ...lens, path });
+    }
+  }
   const selected = selectLenses(loaded.lenses, manifest, diff, await readCodeowners(reader));
   const problem = capProblem(selected, limits);
   if (problem !== null) return { problem, skipped: loaded.skipped };
@@ -341,15 +358,16 @@ export async function lensReport(
   const signals: EvidenceSignal[] = [];
   for (const entry of selected) {
     const precheck = byId.get(entry.id)!.precheck;
+    const source = readers.get(entry.id)!;
     if (precheck === null) lenses.push(entry);
     else if ('grep' in precheck) {
       lenses.push({ ...entry, precheck });
       signals.push(...grepSignals(entry, precheck.grep, diff));
-    } else if (reader.size(precheck.semgrep) > MAX_FILE_BYTES) {
+    } else if (source.size(precheck.semgrep) > MAX_FILE_BYTES) {
       loaded.skipped.push({ path: precheck.semgrep, reason: `larger than ${MAX_FILE_BYTES} bytes, so lens ${entry.id} runs without its precheck` });
       lenses.push(entry);
     } else {
-      lenses.push({ ...entry, precheck: { semgrep: precheck.semgrep, rule: (await reader.read(precheck.semgrep)).toString('utf8') } });
+      lenses.push({ ...entry, precheck: { semgrep: precheck.semgrep, rule: (await source.read(precheck.semgrep)).toString('utf8') } });
     }
   }
   return {

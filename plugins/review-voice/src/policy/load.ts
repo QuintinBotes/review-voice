@@ -8,7 +8,8 @@ import type { PolicyLayer, ScopeType, Suppression } from './schema.ts';
 import type { Database } from '../store/db.ts';
 import type { PolicyVersionRef } from '../store/runs.ts';
 import { activePolicyRows } from './versions.ts';
-import { readSuppressions } from './rules.ts';
+import { categoryOfRuleId, readSuppressions } from './rules.ts';
+import { readSnapshot, type PolicySource } from './source.ts';
 import { BUILTIN_RERUN_SIGNATURES, type CiRules, type GateCheck } from '../publish/ci.ts';
 import { DEFAULT_HUMAN_REVIEW, type HumanReviewConfig } from '../diff/complexity.ts';
 import { DEPENDENCY_SEVERITIES, type DependencySeverity } from '../diff/dependencies.ts';
@@ -41,7 +42,7 @@ import { DEFAULT_RETENTION, type RetentionConfig } from '../store/retention.ts';
 import { defaultReproduction, type ReproductionConfig, type ReproductionRunner } from '../evidence/reproduce.ts';
 import { DEFAULT_AGENT_TIMEOUT_MS, FAMILIES, type ExternalFamily, type Family } from '../agents/types.ts';
 import { DEFAULT_OUTCOMES, type OutcomesConfig } from '../store/approvals.ts';
-import { DEFAULT_THRESHOLDS } from '../scoring/score.ts';
+import { DEFAULT_THRESHOLDS, isSuppressionExempt } from '../scoring/score.ts';
 import { DEFAULT_MAX_LENS_BYTES, DEFAULT_MAX_LENSES } from '../lenses/lenses.ts';
 
 /** One `runners.<family>` block: the argv that runs an agent on that family (docs/adr/0021, amended). */
@@ -82,6 +83,12 @@ export interface LoadedConfig {
    * `sync --team` records here with their outcomes (docs/adr/0048). Empty is off.
    */
   teamReviewers: string[];
+  /**
+   * `identity.policy_source`, `policy_ref` and `policy_maintainers`: the team
+   * policy repository (docs/adr/0049). Read only from a trusted configuration;
+   * null is not team mode.
+   */
+  policySource: PolicySource | null;
   /** Necessary for posting but nowhere near sufficient; see publish/gate.ts. */
   postingEnabled: boolean;
   /**
@@ -217,7 +224,7 @@ function positiveInt(value: unknown): number | undefined {
  */
 export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   '': ['identity', 'repositories', 'review', 'ci', 'verdict', 'static_evidence', 'reproduction', 'runners', 'verification', 'queue', 'watch', 'retention', 'outcomes', 'evaluate', 'lenses', 'writes'],
-  identity: ['owner_reviewer', 'reviewers', 'team_reviewers'],
+  identity: ['owner_reviewer', 'reviewers', 'team_reviewers', 'policy_source', 'policy_ref', 'policy_maintainers'],
   repositories: ['include'],
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
@@ -748,6 +755,8 @@ function readRunners(value: unknown, result: LoadedConfig): void {
 export const CONFIG_SOURCES = ['flag', 'env', 'checkout', 'base', 'default'] as const;
 export type ConfigSourceKind = (typeof CONFIG_SOURCES)[number];
 const OPERATOR_SOURCES: readonly ConfigSourceKind[] = ['flag', 'env'];
+/** Where a pull request cannot have written the file: the operator's own, or its base commit (docs/adr/0049). */
+const TRUSTED_SOURCES: readonly ConfigSourceKind[] = ['flag', 'env', 'base'];
 
 /**
  * The source of an absolute REVIEW_VOICE_CONFIG: the operator's own
@@ -1368,40 +1377,91 @@ function approvedPolicyLayers(db: Database, warnings: string[]): { layers: Polic
   const versions: PolicyVersionRef[] = [];
   for (const row of activePolicyRows(db)) {
     versions.push({ scopeType: row.scopeType, scopeKey: row.scopeKey, policyId: row.policyId, version: row.version });
-    const label = `approved policy version ${row.version}`;
-    try {
-      const doc = asRecord(parseYaml(row.contentYaml));
-      if (doc === null) {
-        warnings.push(`${label} is empty; ignoring it.`);
-        continue;
-      }
-      const read = readSuppressions(doc['suppressions'], row.version);
-      for (const warning of read.warnings) warnings.push(`${label}: ${warning}`);
-      const isPath = row.scopeType === 'path';
-      // A path policy applies inside its scope and nowhere else, so every
-      // suppression in it carries the scope's glob, whatever the row says: a
-      // suppression with no glob would otherwise reach everywhere, and one with
-      // a wider glob would reach past the directory the owner approved it for.
-      const suppressions = isPath
-        ? read.suppressions.map((suppression) => {
-            if (suppression.glob !== null && suppression.glob !== row.scopeKey) {
-              warnings.push(`${label}: suppression ${suppression.ruleId} names glob ${suppression.glob}; the policy's scope ${row.scopeKey} applies.`);
-            }
-            return { ...suppression, glob: row.scopeKey };
-          })
-        : read.suppressions;
-      layers.push({
-        scope: { type: isPath ? 'path' : 'global', key: row.scopeKey },
-        source: `${label} (policies table)`,
-        requiresApproval: false,
-        suppressedPatterns: asStringArray(doc['suppressed_patterns']),
-        suppressions,
-      });
-    } catch (error) {
-      warnings.push(`${label} could not be parsed: ${String(error)}`);
-    }
+    const layer = approvedLayer(row.contentYaml, row.scopeType, row.scopeKey, row.version, `approved policy version ${row.version}`, '(policies table)', warnings);
+    if (layer !== null) layers.push(layer);
   }
   return { layers, versions };
+}
+
+/**
+ * One approved policy document as a layer. A row that will not parse is
+ * skipped with a warning and suppresses nothing, which is the safe direction:
+ * a suppression is preference, so losing one never hides a breach.
+ */
+function approvedLayer(contentYaml: string, scopeType: string, scopeKey: string, version: number | null, label: string, where: string, warnings: string[]): PolicyLayer | null {
+  try {
+    const doc = asRecord(parseYaml(contentYaml));
+    if (doc === null) {
+      warnings.push(`${label} is empty; ignoring it.`);
+      return null;
+    }
+    const read = readSuppressions(doc['suppressions'], version);
+    for (const warning of read.warnings) warnings.push(`${label}: ${warning}`);
+    const isPath = scopeType === 'path';
+    // A path policy applies inside its scope and nowhere else, so every
+    // suppression in it carries the scope's glob, whatever the row says: a
+    // suppression with no glob would otherwise reach everywhere, and one with
+    // a wider glob would reach past the directory the owner approved it for.
+    const suppressions = isPath
+      ? read.suppressions.map((suppression) => {
+          if (suppression.glob !== null && suppression.glob !== scopeKey) {
+            warnings.push(`${label}: suppression ${suppression.ruleId} names glob ${suppression.glob}; the policy's scope ${scopeKey} applies.`);
+          }
+          return { ...suppression, glob: scopeKey };
+        })
+      : read.suppressions;
+    return {
+      scope: { type: isPath ? 'path' : 'global', key: scopeKey },
+      source: `${label} ${where}`,
+      requiresApproval: false,
+      suppressedPatterns: asStringArray(doc['suppressed_patterns']),
+      suppressions,
+    };
+  } catch (error) {
+    warnings.push(`${label} could not be parsed: ${String(error)}`);
+    return null;
+  }
+}
+
+/**
+ * The policy repository's `policies/*.yaml` at the last approved commit, as
+ * layers (docs/adr/0049). A merged, maintainer-approved file needs no local
+ * approval, but a suppression of an exempt category is dropped here, as
+ * `score` would ignore it, so the policy repository cannot say otherwise.
+ */
+function policySourceLayers(source: PolicySource, warnings: string[]): { layers: PolicyLayer[]; versions: PolicyVersionRef[] } {
+  const snapshot = readSnapshot(source.repository);
+  if (snapshot === null) {
+    warnings.push(`identity.policy_source is ${source.repository}, but no approved commit of it has been fetched; run \`review-voice policy fetch\`. No team policy applies.`);
+    return { layers: [], versions: [] };
+  }
+  if (source.ref !== null && snapshot.ref !== source.ref) {
+    warnings.push(`The fetched policies of ${source.repository} are at ${snapshot.ref}, not identity.policy_ref ${source.ref}; run \`review-voice policy fetch\`. No team policy applies.`);
+    return { layers: [], versions: [] };
+  }
+  const layers: PolicyLayer[] = [];
+  for (const file of snapshot.files.filter((path) => /^policies\/[^/]+\.ya?ml$/.test(path))) {
+    const label = `${source.repository}@${snapshot.sha.slice(0, 7)}:${file}`;
+    let text: string;
+    let scope: Record<string, unknown> | null;
+    try {
+      text = readFileSync(join(snapshot.root, file), 'utf8');
+      scope = asRecord(asRecord(parseYaml(text))?.['scope']);
+    } catch (error) {
+      warnings.push(`${label} could not be read: ${String(error)}`);
+      continue;
+    }
+    const type = scope?.['type'] === 'path' && typeof scope['key'] === 'string' ? 'path' : 'global';
+    const layer = approvedLayer(text, type, type === 'path' ? (scope!['key'] as string) : 'team', null, label, '(policy repository)', warnings);
+    if (layer === null) continue;
+    layer.suppressions = (layer.suppressions ?? []).filter((suppression) => {
+      if (!isSuppressionExempt(categoryOfRuleId(suppression.ruleId))) return true;
+      warnings.push(`${label}: suppression ${suppression.ruleId} is of an exempt category (security, authorization, authentication, data integrity, trust boundary); ignoring it.`);
+      return false;
+    });
+    layers.push(layer);
+  }
+  return { layers, versions: [{ scopeType: 'policy_source', scopeKey: `${source.repository}@${snapshot.ref}`, policyId: snapshot.sha, version: snapshot.pull }] };
 }
 
 /** The plugin root holds `.claude-plugin/plugin.json`; src/ and dist/ sit at different depths below it. */
@@ -1510,6 +1570,39 @@ function readTeamReviewers(identity: Record<string, unknown> | null, result: Loa
   result.teamReviewers = [...new Set(raw as string[])];
 }
 
+const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9._-]+$/;
+const MAINTAINER = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
+
+/**
+ * The team policy repository (docs/adr/0049). Like `runners:` it says who
+ * decides what the review is held to, so a pull request's own configuration
+ * cannot name it: it is read from the base commit, --config or the Action's
+ * input, and anywhere else ignored with a warning.
+ */
+function readPolicySource(identity: Record<string, unknown> | null, result: LoadedConfig, trusted: boolean): void {
+  const repository = identity?.['policy_source'];
+  const ref = identity?.['policy_ref'];
+  const maintainers = identity?.['policy_maintainers'];
+  if (repository === undefined && ref === undefined && maintainers === undefined) return;
+  if (!trusted) {
+    result.warnings.push('identity.policy_source is read only from a trusted configuration (the base commit, --config or the Action input); ignoring it here.');
+    return;
+  }
+  if (typeof repository !== 'string' || !REPOSITORY.test(repository)) {
+    result.warnings.push('identity.policy_source must be owner/repo; ignoring the policy repository.');
+    return;
+  }
+  if (ref !== undefined && (typeof ref !== 'string' || !/^[A-Za-z0-9._/-]{1,200}$/.test(ref) || ref.includes('..'))) {
+    result.warnings.push('identity.policy_ref must be a branch, tag or commit; ignoring the policy repository.');
+    return;
+  }
+  if (!Array.isArray(maintainers) || maintainers.length === 0 || !maintainers.every((entry) => typeof entry === 'string' && MAINTAINER.test(entry))) {
+    result.warnings.push('identity.policy_maintainers must list logins or org/team slugs; ignoring the policy repository, as nobody could approve it.');
+    return;
+  }
+  result.policySource = { repository, ref: typeof ref === 'string' ? ref : null, maintainers: [...new Set(maintainers as string[])] };
+}
+
 /**
  * `REVIEW_VOICE_CONFIG`, when it is an absolute path, else the repository's
  * own. `watch` sets it for the review it starts in a clone, so the clone's
@@ -1532,9 +1625,10 @@ export function configFileSource(repositoryRoot: string, warnings: string[] = []
 /**
  * Reads a parsed config document into `result`. Split from `loadConfig` so a
  * test can see every key it reads (issue 318). `honourRunners` is whether
- * the file the document came from has an operator source.
+ * the file the document came from has an operator source;
+ * `honourPolicySource` whether it is trusted configuration at all (docs/adr/0049).
  */
-export function readConfigDocument(value: unknown, repositoryRoot: string, result: LoadedConfig, honourRunners: boolean): void {
+export function readConfigDocument(value: unknown, repositoryRoot: string, result: LoadedConfig, honourRunners: boolean, honourPolicySource = false): void {
   const doc = section(value, '', result.warnings);
   if (doc === null) return;
   const identity = section(doc['identity'], 'identity', result.warnings);
@@ -1543,6 +1637,7 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
   }
   readReviewers(identity, result);
   readTeamReviewers(identity, result);
+  readPolicySource(identity, result, honourPolicySource);
   const repositories = section(doc['repositories'], 'repositories', result.warnings);
   for (const entry of asStringArray(repositories?.['include'])) {
     const problem = allowlistEntryProblem(entry);
@@ -1785,6 +1880,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     ownerReviewer: null,
     reviewers: [],
     teamReviewers: [],
+    policySource: null,
     postingEnabled: false,
     ciGateChecks: [],
     ciRules: {},
@@ -1831,7 +1927,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
   const configPath = chosen.path;
   if (existsSync(configPath)) {
     try {
-      readConfigDocument(parseYaml(readFileSync(configPath, 'utf8')), repositoryRoot, result, OPERATOR_SOURCES.includes(chosen.source));
+      readConfigDocument(parseYaml(readFileSync(configPath, 'utf8')), repositoryRoot, result, OPERATOR_SOURCES.includes(chosen.source), TRUSTED_SOURCES.includes(chosen.source));
     } catch (error) {
       // A read that stops partway may have turned posting on without reaching the
       // verdict and review rules that cap it, so a half-read document posts nothing.
@@ -1843,7 +1939,10 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
   // Broadest to narrowest, so `context` reads in the order the layers narrow:
   // the baseline, then the owner's approved policies, then the repository's own
   // config, which was pushed first and is therefore still last.
-  const approved = db === undefined ? null : approvedPolicyLayers(db, result.warnings);
+  // In team mode the policy repository's merged policies stand where the owner's
+  // locally approved ones would: approval there is a maintainer's review (docs/adr/0049).
+  const approved =
+    db === undefined ? null : result.policySource === null ? approvedPolicyLayers(db, result.warnings) : policySourceLayers(result.policySource, result.warnings);
   if (approved !== null) {
     result.layers.unshift(...approved.layers);
     result.activePolicyVersions = approved.versions;

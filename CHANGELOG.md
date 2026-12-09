@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A team policy repository: `identity.policy_source` (`owner/repo`), with
+  `policy_ref` and `policy_maintainers`, read only from trusted configuration
+  (the base commit, `--config`, `REVIEW_VOICE_CONFIG` or the Action input).
+  `policy fetch`, run by the review driver and the slash command, reads its
+  `policies/` and `lenses/` at the resolved commit, and takes it only when a
+  maintainer approved the merged pull request that introduced it; otherwise
+  the last approved commit stays. Its policies layer where locally approved
+  ones did, its lenses join the repository's own (the repository's lens wins
+  on an id clash), and the run records the commit. Exempt categories stay
+  unsuppressible. `policy export <id> --pr --confirm` opens a `calibrate`
+  proposal as one pull request there through the writer, and in team mode
+  `policy approve` and `rollback` refuse (#594, ADR 0049, amending 0006 and
+  0008).
 - `queue.rank` ranks what a pass would review by risk instead of age: one read
   of each entry's file list with patches gives a score from production lines,
   decision points, sensitive paths, removed controls and age, weighted by

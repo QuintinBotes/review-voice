@@ -29,6 +29,7 @@ import { modelForFinding, type RequestedMode, type StagePlan } from './plan.ts';
 import * as prompts from './prompts.ts';
 import { STAGES, type StageId } from './stages.ts';
 import { CONFIG_PATH, resolveTrustedConfig, shortRef, type ConfigSource } from './config.ts';
+import { loadConfig } from '../policy/load.ts';
 import { SAFE_GIT, addHeadWorktree, removeHeadWorktree } from './worktree.ts';
 import { terminalSafeDeep } from '../terminal.ts';
 import { GIT_READ_TIMEOUT_MS, boundedGit } from '../git-exec.ts';
@@ -1687,6 +1688,7 @@ export async function runReview(options: ReviewOptions, deps: ReviewDeps): Promi
     run.dir = resolve(options.out === null ? runDirectory(options, run.head) : options.out);
     mkdirSync(run.dir, { recursive: true });
     await resolveConfig(run);
+    await fetchTeamPolicies(run);
     if (options.post && options.pullNumber !== null) await startClaim(run);
     for (const stage of STAGES) {
       if (run.done) break;
@@ -1746,6 +1748,24 @@ export async function runReview(options: ReviewOptions, deps: ReviewDeps): Promi
   });
   // A path on this machine that a caller reads the run's files from, so it is the one the files are at.
   return { ...report, runDir };
+}
+
+/**
+ * Brings the team policy repository to its last approved commit before any
+ * stage reads policies or lenses (docs/adr/0049). Only with
+ * identity.policy_source in the run's trusted configuration; a refused or
+ * failed fetch is a note, and the last approved commit stays in use.
+ */
+async function fetchTeamPolicies(run: Run): Promise<void> {
+  let source: ReturnType<typeof loadConfig>['policySource'] = null;
+  try {
+    source = loadConfig(process.cwd()).policySource;
+  } catch {
+    return;
+  }
+  if (source === null) return;
+  const result = await cli(run, ['policy', 'fetch']);
+  if (result.code !== 0) run.notes.push(`team policies not updated: ${firstLines(result.stderr)}`);
 }
 
 /**

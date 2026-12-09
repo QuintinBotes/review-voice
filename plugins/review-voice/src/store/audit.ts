@@ -36,6 +36,7 @@ export type AuditAction =
   | 'review_post_labels_failed'
   // The escalation's owners requested as reviewers after a sent review under writes.request_reviewers_enabled (docs/adr/0012).
   | 'review_post_reviewers_requested'
+  | 'policy_export_pr_opened'
   | 'review_post_reviewers_failed'
   // An unchanged scope whose owner approval stands: nothing was posted (docs/adr/0028).
   | 'review_carried'

@@ -17,6 +17,15 @@ identity:
   # team_reviewers:
   #   - your-github-login
   #   - teammate-login
+  # Optional, team mode (docs/adr/0049). A repository holding policies/ and
+  # lenses/ that every reviewer's run applies, at its last commit whose merged
+  # pull request one of policy_maintainers approved. Read only from trusted
+  # configuration (the base commit, --config, an absolute REVIEW_VOICE_CONFIG or
+  # the Action input); a pull request's own config naming it is ignored. Quote
+  # a commit sha. In team mode `policy export <id> --pr` replaces `policy approve`.
+  # policy_source: your-org/review-policies
+  # policy_ref: main                 # default: the default branch's head
+  # policy_maintainers: [your-org/policy-maintainers, a-maintainer-login]
 
 repositories:
   # Review Voice never scans every

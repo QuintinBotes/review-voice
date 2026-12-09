@@ -58,7 +58,7 @@ valuable bug report, not an embarrassment.
 Prompt injection is an open research problem. These defences reduce risk
 substantially; they do not eliminate it.
 
-### Five writes, behind guards
+### Six writes, behind guards
 
 The GitHub client that reads review history sends REST requests only as GET.
 Its one POST is a GraphQL read of review-thread state: only a document that is
@@ -96,8 +96,21 @@ the full head, the status, the conclusion (`neutral` or `cancelled`) and every
 field, and updates only a run by its id
 ([ADR 0048](docs/adr/0048-claims-through-the-check-run-and-pooled-outcomes.md)).
 GitHub creates check runs only for a GitHub App's token with `checks: write`;
-with any other token the claim is refused and the review goes on. It never
-merges, dismisses reviews, resolves threads or sets a commit status.
+with any other token the claim is refused and the review goes on. The sixth
+is `RV policy export <id> --pr --confirm`, with the same switch on and
+`identity.policy_source` read from trusted configuration: in the policy
+repository only, it creates one branch named `review-voice/policy-<id>`
+(`{ ref, sha }`), writes one `policies/<name>.yaml` file on that branch
+(`{ message, content, branch, sha? }`) and opens one pull request from it
+(`{ title, head, base, body }`), each payload checked exactly and audited
+([ADR 0049](docs/adr/0049-a-team-policy-repository-approved-by-maintainers.md)).
+It never merges, dismisses reviews, resolves threads or sets a commit status.
+
+A team policy repository is read, never trusted by name: a fetched commit is
+used only when the merged pull request that introduced it has an approving
+review from `identity.policy_maintainers`, and its suppressions can never
+reach the exempt categories (security, authorization, authentication, data
+integrity, trust boundary).
 
 ### Static analysis commands are opt-in
 
