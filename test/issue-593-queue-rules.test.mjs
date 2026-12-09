@@ -230,7 +230,7 @@ test('watch: a waiting pull request is printed, never recorded, and reviewed on 
     };
 
     assert.equal(await pass(), 0, err.join('\n'));
-    assert.match(out.join('\n'), new RegExp(`acme/web#7: wait \\(for ${BOT.replace(/[[\]]/g, '\\$&')}\\)`));
+    assert.ok(out.join('\n').includes(`acme/web#7: wait (for ${BOT})`), out.join('\n'));
     assert.match(out.join('\n'), /1 entry: 1 waiting;/);
     assert.equal(reviewCalls.length, 0);
     assert.deepEqual(heads(), [], 'a waiting head is not remembered as done');
