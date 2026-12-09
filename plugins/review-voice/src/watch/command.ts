@@ -283,6 +283,12 @@ async function runPass(options: PassOptions, json: boolean): Promise<boolean> {
         counts.set('waiting', (counts.get('waiting') ?? 0) + 1);
         continue;
       }
+      // A claimed head writes no row: a teammate's claim may lapse or be cancelled, and the next pass reads it again (docs/adr/0048).
+      if (entry.action.kind === 'claimed') {
+        lines.push(terminalSafeDeep(`${summary} (claimed-by ${entry.action.login})`));
+        counts.set('claimed', (counts.get('claimed') ?? 0) + 1);
+        continue;
+      }
       // A detail quotes the review child's stderr or a check run's name, either of which the pull request can choose.
       const outcome = terminalSafeDeep(await handle(options, client, db, entry));
       if (outcome.row === null) {
@@ -351,8 +357,9 @@ async function handle(options: PassOptions, client: GitHubClient, db: Database, 
         // else for it. Kept so no other caller can record one as handled.
         return { row: null, detail: 'report-only' };
       case 'wait':
-        // Unreachable for the same reason: a waiting head is never recorded as handled.
-        return { row: null, detail: 'waiting' };
+      case 'claimed':
+        // Unreachable for the same reason: a waiting or claimed head is never recorded as handled.
+        return { row: null, detail: entry.action.kind === 'wait' ? 'waiting' : 'claimed' };
       case 'skip':
         return {
           row: {

@@ -533,6 +533,9 @@ test('--post sends the verdict once posting is enabled, and the JSON report keep
   assert.equal(report.reviewUrl, `https://github.com/${REPO}/pull/${PR}#pullrequestreview-9`);
   assert.equal(github.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/reviews')).length, 1);
   assert.match(readFileSync(join(report.runDir, 'commands.log'), 'utf8'), /\$ review-voice post .* --recheck-thread/, 'the thread re-check is on by default');
+  // #594: the head is claimed before the review and the same check run is completed after it (docs/adr/0048).
+  const writes = github.calls.filter((call) => call.method !== 'GET' && call.path !== '/graphql').map((call) => `${call.method} ${call.path}`);
+  assert.deepEqual(writes, [`POST /repos/${REPO}/check-runs`, `POST /repos/${REPO}/pulls/${PR}/reviews`, `PATCH /repos/${REPO}/check-runs/9`]);
 
   // A watcher and the Action parse these names.
   for (const key of ['runId', 'head', 'scope', 'plan', 'findings', 'held', 'verdict', 'posted', 'carried', 'reviewUrl', 'costUsd', 'seconds', 'stages']) {
@@ -870,6 +873,7 @@ test('issue 507: --post with posting off at the base config reviews, posts nothi
   assert.equal(report.posted, false);
   assert.equal(github.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/reviews')).length, 0);
   assert.ok(report.notes.some((note) => /not posted: writes\.github_posting_enabled is false/.test(note)), JSON.stringify(report.notes));
+  assert.ok(!github.calls.some((call) => call.path.endsWith('/check-runs') && call.method !== 'GET'), 'no claim with posting off (#594)');
 });
 
 test('exit 8 from post, a point raised on the thread during the run, surfaces as exit 8', async (t) => {

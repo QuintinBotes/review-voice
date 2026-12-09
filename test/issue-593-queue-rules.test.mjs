@@ -166,8 +166,8 @@ test('wait_for_reviews_from: waiting names the login, waited-out after the limit
     assert.equal(lines[0], `WAITING acme/web#1 1111111 @alice [requested] (for ${BOT})`);
     assert.equal(lines[1], 'REVIEW acme/web#2 2222222 @alice [requested] (waited-out)');
     assert.equal(lines[2], 'REVIEW acme/web#3 3333333 @alice [requested]');
-    // The head commit is read only for a pull request still waiting.
-    assert.ok(!impl.calls.some((call) => call.includes(`/commits/${h3}`)));
+    // The head commit is read only for a pull request still waiting (its claim check runs are read, docs/adr/0048).
+    assert.ok(!impl.calls.some((call) => call.endsWith(`/commits/${h3}`)));
     // A waiting entry is not a review, so it takes no max_per_pass slot.
     const capped = await queue(impl, db, config({ sources: ['requested'], maxPerPass: 1, waitForReviewsFrom: { logins: [BOT], maxWaitMinutes: 90 } }));
     assert.deepEqual(summary(capped), ['wait acme/web#1', 'review:waited-out acme/web#2', 'wait acme/web#4', 'wait acme/web#7']);

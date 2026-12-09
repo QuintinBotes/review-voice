@@ -123,3 +123,13 @@ without their blocks the queue is unchanged.
   any other queue read does.
 
 No write is added.
+
+## Amendment 2026-12-09 - claims (#594, [0048](0048-claims-through-the-check-run-and-pooled-outcomes.md))
+
+An entry the queue would review reads the `review-voice` check runs at its
+head, one request each. Another login's run in progress inside
+`queue.claim_ttl_minutes` (default 60), or completed other than cancelled, makes
+it `claimed`, listed `CLAIMED claimed-by <login>` and not reviewed; `queue
+--include-claimed` lists it as `review` with that note. The watcher records no
+row for a claimed entry. A failed read is no claim and is noted on the entry.
+The queue still writes nothing; the claim is written by `review --pr --post`.

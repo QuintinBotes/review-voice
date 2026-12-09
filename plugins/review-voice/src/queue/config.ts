@@ -67,6 +67,10 @@ export interface QueueConfig {
   teams: string[];
   maxPerPass: number;
   followUpDays: number;
+  /** A teammate's `review-voice` check run still in progress after this many minutes is no claim (docs/adr/0048); absent, DEFAULT_CLAIM_TTL_MINUTES. */
+  claimTtlMinutes?: number;
+  /** `queue --include-claimed`: list a claimed pull request as REVIEW, with the claim as its note (docs/adr/0048). */
+  includeClaimed?: boolean;
   skip: QueueSkipConfig;
   /** The relevance check (docs/adr/0038); absent means off. */
   relevance?: RelevanceConfig;
@@ -79,6 +83,7 @@ export interface QueueConfig {
 }
 
 export const DEFAULT_MAX_WAIT_MINUTES = 90;
+export const DEFAULT_CLAIM_TTL_MINUTES = 60;
 
 export const DEFAULT_MIN_OWNED_SHARE = 0.2;
 export const DEFAULT_DISCOVER_UPDATED_WITHIN_HOURS = 24;

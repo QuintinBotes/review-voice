@@ -10,7 +10,9 @@ import { buildConsentPlan } from '../consent/plan.ts';
 import { resolveSyncWindow } from '../sync/window.ts';
 import { beginSyncRun, finishSyncRun, lastSync } from '../sync/state.ts';
 import { loadWatermarks, saveWatermarks, type Watermark } from '../sync/watermark.ts';
-import { numericFlag, flag } from './shared.ts';
+import { numericFlag, flag, githubClient } from './shared.ts';
+import { recoverPostedReviews } from '../store/recover.ts';
+import { checkOutcomes } from '../store/outcomes.ts';
 
 /**
  * The allowlist entries a command reads by name. An `owner/*` pattern is
@@ -71,6 +73,7 @@ export async function syncCommand(argv: string[]): Promise<number> {
   }
   const repositories = namedRepositories(config.allowlist, 'sync');
   if (repositories.length === 0) return 2;
+  if (argv.includes('--team')) return teamSync(argv, config, repositories);
   if (config.ownerReviewer === null) {
     console.error('No owner reviewer configured. Run /review-voice:init first.');
     return 2;
@@ -189,6 +192,37 @@ export async function syncCommand(argv: string[]): Promise<number> {
         2,
       ),
     );
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * `sync --team` (docs/adr/0048): every login in `identity.team_reviewers` is
+ * recovered as `outcomes --recover` recovers the Action's (docs/adr/0042), its
+ * posted reviews recorded here as runs, and then every run's outcome is
+ * checked, so precedent and precision pool the team's reviews. Reads GitHub;
+ * writes only the local store. A review already named by a sent row is skipped.
+ */
+async function teamSync(argv: string[], config: ReturnType<typeof loadConfig>, repositories: string[]): Promise<number> {
+  if (config.teamReviewers.length === 0) {
+    console.error('sync --team needs identity.team_reviewers: the logins whose reviews to pool.');
+    return 2;
+  }
+  const window = resolveSyncWindow({ quick: false, target: null, since: flag(argv, '--since') ?? '30d' });
+  if ('error' in window) {
+    console.error(window.error);
+    return 2;
+  }
+  const since = window.updatedSince!;
+  const client = githubClient(repositories);
+  const db = openDatabase();
+  try {
+    const recovered = await recoverPostedReviews({ db, client, allowlist: repositories, since, logins: config.teamReviewers });
+    const outcomes = await checkOutcomes({ db, client, allowlist: repositories, since, ownerReviewer: config.ownerReviewer, reviewers: config.reviewers });
+    for (const warning of [...recovered.warnings, ...outcomes.warnings]) console.error(warning);
+    console.log(JSON.stringify({ team: config.teamReviewers, since, recovered: recovered.recovered, outcomes: outcomes.outcomes.length }, null, 2));
     return 0;
   } finally {
     db.close();

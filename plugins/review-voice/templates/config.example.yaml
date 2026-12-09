@@ -11,6 +11,12 @@ identity:
   # reviewers:
   #   - your-github-login
   #   - teammate-login
+  # Optional. Logins whose posted Review Voice reviews, and their outcomes,
+  # `sync --team` records in this store, so precedent and precision are the
+  # team's (docs/adr/0048). Not a list of logins: ignored with a warning.
+  # team_reviewers:
+  #   - your-github-login
+  #   - teammate-login
 
 repositories:
   # Review Voice never scans every
@@ -377,6 +383,9 @@ queue:
   teams: []                          # example: [your-org/your-team]
   max_per_pass: 20                   # REVIEW entries per pass; the rest are not reached
   follow_up_days: 30                 # how far back a recorded run counts for a follow-up
+  # A teammate's review-voice check run claims a head (docs/adr/0048); one still
+  # in progress after this many minutes is ignored. queue --include-claimed lists claimed ones.
+  claim_ttl_minutes: 60
   skip:
     authors: []                      # never review these logins
     author_patterns: ['\[bot\]$', '-bot$', '^renovate', '^dependabot']  # Bot accounts are skipped by type too

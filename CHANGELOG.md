@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A team sees who is reviewing what, and pools what it learns.
+  `review --pr --post`, with posting on, claims the head with a `review-voice`
+  check run in progress, titled with the reviewer's login, and completes it
+  when the review ends. `queue` reads it at each head it would review and lists
+  another login's live claim as `CLAIMED claimed-by <login>`, skipped unless
+  `--include-claimed`; a claim in progress longer than
+  `queue.claim_ttl_minutes` (default 60) or a cancelled one is ignored, and a
+  failed read is no claim. Creating a check run needs a GitHub App's token
+  with `checks: write`; with another token the claim is a note and the review
+  goes on. `sync --team` records the posted reviews of every login in
+  `identity.team_reviewers` and their outcomes in the local store, as
+  `outcomes --recover` does for the Action's, so `evaluate` shows the same
+  precision on every teammate's machine (#594, docs/adr/0048).
 - The queue can wait for another reviewer, such as a review bot:
   `queue.wait_for_reviews_from` lists a pull request with no review from a
   listed login at its head as `WAITING` with the login named, until

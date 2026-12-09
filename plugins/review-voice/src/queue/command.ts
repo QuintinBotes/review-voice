@@ -21,6 +21,7 @@ const LABEL: Record<QueueEntry['action']['kind'], string> = {
   skip: 'SKIP',
   surface: 'SURFACE',
   wait: 'WAITING',
+  claimed: 'CLAIMED',
 };
 
 function line(entry: QueueEntry): string {
@@ -31,6 +32,8 @@ function line(entry: QueueEntry): string {
         ? ` (${entry.action.signals.map((signal) => signal.detail).join('; ')})`
         : entry.action.kind === 'wait'
           ? ` (for ${entry.action.logins.join(', ')})`
+          : entry.action.kind === 'claimed'
+            ? ` (claimed-by ${entry.action.login})`
           : entry.action.kind === 'review' && entry.action.note !== undefined
             ? ` (${entry.action.note})`
             : '';
@@ -101,7 +104,7 @@ export function renderSettled(heads: WatchHead[]): string {
 }
 
 /**
- * `review-voice queue [--json] [--source <s>]... [--max <n>] [--settled] [--report]`. Read-only.
+ * `review-voice queue [--json] [--source <s>]... [--max <n>] [--settled] [--report] [--include-claimed]`. Read-only.
  * Exit 0, or 2 on a bad invocation or an empty allowlist.
  */
 export async function queueCommand(argv: string[], deps: QueueCommandDeps): Promise<number> {
@@ -159,6 +162,7 @@ export async function queueCommand(argv: string[], deps: QueueCommandDeps): Prom
         ? [...new Set(sources)]
         : [...new Set<QueueSource>([...config.queue.sources, ...(config.queue.teams.length > 0 ? ['team' as const] : [])])],
     maxPerPass: max ?? config.queue.maxPerPass,
+    includeClaimed: argv.includes('--include-claimed'),
   };
   if (sources.includes('team') && queue.teams.length === 0) {
     deps.err('--source team needs queue.teams in the config.');

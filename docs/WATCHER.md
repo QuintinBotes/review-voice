@@ -158,6 +158,7 @@ as it does today, except that `review` and `watch` exist.
 identity:
   owner_reviewer: your-github-login
   reviewers: [your-github-login, a-teammate-login]            # ADR 0030: pooled history for a team voice
+  team_reviewers: [your-github-login, a-teammate-login]       # ADR 0048: sync --team pools their posted reviews and outcomes
 
 repositories:
   include: [acme/api, acme/web, acme-labs/*]   # ADR 0026: globs allowed
@@ -203,6 +204,7 @@ queue:                               # ADR 0026
   sources: [requested, assigned, follow-up, dismissed]
   teams: [acme/platform]             # adds team-review-requested
   max_per_pass: 20
+  claim_ttl_minutes: 60              # ADR 0048; a teammate's claim in progress longer than this is ignored
   skip:
     authors: [carol]                 # never review these authors
     author_patterns: ['\[bot\]$', '-bot$', '^renovate', '^dependabot']
@@ -288,10 +290,17 @@ The stage graph, in order. A stage the plan turns off is recorded as skipped.
 | 12 | `record`, then `verdict` | CLI | stop |
 | 13 | `post`, only with `--post` and posting enabled | CLI | per `post` exit codes |
 
+With `--post` and posting enabled, the review also claims its head before
+stage 1 (ADR 0048): `claim` creates a `review-voice` check run in progress,
+titled `claimed by <login>`, and the review completes it when it ends,
+`neutral` once a run was recorded and `cancelled` otherwise. A claim GitHub
+refuses (a token that is not a GitHub App's cannot create a check run) is a
+note, and the review goes on.
+
 ### `queue`
 
 ```
-review-voice queue [--json] [--source S]... [--max N] [--settled] [--report]
+review-voice queue [--json] [--source S]... [--max N] [--settled] [--report] [--include-claimed]
 ```
 
 Lists `QueueEntry` rows, oldest first, one per line (or a JSON array). It reads
@@ -308,6 +317,15 @@ listed login, or a member of a listed team, reviewed at its head in one of its
 ownership spread: per repository, how many team-requested entries have an
 owned share (from `queue.relevance`) below 0.50, how many have none it could
 tell, and how many it did not measure (#593).
+
+An entry the pass would review reads the `review-voice` check runs at its head,
+one request each (ADR 0048). Another login's run in progress that started inside
+`queue.claim_ttl_minutes` (default 60), or one completed other than
+`cancelled`, makes it `CLAIMED` with `claimed-by <login>`: not reviewed, no
+`max_per_pass` slot, and no watcher row, so the next pass reads it again. Your
+own run is no claim, and a run at an older head is not read. `--include-claimed`
+lists a claimed entry as `REVIEW` noted `claimed-by <login>`. A failed read is
+no claim: the entry is `REVIEW` noted `claims not read`, and the pass goes on.
 
 ### `watch`
 
@@ -421,6 +439,13 @@ does not fail the pass. Every read is a GET inside the allowlist; nothing is
 written to GitHub. `docs/EVALUATION.md` documents the figure `evaluate`
 derives from the rows.
 
+`sync --team` (ADR 0048) pools a team's reviews: every login in
+`identity.team_reviewers` is recovered as `outcomes --recover` recovers the
+Action's (ADR 0042), each posted Review Voice review on an allowlisted pull
+request updated inside `--since` (default 30d) recorded here as a run, and then
+every run's outcome is checked. Two stores fed the same pull requests then show
+the same precision in `evaluate`. No server is involved.
+
 ## Verdict policy
 
 ADR 0028 makes seven verdict behaviours configurable. The defaults keep today's
@@ -500,9 +525,10 @@ The threat model's boundaries do not move.
 - **Search is a read outside one repository.** ADR 0026 allows exactly one
   search endpoint, and every result is filtered against the allowlist before
   anything else reads it.
-- **The writer has two paths, both checked in code.** It creates a review, or
-  replies under one of this tool's own inline comments (ADR 0035), and refuses
-  every other method and path before the network. `watch` and the Action reach
+- **The writer's paths are all checked in code.** It creates a review, replies
+  under one of this tool's own inline comments (ADR 0035), or creates and
+  completes its own `review-voice` claim check run (ADR 0048), and refuses
+  every other method, path and field before the network. `watch` and the Action reach
   it only through `post`, with its idempotency key, head re-read and CI guards.
   Neither replies, since only `reply --confirm` sends the reply.
 - **The Action** runs on `pull_request`, never `pull_request_target` with a

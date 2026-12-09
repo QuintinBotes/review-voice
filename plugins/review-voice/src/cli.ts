@@ -67,6 +67,7 @@ import { threadCommand } from './cli/thread.ts';
 import { symbolsCommand } from './cli/symbols.ts';
 import { planCommand, lanesCommand } from './cli/plan.ts';
 import { verdictCommand, postCommand } from './cli/verdict.ts';
+import { claimCommand } from './cli/claim.ts';
 import { consentPlanCommand, syncCommand } from './cli/sync.ts';
 import { outcomesCommand } from './cli/outcomes.ts';
 import { replyCommand } from './cli/reply.ts';
@@ -235,6 +236,9 @@ async function dispatch(argv: string[]): Promise<number> {
 
     case 'post':
       return await postCommand(argv.slice(1));
+
+    case 'claim':
+      return await claimCommand(argv.slice(1));
 
     case 'record-post':
       return recordPostCommand(argv.slice(1));

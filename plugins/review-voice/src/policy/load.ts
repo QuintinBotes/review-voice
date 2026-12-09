@@ -71,6 +71,11 @@ export interface LoadedConfig {
    * `[ownerReviewer]` and behaves as before.
    */
   reviewers: string[];
+  /**
+   * `identity.team_reviewers`: the logins whose posted Review Voice reviews
+   * `sync --team` records here with their outcomes (docs/adr/0048). Empty is off.
+   */
+  teamReviewers: string[];
   /** Necessary for posting but nowhere near sufficient; see publish/gate.ts. */
   postingEnabled: boolean;
   /**
@@ -194,7 +199,7 @@ function positiveInt(value: unknown): number | undefined {
  */
 export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   '': ['identity', 'repositories', 'review', 'ci', 'verdict', 'static_evidence', 'reproduction', 'runners', 'verification', 'queue', 'watch', 'retention', 'outcomes', 'evaluate', 'writes'],
-  identity: ['owner_reviewer', 'reviewers'],
+  identity: ['owner_reviewer', 'reviewers', 'team_reviewers'],
   repositories: ['include'],
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
@@ -228,7 +233,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   'runners.gemini': ['command', 'timeout_seconds', 'label', 'env_passthrough'],
   'runners.use': ['challenge', 'agent_authored_challenge'],
   verification: ['enabled', 'command', 'runner', 'family', 'name', 'timeout_seconds', 'drop_threshold', 'env_passthrough'],
-  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'skip', 'relevance', 'wait_for_reviews_from'],
+  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'claim_ttl_minutes', 'skip', 'relevance', 'wait_for_reviews_from'],
   'queue.wait_for_reviews_from': ['logins', 'max_wait_minutes'],
   'queue.skip': ['authors', 'assigned_to', 'author_patterns', 'allow_bots_when_requested', 'drafts', 'approved_at_head_by', 'reviewed_at_head_by'],
   'queue.skip.approved_at_head_by': ['logins', 'sources'],
@@ -867,6 +872,8 @@ function readQueue(block: Record<string, unknown> | null, result: LoadedConfig):
   }
   queue.maxPerPass = wholeAboveZero('max_per_pass') ?? queue.maxPerPass;
   queue.followUpDays = wholeAboveZero('follow_up_days') ?? queue.followUpDays;
+  const claimTtl = wholeAboveZero('claim_ttl_minutes');
+  if (claimTtl !== undefined) queue.claimTtlMinutes = claimTtl;
 
   readQueueRelevance(block['relevance'], queue, result);
 
@@ -1348,6 +1355,17 @@ function readReviewers(identity: Record<string, unknown> | null, result: LoadedC
   result.reviewers = listed;
 }
 
+/** `identity.team_reviewers` (docs/adr/0048): a list of logins, or a warning and none. */
+function readTeamReviewers(identity: Record<string, unknown> | null, result: LoadedConfig): void {
+  const raw = identity?.['team_reviewers'];
+  if (raw === undefined) return;
+  if (!Array.isArray(raw) || !raw.every((entry) => typeof entry === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(entry))) {
+    result.warnings.push('identity.team_reviewers must be a list of GitHub logins; ignoring it.');
+    return;
+  }
+  result.teamReviewers = [...new Set(raw as string[])];
+}
+
 /**
  * `REVIEW_VOICE_CONFIG`, when it is an absolute path, else the repository's
  * own. `watch` sets it for the review it starts in a clone, so the clone's
@@ -1380,6 +1398,7 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     result.ownerReviewer = identity['owner_reviewer'];
   }
   readReviewers(identity, result);
+  readTeamReviewers(identity, result);
   const repositories = section(doc['repositories'], 'repositories', result.warnings);
   for (const entry of asStringArray(repositories?.['include'])) {
     const problem = allowlistEntryProblem(entry);
@@ -1611,6 +1630,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
   const result: LoadedConfig = {
     ownerReviewer: null,
     reviewers: [],
+    teamReviewers: [],
     postingEnabled: false,
     ciGateChecks: [],
     ciRules: {},

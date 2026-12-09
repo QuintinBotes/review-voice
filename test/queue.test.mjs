@@ -58,6 +58,8 @@ function fakeGitHub({ search = {}, pulls = {}, reviews = {}, login = ME } = {}) 
       const pull = pulls[`${pullMatch[1]}#${pullMatch[2]}`];
       return pull === undefined ? new Response('not found', { status: 404 }) : json(pull);
     }
+    // The claim read at each head the queue would review (docs/adr/0048): nobody has claimed one here.
+    if (parsed.pathname.endsWith('/check-runs')) return json({ total_count: 0, check_runs: [] });
     return new Response('not found', { status: 404 });
   };
   impl.calls = calls;
