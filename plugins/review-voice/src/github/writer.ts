@@ -79,6 +79,27 @@ const CHECK_RUN_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([
 /** The claim check run's name; `queue` reads only runs of this name. */
 export const CLAIM_CHECK_NAME = 'review-voice';
 
+/**
+ * The claim's fallback when GitHub refuses the check run (a personal or OAuth
+ * token): a `review-voice:claimed-by:<login>` label, added through the labels
+ * path and removed when the review ends (docs/adr/0048). The removal may
+ * delete only a label of exactly that form, nothing else.
+ */
+export const CLAIM_LABEL_PREFIX = 'review-voice:claimed-by:';
+const LABEL_LOGIN = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})';
+const CLAIM_LABEL = new RegExp(`^${CLAIM_LABEL_PREFIX}(${LABEL_LOGIN})$`, 'i');
+const CLAIM_LABEL_PATH = new RegExp(
+  `^/repos/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)/([A-Za-z0-9._-]+)/issues/([1-9][0-9]*)/labels/${encodeURIComponent(CLAIM_LABEL_PREFIX)}${LABEL_LOGIN}$`,
+);
+
+/** The claim label for `login`. */
+export const claimLabel = (login: string): string => `${CLAIM_LABEL_PREFIX}${login}`;
+
+/** The login a claim label names, or null for any other label. */
+export function claimLabelLogin(name: string): string | null {
+  return CLAIM_LABEL.exec(name)?.[1] ?? null;
+}
+
 /** How a claim ends: `neutral` once a review was recorded, `cancelled` when it stopped before one, which is no claim. */
 export type ClaimConclusion = 'neutral' | 'cancelled';
 
@@ -120,15 +141,16 @@ const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  * Kept apart from `GitHubClient` on purpose. That client still refuses every
  * non-GET request, and its test still says so; widening it would have turned
  * one permitted write into a general capability that every reader holds. This
- * class can make exactly nine requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`,
+ * class can make exactly ten requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`,
  * `POST /repos/{owner}/{repo}/pulls/{n}/comments/{id}/replies`, only under
  * `writes.labels_enabled`, `POST /repos/{owner}/{repo}/issues/{n}/labels`,
  * only under `writes.request_reviewers_enabled`,
  * `POST /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`, and the claim's
  * `POST /repos/{owner}/{repo}/check-runs` and `PATCH .../check-runs/{id}`, and
  * for a policy export `POST .../git/refs`, `PUT .../contents/policies/<name>.yaml`
- * and `POST .../pulls`, and checks that in code before anything reaches the
- * network.
+ * and `POST .../pulls`, and the claim label's removal,
+ * `DELETE .../issues/{n}/labels/review-voice:claimed-by:<login>`, and checks
+ * that in code before anything reaches the network.
  *
  * It never retries. A review or a reply is not idempotent, so a retry after a timeout
  * is how one review becomes two; the caller's audit log is what decides
@@ -224,6 +246,14 @@ export class ReviewWriter {
     });
   }
 
+  /** Removes this tool's own claim label for `login` from the pull request: a DELETE with no body. */
+  async removeClaimLabel(repository: string, pullNumber: number, login: string): Promise<void> {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused a claim label removal on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    await this.request('DELETE', `/repos/${repository}/issues/${pullNumber}/labels/${encodeURIComponent(claimLabel(login))}`, undefined);
+  }
+
   /** Creates the export's branch at `sha` of the policy repository: exactly `{ ref, sha }` (docs/adr/0049). */
   async createPolicyBranch(repository: string, branch: string, sha: string): Promise<void> {
     await this.request('POST', `/repos/${repository}/git/refs`, { ref: `refs/heads/${branch}`, sha });
@@ -242,17 +272,19 @@ export class ReviewWriter {
   }
 
   /**
-   * Every request goes through here, and here admits three methods and nine paths.
+   * Every request goes through here, and here admits four methods and ten paths.
    * Public so the refusal can be tested directly rather than inferred.
    */
   async request(method: string, path: string, body: unknown): Promise<unknown> {
     const writes =
-      'Review Voice writes a review, a reply to its own comment, opted-in labels, opted-in reviewer requests, its own claim check run and a policy export';
-    if (method !== 'POST' && method !== 'PATCH' && method !== 'PUT') {
+      'Review Voice writes a review, a reply to its own comment, opted-in labels, opted-in reviewer requests, its own claim check run or label and a policy export';
+    if (method !== 'POST' && method !== 'PATCH' && method !== 'PUT' && method !== 'DELETE') {
       throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
     }
     const match =
-      method === 'PATCH'
+      method === 'DELETE'
+        ? CLAIM_LABEL_PATH.exec(path)
+        : method === 'PATCH'
         ? CHECK_RUN_PATH.exec(path)
         : method === 'PUT'
           ? POLICY_FILE_PATH.exec(path)
@@ -266,6 +298,7 @@ export class ReviewWriter {
     if (match === null) {
       throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
     }
+    if (method === 'DELETE' && body !== undefined) throw new WriteViolation('Refused a claim label removal with a body.');
     if (REPLY_PATH.test(path)) assertReplyBody(body);
     if (LABELS_PATH.test(path)) assertLabelsBody(body);
     if (REVIEWERS_PATH.test(path)) assertReviewersBody(body);
@@ -279,7 +312,7 @@ export class ReviewWriter {
     }
 
     const response = await this.doFetch(`${this.baseUrl}${path}`, {
-      ...(method === 'PATCH' ? { method: 'PATCH' } : method === 'PUT' ? { method: 'PUT' } : { method: 'POST' }),
+      ...(method === 'DELETE' ? { method: 'DELETE' } : method === 'PATCH' ? { method: 'PATCH' } : method === 'PUT' ? { method: 'PUT' } : { method: 'POST' }),
       redirect: 'manual',
       headers: {
         accept: 'application/vnd.github+json',
@@ -288,7 +321,7 @@ export class ReviewWriter {
         'x-github-api-version': '2022-11-28',
         'user-agent': 'review-voice',
       },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
 
     if (!response.ok) {

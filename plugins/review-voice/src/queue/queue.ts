@@ -1,6 +1,6 @@
 import type { GitHubClient, SearchSource } from '../github/client.ts';
 import type { Database } from '../store/db.ts';
-import { CLAIM_CHECK_NAME, claimLogin } from '../github/writer.ts';
+import { CLAIM_CHECK_NAME, claimLabelLogin, claimLogin } from '../github/writer.ts';
 import { DEFAULT_CLAIM_TTL_MINUTES, type QueueConfig, type QueueSource, type ReviewedAtHeadBy } from './config.ts';
 import { rankEntry, type EntryRisk, type LensCache, type RankContext } from './rank.ts';
 import { checkRelevance, type RelevancePull, type RelevanceSignal } from './relevance.ts';
@@ -305,10 +305,10 @@ async function classify(deps: PassDeps, candidate: Candidate): Promise<QueueEntr
       // (clock skew aside) is treated as unreadable, or it would wait for ever.
       const waited = deps.now.getTime() - Date.parse(commit?.commit?.committer?.date ?? '');
       if (waited >= -5 * 60_000 && waited < wait.maxWaitMinutes * 60_000) return entry({ kind: 'wait', logins: wait.logins });
-      return ranked(deps, pull, await claimed(deps, candidate.repository, head, entry, ['waited-out']));
+      return ranked(deps, pull, await claimed(deps, candidate.repository, candidate.pull, pull, head, entry, ['waited-out']));
     }
   }
-  return ranked(deps, pull, await claimed(deps, candidate.repository, head, entry, []));
+  return ranked(deps, pull, await claimed(deps, candidate.repository, candidate.pull, pull, head, entry, []));
 }
 
 /** A review entry with its risk when `queue.rank` is on (#593 part c); every other entry as it is. */
@@ -334,43 +334,77 @@ interface RawCheckRun {
   output?: { title?: string | null } | null;
 }
 
+interface RawTimelineEvent {
+  event?: string;
+  created_at?: string;
+  label?: { name?: string } | null;
+}
+
 /**
- * The entry for a pull request this pass would review, unless another login's
- * `review-voice` check run claims its head (docs/adr/0048): one in progress
- * that started inside `claim_ttl_minutes`, or one completed other than
- * cancelled. One read per such entry, and a failed read is no claim, so it
- * can only lead to a review.
+ * The entry for a pull request this pass would review, unless another login
+ * claims it (docs/adr/0048). Its `review-voice` check run at the head claims
+ * it when in progress and started inside `claim_ttl_minutes`, or completed
+ * other than cancelled. Failing that, a `review-voice:claimed-by:<login>`
+ * label, the claim of a token that may not create check runs, claims it when
+ * the issue timeline says it was added inside the TTL; the timeline is read
+ * only for a pull request that carries such a label. A failed read is no
+ * claim, with a note, so it can only lead to a review.
  */
 async function claimed(
   deps: PassDeps,
   repository: string,
+  number: number,
+  pull: RawPull,
   head: string,
   entry: (action: QueueAction) => QueueEntry,
   notes: string[],
 ): Promise<QueueEntry> {
   const review = (): QueueEntry => entry(notes.length === 0 ? { kind: 'review' } : { kind: 'review', note: notes.join('; ') });
-  let runs: RawCheckRun[];
+  const claim = (login: string): QueueEntry => {
+    if (!deps.config.includeClaimed) return entry({ kind: 'claimed', login });
+    notes.push(`claimed-by ${login}`);
+    return review();
+  };
+  const ttl = (deps.config.claimTtlMinutes ?? DEFAULT_CLAIM_TTL_MINUTES) * 60_000;
   try {
     const { data } = await deps.client.get<{ check_runs?: RawCheckRun[] }>(
       `/repos/${repository}/commits/${head}/check-runs?check_name=${CLAIM_CHECK_NAME}&filter=all&per_page=100`,
     );
-    runs = data.check_runs ?? [];
+    for (const run of data.check_runs ?? []) {
+      const login = run.name === CLAIM_CHECK_NAME ? claimLogin(run.output?.title ?? '') : null;
+      if (login === null || lower(login) === lower(deps.me)) continue;
+      const live =
+        run.status === 'completed'
+          ? run.conclusion !== 'cancelled'
+          : deps.now.getTime() - Date.parse(run.started_at ?? '') < ttl;
+      if (live) return claim(login);
+    }
   } catch {
     notes.push('claims not read');
+  }
+
+  const labelled = (pull.labels ?? [])
+    .map((label) => label?.name)
+    .filter((name): name is string => typeof name === 'string')
+    .filter((name) => {
+      const login = claimLabelLogin(name);
+      return login !== null && lower(login) !== lower(deps.me);
+    });
+  if (labelled.length === 0) return review();
+  // A label carries no time: when it was added comes from the timeline.
+  let events: RawTimelineEvent[];
+  try {
+    events = await deps.client.paginate<RawTimelineEvent>(`/repos/${repository}/issues/${number}/timeline?per_page=100`, 1000);
+  } catch {
+    notes.push('claim labels not read');
     return review();
   }
-  const ttl = (deps.config.claimTtlMinutes ?? DEFAULT_CLAIM_TTL_MINUTES) * 60_000;
-  for (const run of runs) {
-    const login = run.name === CLAIM_CHECK_NAME ? claimLogin(run.output?.title ?? '') : null;
-    if (login === null || lower(login) === lower(deps.me)) continue;
-    const live =
-      run.status === 'completed'
-        ? run.conclusion !== 'cancelled'
-        : deps.now.getTime() - Date.parse(run.started_at ?? '') < ttl;
-    if (!live) continue;
-    if (!deps.config.includeClaimed) return entry({ kind: 'claimed', login });
-    notes.push(`claimed-by ${login}`);
-    return review();
+  for (const name of labelled) {
+    const added = events
+      .filter((event) => event.event === 'labeled' && lower(event.label?.name ?? '') === lower(name))
+      .map((event) => Date.parse(event.created_at ?? ''))
+      .filter((time) => Number.isFinite(time));
+    if (added.length > 0 && deps.now.getTime() - Math.max(...added) < ttl) return claim(claimLabelLogin(name)!);
   }
   return review();
 }

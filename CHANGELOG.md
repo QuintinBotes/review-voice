@@ -96,8 +96,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--include-claimed`; a claim in progress longer than
   `queue.claim_ttl_minutes` (default 60) or a cancelled one is ignored, and a
   failed read is no claim. Creating a check run needs a GitHub App's token
-  with `checks: write`; with another token the claim is a note and the review
-  goes on. `sync --team` records the posted reviews of every login in
+  with `checks: write`; when GitHub refuses it (a personal or OAuth token), the
+  claim is a `review-voice:claimed-by:<login>` label instead, removed when the
+  review ends, and `queue` times it from the issue timeline's `labeled` event
+  against the same TTL. `sync --team` records the posted reviews of every login in
   `identity.team_reviewers` and their outcomes in the local store, as
   `outcomes --recover` does for the Action's, so `evaluate` shows the same
   precision on every teammate's machine (#594, docs/adr/0048).

@@ -349,6 +349,12 @@ one request each (ADR 0048). Another login's run in progress that started inside
 own run is no claim, and a run at an older head is not read. `--include-claimed`
 lists a claimed entry as `REVIEW` noted `claimed-by <login>`. A failed read is
 no claim: the entry is `REVIEW` noted `claims not read`, and the pass goes on.
+A reviewer whose token may not create check runs claims with the label
+`review-voice:claimed-by:<login>` instead, removed when the review ends. Such a
+label of another login is a claim the same way when the issue timeline says it
+was added inside `queue.claim_ttl_minutes`; the timeline is read only for an
+entry with that label, and a failed read is no claim, noted `claim labels not
+read`.
 
 With `queue.rank`, each `REVIEW` entry reads its file list with patches once
 (one paginated request, at most 300 files) and the pass orders them by a risk

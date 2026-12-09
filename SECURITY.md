@@ -96,7 +96,11 @@ the full head, the status, the conclusion (`neutral` or `cancelled`) and every
 field, and updates only a run by its id
 ([ADR 0048](docs/adr/0048-claims-through-the-check-run-and-pooled-outcomes.md)).
 GitHub creates check runs only for a GitHub App's token with `checks: write`;
-with any other token the claim is refused and the review goes on. The sixth
+when it refuses one (403 or 404), the claim is instead the label
+`review-voice:claimed-by:<login>`, added through the labels path with exactly
+`{ labels }`, and removed when the review ends with a DELETE the writer admits
+only on `/repos/{o}/{r}/issues/{n}/labels/review-voice:claimed-by:<login>`, with
+no body, so no other label can be removed. The sixth
 is `RV policy export <id> --pr --confirm`, with the same switch on and
 `identity.policy_source` read from trusted configuration: in the policy
 repository only, it creates one branch named `review-voice/policy-<id>`

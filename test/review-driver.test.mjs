@@ -518,6 +518,46 @@ for (const enabled of [true, false]) {
   });
 }
 
+test('#594: with a token that may not create check runs, the review claims with a label and removes it when it ends', async (t) => {
+  const repo = repository(t, { 'src/app.ts': APP_HEAD }, { '.review-voice/config.yaml': 'writes:\n  github_posting_enabled: true\n' });
+  const fakeDir = fakes(t, {
+    'diff-analyst': [{ candidates: [CANDIDATE] }],
+    'evidence-verifier': [{ verifications: [VERIFIED] }],
+    challenger: [{ verdicts: [confirmed] }],
+    'concise-editor': [{ text: '[minor] `src/app.ts:3` - The total multiplies by qty, which is undefined for items created before qty existed.' }],
+  });
+  const base = fakeGitHub(repo);
+  const bodies = [];
+  const github = async (url, init = {}) => {
+    const path = new URL(String(url)).pathname;
+    const method = init.method ?? 'GET';
+    if (method === 'POST' && path.endsWith('/check-runs')) {
+      base.calls.push({ method, path });
+      return json({ message: 'Resource not accessible by personal access token' }, 403);
+    }
+    if (method === 'POST' && path.endsWith('/labels')) bodies.push(JSON.parse(init.body));
+    if (method === 'DELETE') {
+      base.calls.push({ method, path });
+      bodies.push(init.body);
+      return new Response(null, { status: 204 });
+    }
+    return base(url, init);
+  };
+  github.calls = base.calls;
+  const { report } = await review(t, repo, fakeDir, github, { post: true });
+  assert.equal(report.exitCode, 0, `${report.error} ${JSON.stringify(report.notes)}`);
+  assert.equal(report.posted, true);
+  const writes = base.calls.filter((call) => call.method !== 'GET' && call.path !== '/graphql').map((call) => `${call.method} ${call.path}`);
+  assert.deepEqual(writes, [
+    `POST /repos/${REPO}/check-runs`,
+    `POST /repos/${REPO}/issues/${PR}/labels`,
+    `POST /repos/${REPO}/pulls/${PR}/reviews`,
+    `DELETE /repos/${REPO}/issues/${PR}/labels/review-voice%3Aclaimed-by%3Ayour-github-login`,
+  ]);
+  assert.deepEqual(bodies, [{ labels: ['review-voice:claimed-by:your-github-login'] }, undefined]);
+  assert.ok(!report.notes.some((note) => /claim not/.test(note)), JSON.stringify(report.notes));
+});
+
 test('--post sends the verdict once posting is enabled, and the JSON report keeps its shape', async (t) => {
   const repo = repository(t, { 'src/app.ts': APP_HEAD }, { '.review-voice/config.yaml': 'writes:\n  github_posting_enabled: true\n' });
   const fakeDir = fakes(t, {

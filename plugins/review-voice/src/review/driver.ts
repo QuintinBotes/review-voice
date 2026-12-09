@@ -175,8 +175,8 @@ class Stop extends Error {
 interface Run {
   options: ReviewOptions;
   deps: ReviewDeps;
-  /** This review's `review-voice` claim check run, once `claim` created one (docs/adr/0048). */
-  claim?: { id: number; login: string };
+  /** This review's `review-voice` claim check run, or its claim label when the check run was refused (docs/adr/0048). */
+  claim?: { id: number; login: string } | { label: string; login: string };
   started: number;
   dir: string;
   head: string;
@@ -1944,18 +1944,21 @@ async function startClaim(run: Run): Promise<void> {
   const output = parsed(result.stdout);
   if (output['status'] === 'claimed' && typeof output['id'] === 'number' && typeof output['login'] === 'string') {
     run.claim = { id: output['id'], login: output['login'] };
+  } else if (output['status'] === 'claimed' && typeof output['label'] === 'string' && typeof output['login'] === 'string') {
+    run.claim = { label: output['label'], login: output['login'] };
   } else if (result.code !== 0) {
     run.notes.push(`claim not recorded: ${firstLines(result.stderr)}`);
   }
 }
 
-/** Completes the claim: `neutral` once a run was recorded, `cancelled` (no claim) when the review stopped before one. */
+/** Completes the claim: `neutral` once a run was recorded, `cancelled` (no claim) when the review stopped before one; a claim label is removed either way. */
 async function endClaim(run: Run): Promise<void> {
   if (run.claim === undefined) return;
-  const { id, login } = run.claim;
+  const claim = run.claim;
   const conclusion = run.runId === null ? 'cancelled' : 'neutral';
   try {
-    const argv = ['claim', '--repository', run.options.repository, '--pr', String(run.options.pullNumber), '--end', String(id), '--login', login, '--conclusion', conclusion];
+    const target = 'label' in claim ? ['--end-label'] : ['--end', String(claim.id), '--conclusion', conclusion];
+    const argv = ['claim', '--repository', run.options.repository, '--pr', String(run.options.pullNumber), ...target, '--login', claim.login];
     const result = await cli(run, argv);
     if (result.code !== 0) run.notes.push(`claim not completed: ${firstLines(result.stderr)}`);
   } catch (error) {

@@ -20334,6 +20334,16 @@ var LABEL_MAX_LENGTH = 50;
 var CHECK_RUNS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/check-runs$/;
 var CHECK_RUN_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/check-runs\/([1-9][0-9]*)$/;
 var CLAIM_CHECK_NAME = "review-voice";
+var CLAIM_LABEL_PREFIX = "review-voice:claimed-by:";
+var LABEL_LOGIN = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
+var CLAIM_LABEL = new RegExp(`^${CLAIM_LABEL_PREFIX}(${LABEL_LOGIN})$`, "i");
+var CLAIM_LABEL_PATH = new RegExp(
+  `^/repos/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)/([A-Za-z0-9._-]+)/issues/([1-9][0-9]*)/labels/${encodeURIComponent(CLAIM_LABEL_PREFIX)}${LABEL_LOGIN}$`
+);
+var claimLabel = (login) => `${CLAIM_LABEL_PREFIX}${login}`;
+function claimLabelLogin(name) {
+  return CLAIM_LABEL.exec(name)?.[1] ?? null;
+}
 var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
 var claimTitle = (login) => `claimed by ${login}`;
 function claimLogin(title) {
@@ -20421,6 +20431,13 @@ var ReviewWriter = class {
       output: { title: claimTitle(login), summary: summary2 }
     });
   }
+  /** Removes this tool's own claim label for `login` from the pull request: a DELETE with no body. */
+  async removeClaimLabel(repository, pullNumber, login) {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused a claim label removal on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    await this.request("DELETE", `/repos/${repository}/issues/${pullNumber}/labels/${encodeURIComponent(claimLabel(login))}`, void 0);
+  }
   /** Creates the export's branch at `sha` of the policy repository: exactly `{ ref, sha }` (docs/adr/0049). */
   async createPolicyBranch(repository, branch, sha2) {
     await this.request("POST", `/repos/${repository}/git/refs`, { ref: `refs/heads/${branch}`, sha: sha2 });
@@ -20436,18 +20453,19 @@ var ReviewWriter = class {
     return { number: typeof record3["number"] === "number" ? record3["number"] : null, url: typeof record3["html_url"] === "string" ? record3["html_url"] : null };
   }
   /**
-   * Every request goes through here, and here admits three methods and nine paths.
+   * Every request goes through here, and here admits four methods and ten paths.
    * Public so the refusal can be tested directly rather than inferred.
    */
   async request(method, path, body) {
-    const writes = "Review Voice writes a review, a reply to its own comment, opted-in labels, opted-in reviewer requests, its own claim check run and a policy export";
-    if (method !== "POST" && method !== "PATCH" && method !== "PUT") {
+    const writes = "Review Voice writes a review, a reply to its own comment, opted-in labels, opted-in reviewer requests, its own claim check run or label and a policy export";
+    if (method !== "POST" && method !== "PATCH" && method !== "PUT" && method !== "DELETE") {
       throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
     }
-    const match = method === "PATCH" ? CHECK_RUN_PATH.exec(path) : method === "PUT" ? POLICY_FILE_PATH.exec(path) : REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path) ?? REVIEWERS_PATH.exec(path) ?? CHECK_RUNS_PATH.exec(path) ?? BRANCH_PATH.exec(path) ?? PULLS_PATH.exec(path);
+    const match = method === "DELETE" ? CLAIM_LABEL_PATH.exec(path) : method === "PATCH" ? CHECK_RUN_PATH.exec(path) : method === "PUT" ? POLICY_FILE_PATH.exec(path) : REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path) ?? REVIEWERS_PATH.exec(path) ?? CHECK_RUNS_PATH.exec(path) ?? BRANCH_PATH.exec(path) ?? PULLS_PATH.exec(path);
     if (match === null) {
       throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
     }
+    if (method === "DELETE" && body !== void 0) throw new WriteViolation("Refused a claim label removal with a body.");
     if (REPLY_PATH.test(path)) assertReplyBody(body);
     if (LABELS_PATH.test(path)) assertLabelsBody(body);
     if (REVIEWERS_PATH.test(path)) assertReviewersBody(body);
@@ -20460,7 +20478,7 @@ var ReviewWriter = class {
       throw new NotAllowlisted(`${repository} is not a repository this writer may post to.`);
     }
     const response = await this.doFetch(`${this.baseUrl}${path}`, {
-      ...method === "PATCH" ? { method: "PATCH" } : method === "PUT" ? { method: "PUT" } : { method: "POST" },
+      ...method === "DELETE" ? { method: "DELETE" } : method === "PATCH" ? { method: "PATCH" } : method === "PUT" ? { method: "PUT" } : { method: "POST" },
       redirect: "manual",
       headers: {
         accept: "application/vnd.github+json",
@@ -20469,7 +20487,7 @@ var ReviewWriter = class {
         "x-github-api-version": "2022-11-28",
         "user-agent": "review-voice"
       },
-      body: JSON.stringify(body)
+      ...body === void 0 ? {} : { body: JSON.stringify(body) }
     });
     if (!response.ok) {
       throw new GitHubError(
@@ -21271,10 +21289,10 @@ async function classify2(deps, candidate) {
       const commit = await client.get(`/repos/${candidate.repository}/commits/${head}`).then(({ data }) => data, () => null);
       const waited = deps.now.getTime() - Date.parse(commit?.commit?.committer?.date ?? "");
       if (waited >= -5 * 6e4 && waited < wait.maxWaitMinutes * 6e4) return entry({ kind: "wait", logins: wait.logins });
-      return ranked(deps, pull, await claimed(deps, candidate.repository, head, entry, ["waited-out"]));
+      return ranked(deps, pull, await claimed(deps, candidate.repository, candidate.pull, pull, head, entry, ["waited-out"]));
     }
   }
-  return ranked(deps, pull, await claimed(deps, candidate.repository, head, entry, []));
+  return ranked(deps, pull, await claimed(deps, candidate.repository, candidate.pull, pull, head, entry, []));
 }
 async function ranked(deps, pull, entry) {
   const weights = deps.config.rank?.weights;
@@ -21289,27 +21307,42 @@ async function ranked(deps, pull, entry) {
   );
   return { ...entry, risk };
 }
-async function claimed(deps, repository, head, entry, notes) {
+async function claimed(deps, repository, number, pull, head, entry, notes) {
   const review2 = () => entry(notes.length === 0 ? { kind: "review" } : { kind: "review", note: notes.join("; ") });
-  let runs;
+  const claim = (login) => {
+    if (!deps.config.includeClaimed) return entry({ kind: "claimed", login });
+    notes.push(`claimed-by ${login}`);
+    return review2();
+  };
+  const ttl = (deps.config.claimTtlMinutes ?? DEFAULT_CLAIM_TTL_MINUTES) * 6e4;
   try {
     const { data } = await deps.client.get(
       `/repos/${repository}/commits/${head}/check-runs?check_name=${CLAIM_CHECK_NAME}&filter=all&per_page=100`
     );
-    runs = data.check_runs ?? [];
+    for (const run of data.check_runs ?? []) {
+      const login = run.name === CLAIM_CHECK_NAME ? claimLogin(run.output?.title ?? "") : null;
+      if (login === null || lower3(login) === lower3(deps.me)) continue;
+      const live2 = run.status === "completed" ? run.conclusion !== "cancelled" : deps.now.getTime() - Date.parse(run.started_at ?? "") < ttl;
+      if (live2) return claim(login);
+    }
   } catch {
     notes.push("claims not read");
+  }
+  const labelled = (pull.labels ?? []).map((label3) => label3?.name).filter((name) => typeof name === "string").filter((name) => {
+    const login = claimLabelLogin(name);
+    return login !== null && lower3(login) !== lower3(deps.me);
+  });
+  if (labelled.length === 0) return review2();
+  let events;
+  try {
+    events = await deps.client.paginate(`/repos/${repository}/issues/${number}/timeline?per_page=100`, 1e3);
+  } catch {
+    notes.push("claim labels not read");
     return review2();
   }
-  const ttl = (deps.config.claimTtlMinutes ?? DEFAULT_CLAIM_TTL_MINUTES) * 6e4;
-  for (const run of runs) {
-    const login = run.name === CLAIM_CHECK_NAME ? claimLogin(run.output?.title ?? "") : null;
-    if (login === null || lower3(login) === lower3(deps.me)) continue;
-    const live2 = run.status === "completed" ? run.conclusion !== "cancelled" : deps.now.getTime() - Date.parse(run.started_at ?? "") < ttl;
-    if (!live2) continue;
-    if (!deps.config.includeClaimed) return entry({ kind: "claimed", login });
-    notes.push(`claimed-by ${login}`);
-    return review2();
+  for (const name of labelled) {
+    const added = events.filter((event) => event.event === "labeled" && lower3(event.label?.name ?? "") === lower3(name)).map((event) => Date.parse(event.created_at ?? "")).filter((time) => Number.isFinite(time));
+    if (added.length > 0 && deps.now.getTime() - Math.max(...added) < ttl) return claim(claimLabelLogin(name));
   }
   return review2();
 }
@@ -24503,13 +24536,15 @@ var COMMAND_HELP = {
       "  --head <sha>           Create a review-voice check run in progress at this head, titled",
       '                         "claimed by <login>" with the authenticated login',
       "  --end <id>             Complete that check run instead, keeping the login in its title",
-      "  --login <login>        The login the run was created for (with --end)",
+      "  --end-label            Remove the review-voice:claimed-by:<login> label instead (with --login)",
+      "  --login <login>        The login the run or label was created for (with --end or --end-label)",
       "  --conclusion <c>       neutral once a review was recorded, cancelled when it stopped before",
       "                         one; a cancelled claim claims nothing",
       "Reads: nothing on stdin; the authenticated login (GET /user) and writes.github_posting_enabled.",
       "Writes: JSON on stdout ({status: claimed|skipped|completed}). WRITES the check run to GitHub; with",
       "  posting off, or no readable login, it writes nothing and says skipped. A check run needs a token",
-      "  GitHub lets create one: a GitHub App's, with checks: write.",
+      "  GitHub lets create one: a GitHub App's, with checks: write. When GitHub refuses it (403 or 404),",
+      "  the claim is the label review-voice:claimed-by:<login> instead ({status: claimed, label}).",
       "Exit codes: 0 claimed, completed or skipped, 1 GitHub refused the write, 2 bad invocation."
     )
   },
@@ -28912,16 +28947,19 @@ async function startClaim(run) {
   const output = parsed(result.stdout);
   if (output["status"] === "claimed" && typeof output["id"] === "number" && typeof output["login"] === "string") {
     run.claim = { id: output["id"], login: output["login"] };
+  } else if (output["status"] === "claimed" && typeof output["label"] === "string" && typeof output["login"] === "string") {
+    run.claim = { label: output["label"], login: output["login"] };
   } else if (result.code !== 0) {
     run.notes.push(`claim not recorded: ${firstLines(result.stderr)}`);
   }
 }
 async function endClaim(run) {
   if (run.claim === void 0) return;
-  const { id, login } = run.claim;
+  const claim = run.claim;
   const conclusion = run.runId === null ? "cancelled" : "neutral";
   try {
-    const argv = ["claim", "--repository", run.options.repository, "--pr", String(run.options.pullNumber), "--end", String(id), "--login", login, "--conclusion", conclusion];
+    const target = "label" in claim ? ["--end-label"] : ["--end", String(claim.id), "--conclusion", conclusion];
+    const argv = ["claim", "--repository", run.options.repository, "--pr", String(run.options.pullNumber), ...target, "--login", claim.login];
     const result = await cli(run, argv);
     if (result.code !== 0) run.notes.push(`claim not completed: ${firstLines(result.stderr)}`);
   } catch (error) {
@@ -37064,16 +37102,27 @@ async function claimCommand(argv) {
   const head = flag2(argv, "--head");
   const conclusion = flag2(argv, "--conclusion");
   const login = flag2(argv, "--login");
+  const endLabel = argv.includes("--end-label");
   if (repository === null || !/^[^/\s]+\/[^/\s]+$/.test(repository) || !Number.isInteger(pullNumber) || pullNumber < 1) {
     console.error("claim needs --repository <owner/repo> and --pr <number>.");
     return 2;
   }
-  if (end === null ? head === null || !SHA5.test(head) : !/^[1-9][0-9]*$/.test(end) || login === null || conclusion !== "neutral" && conclusion !== "cancelled") {
-    console.error("claim needs --head <sha> to start, or --end <id> --login <login> --conclusion neutral|cancelled to complete.");
+  const bad = endLabel ? login === null || end !== null : end === null ? head === null || !SHA5.test(head) : !/^[1-9][0-9]*$/.test(end) || login === null || conclusion !== "neutral" && conclusion !== "cancelled";
+  if (bad) {
+    console.error("claim needs --head <sha> to start, --end <id> --login <login> --conclusion neutral|cancelled to complete, or --end-label --login <login> to remove a claim label.");
     return 2;
   }
   const writer = new ReviewWriter({ allowlist: [repository], ...inProcessState()?.fetchImpl === void 0 ? {} : { fetchImpl: inProcessState().fetchImpl } });
   try {
+    if (endLabel) {
+      try {
+        await writer.removeClaimLabel(repository, pullNumber, login);
+      } catch (error) {
+        if (!(error instanceof GitHubError && error.status === 404)) throw error;
+      }
+      console.log(JSON.stringify({ status: "completed", label: claimLabel(login) }));
+      return 0;
+    }
     if (end !== null) {
       const summary2 = conclusion === "neutral" ? `Review Voice reviewed #${pullNumber} at this head.` : `The review of #${pullNumber} stopped before it was recorded.`;
       await writer.endClaim(repository, Number(end), login, conclusion, summary2);
@@ -37089,7 +37138,15 @@ async function claimCommand(argv) {
       console.log(JSON.stringify({ status: "skipped", reason: "the authenticated GitHub login could not be read" }));
       return 0;
     }
-    const id = await writer.startClaim(repository, head, viewer, `Review Voice is reviewing #${pullNumber} at this head for ${viewer}.`);
+    let id;
+    try {
+      id = await writer.startClaim(repository, head, viewer, `Review Voice is reviewing #${pullNumber} at this head for ${viewer}.`);
+    } catch (error) {
+      if (!(error instanceof GitHubError && (error.status === 403 || error.status === 404))) throw error;
+      await writer.addLabels(repository, pullNumber, [claimLabel(viewer)]);
+      console.log(JSON.stringify({ status: "claimed", label: claimLabel(viewer), login: viewer }));
+      return 0;
+    }
     console.log(JSON.stringify({ status: "claimed", id, login: viewer }));
     return 0;
   } catch (error) {

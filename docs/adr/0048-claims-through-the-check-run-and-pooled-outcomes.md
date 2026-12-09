@@ -1,6 +1,6 @@
 # 0048 - Claims through the check run, and pooled outcomes
 
-**Status:** Accepted · **Date:** 2026-12-09
+**Status:** Accepted, amended 2026-12-09 (a claim label when the check run is refused) · **Date:** 2026-12-09
 **Amends:** [0010](0010-review-verdict-posting.md) and
 [0035](0035-one-bounded-reply-per-own-finding.md) - the writer gains a third
 and fourth checked request, the claim check run;
@@ -53,6 +53,25 @@ server is added to share them.
   holds them back. Runs at an older head are not read: a push ends a claim. A
   failed read is no claim, and the entry is `REVIEW` noted `claims not read`,
   so a failure can only lead to a review, never abort the pass.
+- **The label fallback** (amended 2026-12-09, the owner's answer to #594's
+  open question). When GitHub refuses the check run with 403 or 404, as it
+  does for a personal or OAuth token, `claim` adds the label
+  `review-voice:claimed-by:<login>` to the pull request instead, through the
+  writer's existing label path with exactly `{ labels }`, still only with
+  posting on. When the review ends, recorded or not, the label is removed with
+  `DELETE /repos/{o}/{r}/issues/{n}/labels/review-voice:claimed-by:<login>`, no
+  body; the writer admits a DELETE on that path only, for a label of exactly
+  that form, so it can remove no other label. One already gone is no error.
+  The check run stays the first choice: it is tied to a head, and its title
+  carries the login without a write to the pull request itself.
+- **Reading a label claim.** A label carries no time, so `queue` reads the
+  issue timeline (`GET .../issues/{n}/timeline`) only for an entry that
+  carries a `review-voice:claimed-by:` label of another login, and only after
+  no check run claimed it. The latest `labeled` event of that label inside
+  `queue.claim_ttl_minutes` makes it a claim, shown and handled as a check-run
+  claim is. Past the TTL, by the authenticated login, or with no `labeled`
+  event, it claims nothing. A failed timeline read is no claim, noted
+  `claim labels not read`.
 
 **`sync --team` pools the team's reviews and their outcomes.**
 
@@ -79,8 +98,13 @@ server is added to share them.
 - Creating a check run needs a token GitHub allows to: a GitHub App's
   installation or user token with `checks: write`. A classic or fine-grained
   personal access token, and `gh`'s OAuth token, are refused, and the claim is
-  then a note on every review. The read works with any token that can read the
-  repository. This is the first open question of #594, left to the owner.
+  then the label, which needs write access to the pull request's labels. The
+  read works with any token that can read the repository.
+- A label claim is not tied to a head: a push does not end it, the end of the
+  review or the TTL does. A review killed before it ends leaves the label,
+  which lapses after `queue.claim_ttl_minutes` and can be removed by hand.
+  Anyone who can label the pull request can write one; like a check run
+  claim, it only keeps a pull request out of a queue.
 - A claim's login is the text of a title, and anyone who can create a check
   run on the repository can write one. It only ever keeps a pull request out
   of a queue, which `--include-claimed` undoes; it never posts or approves.
@@ -91,8 +115,9 @@ server is added to share them.
 
 ## Rejected
 
-- **A pull request label as the claim.** Any token with write access can set
-  one, but a label is not tied to a head, so a push would not end it, and it
-  needs `issues: write` beside the review write.
+- **A pull request label as the only claim.** Any token with write access can
+  set one, but a label is not tied to a head, so a push would not end it, and
+  it needs `issues: write` beside the review write. It is kept as the fallback
+  for a token that may not create check runs.
 - **A shared store or server for outcomes.** Exact, but it is a service to run
   and secure. GitHub already has every review and reply.
