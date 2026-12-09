@@ -14491,8 +14491,9 @@ function normaliseHeld(entry) {
     mapped = { verdict: "refuted", source: "score", reason: str2(e["rejectedBecause"]) };
   }
   if (mapped === null) return entry;
+  const repeatOf = mapped.verdict === "repeat" ? { repeatOf: { author: e["author"], path: e["commentPath"] ?? null, line: Number.isInteger(e["commentLine"]) ? e["commentLine"] : null } } : {};
   const { author: _a, commentPath: _cp, commentLine: _cl, reason: _r, gate: _g, finalScore: _f, technicalConfidence: _t, threshold: _th, confidenceSource: _c, verified: _v, rejectedBecause: _rb, claim, ...rest } = e;
-  return { ...rest, ...mapped, ...typeof claim === "string" && claim.length > 0 ? { text: claim } : {} };
+  return { ...rest, ...mapped, ...repeatOf, ...typeof claim === "string" && claim.length > 0 ? { text: claim } : {} };
 }
 function heldProblem(entry) {
   if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return "not an object";
@@ -14506,6 +14507,10 @@ function heldProblem(entry) {
   }
   for (const key2 of ["severity", "candidateId", "text"]) {
     if (e[key2] !== void 0 && typeof e[key2] !== "string") return `${key2} must be a string when present`;
+  }
+  const repeatOf = e["repeatOf"];
+  if (repeatOf !== void 0 && (typeof repeatOf !== "object" || repeatOf === null || typeof repeatOf["author"] !== "string")) {
+    return "repeatOf must be an object with an author when present";
   }
   return null;
 }
@@ -18058,9 +18063,17 @@ function sameHead(a, b) {
   const right = b.toLowerCase();
   return left === right || left.length >= 7 && right.startsWith(left) || right.length >= 7 && left.startsWith(right);
 }
+var REPEAT_REASON = /the same point as (.+)'s comment at (.+):(\d+) \(is_repeat: true\)$/;
+function repeatedBaselineComment(held, login) {
+  if (held.verdict !== "repeat") return null;
+  const parsed2 = held.repeatOf === void 0 ? REPEAT_REASON.exec(held.reason) : null;
+  const of = held.repeatOf ?? (parsed2 === null ? null : { author: parsed2[1], path: parsed2[2], line: Number(parsed2[3]) });
+  if (of === null || of.path === null || of.line === null || !isBaselineLogin(of.author, login)) return null;
+  return { path: of.path, line: of.line };
+}
 async function checkOutcomes(options) {
   const allowed = new Set(options.allowlist.map((name) => name.toLowerCase()));
-  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], localRuns: [], notComparable: [] };
+  const result = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], localRuns: [], heldRepeats: [], notComparable: [] };
   const byPull = /* @__PURE__ */ new Map();
   const unposted = options.unposted === true && (options.baseline ?? "") !== "";
   for (const run of sentRuns(options.db, { since: options.since, repository: options.repository, unposted })) {
@@ -18093,7 +18106,15 @@ async function checkOutcomes(options) {
         for (const id of followed2.reviewIds) own.add(id);
       }
       result.reviewerFindings.push(...await followReviewers(options, context2, runs, own));
-      if (options.baseline !== void 0) result.baselineFindings.push(...await followReviewers(options, context2, runs, own, true));
+      if (options.baseline !== void 0) {
+        result.baselineFindings.push(...await followReviewers(options, context2, runs, own, true));
+        for (const run of runs) {
+          for (const held of runDetail(options.db, run.runId)?.held ?? []) {
+            const at2 = repeatedBaselineComment(held, options.baseline);
+            if (at2 !== null) result.heldRepeats.push({ reviewRunId: run.runId, candidateId: held.candidateId ?? `${held.path}:${held.line}`, repository, pullNumber, ...at2 });
+          }
+        }
+      }
       const local = runs.filter((run) => run.local === true);
       if (local.length > 0) {
         const heads = await baselineHeads(options, context2, result.warnings);
@@ -31361,7 +31382,8 @@ function compareBaseline(input) {
   const local = /* @__PURE__ */ new Set([...input.localRuns ?? [], ...(input.localFindings ?? []).map((l) => l.reviewRunId)]);
   const all = [
     ...input.outcomes.map((o) => ({ ...o, origin: "posted" })),
-    ...(input.localFindings ?? []).map((l) => ({ ...l, origin: "local" }))
+    ...(input.localFindings ?? []).map((l) => ({ ...l, origin: "local" })),
+    ...(input.heldRepeats ?? []).map((h) => ({ ...h, origin: local.has(h.reviewRunId) ? "local" : "posted" }))
   ];
   const runs = /* @__PURE__ */ new Set([...all.map((o) => o.reviewRunId), ...input.baselineFindings.map((b) => b.reviewRunId), ...input.reviewerFindings.map((r) => r.reviewRunId)]);
   for (const run of runs) {
@@ -31374,6 +31396,12 @@ function compareBaseline(input) {
     ours.forEach((o, index) => {
       const other = matched.find(([mine]) => mine === index);
       const b = other === void 0 ? null : theirs[other[1]];
+      if ("candidateId" in o) {
+        if (b === null) return;
+        const held = { finding: o.candidateId, label: null, held: true, outcome: "unknown", strength: "weak" };
+        pairs2.push({ kind: "both", origin: o.origin, repository: o.repository, pull: o.pullNumber, run, path: o.path, line: o.line, lens: "none", review_voice: held, baseline: asBaseline(b), reviewer: null, outcome: strong(b) });
+        return;
+      }
       const rv = "label" in o ? { finding: o.findingId, label: o.label, outcome: "unknown", strength: "weak" } : { finding: o.findingId, ...followed(o) };
       pairs2.push({
         kind: b === null ? "only_review_voice" : "both",
@@ -31447,7 +31475,7 @@ function formatBaselineText(comparison) {
     ...comparison.pairs.map((pair) => {
       const outcome = pair.outcome === null ? "no strong outcome" : pair.outcome;
       const label3 = pair.review_voice?.label === void 0 ? "" : ` label ${pair.review_voice.label ?? "none"}`;
-      return `${pair.repository}#${pair.pull} ${pair.kind}${pair.origin === "local" ? " local" : ""} ${pair.path}:${pair.line} ${outcome}${label3}`;
+      return `${pair.repository}#${pair.pull} ${pair.kind}${pair.origin === "local" ? " local" : ""}${pair.review_voice?.held === true ? " held" : ""} ${pair.path}:${pair.line} ${outcome}${label3}`;
     }),
     ...comparison.not_comparable.map((entry) => `${entry.repository}#${entry.pull} not comparable: the baseline did not review ${entry.head.slice(0, 12)} (run ${entry.run})`)
   ];

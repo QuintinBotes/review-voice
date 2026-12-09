@@ -182,6 +182,8 @@ export interface HeldFinding {
   severity?: string | undefined;
   candidateId?: string | undefined;
   text?: string | undefined;
+  /** For a `repeat`: the thread comment it repeats; path and line are null for a review-body or conversation comment. */
+  repeatOf?: { author: string; path: string | null; line: number | null } | undefined;
 }
 
 export const HELD_VERDICTS: readonly HeldVerdict[] = [
@@ -255,8 +257,12 @@ export function normaliseHeld(entry: unknown): unknown {
     mapped = { verdict: 'refuted', source: 'score', reason: str(e['rejectedBecause']) };
   }
   if (mapped === null) return entry;
+  const repeatOf =
+    mapped.verdict === 'repeat'
+      ? { repeatOf: { author: e['author'] as string, path: (e['commentPath'] as string | null) ?? null, line: Number.isInteger(e['commentLine']) ? (e['commentLine'] as number) : null } }
+      : {};
   const { author: _a, commentPath: _cp, commentLine: _cl, reason: _r, gate: _g, finalScore: _f, technicalConfidence: _t, threshold: _th, confidenceSource: _c, verified: _v, rejectedBecause: _rb, claim, ...rest } = e;
-  return { ...rest, ...mapped, ...(typeof claim === 'string' && claim.length > 0 ? { text: claim } : {}) };
+  return { ...rest, ...mapped, ...repeatOf, ...(typeof claim === 'string' && claim.length > 0 ? { text: claim } : {}) };
 }
 
 /** Null when the entry is well formed, else what is wrong with it. */
@@ -272,6 +278,10 @@ export function heldProblem(entry: unknown): string | null {
   }
   for (const key of ['severity', 'candidateId', 'text'] as const) {
     if (e[key] !== undefined && typeof e[key] !== 'string') return `${key} must be a string when present`;
+  }
+  const repeatOf = e['repeatOf'] as Record<string, unknown> | null | undefined;
+  if (repeatOf !== undefined && (typeof repeatOf !== 'object' || repeatOf === null || typeof repeatOf['author'] !== 'string')) {
+    return 'repeatOf must be an object with an author when present';
   }
   return null;
 }
