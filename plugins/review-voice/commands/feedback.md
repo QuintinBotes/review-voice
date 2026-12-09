@@ -1,6 +1,6 @@
 ---
 description: Record feedback on a finding - keep, dismiss, rewrite, or never flag
-argument-hint: "<rv_NN> <keep|dismiss|rewrite|raise-severity|lower-severity|repo-specific|never-flag> [--reason <text>] [--replacement <text>]"
+argument-hint: "--quick | <rv_NN> <keep|dismiss|rewrite|raise-severity|lower-severity|repo-specific|never-flag> [--reason <text>] [--replacement <text>]"
 allowed-tools: Bash(node:*)
 ---
 
@@ -34,6 +34,17 @@ To address an older review, use `<review-run-id>:rv_NN`.
 | `repo-specific` | Valid only under this repository's conventions |
 | `never-flag` | Suppress this class of finding |
 
+## One-key labels
+
+`feedback --quick` walks the findings of the last review that carry no label
+yet and reads one key per finding: `k` keep, `d` dismiss, `r` rewrite (the next
+line is the replacement text), `s` skip. It reads stdin, so in this session do
+not run it bare. When the person answers the label line `/review-voice:review`
+prints (such as `k d s r`), take their keys in finding order and run
+`feedback <rv_NN> keep|dismiss|rewrite` for each, with `--replacement` for a
+rewrite (ask for the wording if they gave none). `s`, a missing key, or no
+answer records nothing.
+
 A finding with no response stays **unlabeled**. Silence is never a negative
 label - do not record one on the user's behalf, and do not prompt them to
-label everything.
+label everything beyond the one label line.

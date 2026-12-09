@@ -59,7 +59,7 @@ function percentile(values: number[], p: number): number | null {
   return sorted[index] ?? null;
 }
 
-function median(values: number[]): number | null {
+export function median(values: number[]): number | null {
   return percentile(values, 50);
 }
 
@@ -125,10 +125,11 @@ interface ParsedStage {
   /** Null when the stage recorded no duration: not measured, which is not zero seconds (#352). */
   seconds: number | null;
   cost: number | null;
+  tokens: number | null;
 }
 
 /** The stages of one stored `stages_json`, or null when it will not parse. */
-function parseStages(raw: string | null): ParsedStage[] | null {
+export function parseStages(raw: string | null): ParsedStage[] | null {
   if (raw === null) return [];
   let parsed: unknown;
   try {
@@ -141,10 +142,12 @@ function parseStages(raw: string | null): ParsedStage[] | null {
     const record = typeof stage === 'object' && stage !== null ? (stage as Record<string, unknown>) : {};
     const seconds = record['seconds'];
     const cost = record['costUsd'];
+    const tokens = record['tokens'];
     return {
       name: typeof record['name'] === 'string' ? record['name'] : null,
       seconds: typeof seconds === 'number' && Number.isFinite(seconds) ? seconds : null,
       cost: typeof cost === 'number' && Number.isFinite(cost) ? cost : null,
+      tokens: typeof tokens === 'number' && Number.isFinite(tokens) ? tokens : null,
     };
   });
 }

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openDatabase, openDatabaseReadOnly, StoreOutdatedError } from '../store/db.ts';
@@ -30,6 +30,7 @@ import {
   type LabelEntry,
 } from '../evaluate/calibration.ts';
 import { formatStabilityText, runStability, type StabilityVerifier } from '../evaluate/stability.ts';
+import { parsePrecisionRecord, precisionGate, precisionRecord, weeklyDigest, type PrecisionRecord } from '../evaluate/digest.ts';
 import { readAgentTools, runAgent } from '../agents/runner.ts';
 import { SCHEMAS, verifierPrompt } from '../review/prompts.ts';
 import { DEFAULT_THRESHOLDS, type Thresholds } from '../scoring/score.ts';
@@ -339,6 +340,48 @@ function labelSampleCommand(argv: string[]): number {
   }
 }
 
+/**
+ * `review-voice evaluate --gate-against <previous.json> [--current <file>]` (#599): compares
+ * owner_accepted_precision with the previous release's record and prints the current record on
+ * stdout, so it can be committed as the next release's previous result. A missing previous file
+ * leaves the gate inert. With --current the store is never opened, which is how CI runs it.
+ */
+function gateCommand(argv: string[]): number {
+  const unknown = unknownArg(argv, ['--gate-against', '--current'], []);
+  if (unknown !== null) {
+    console.error(`evaluate --gate-against: unknown argument ${unknown}.`);
+    return 2;
+  }
+  const previousFile = requiredFlag(argv, '--gate-against', 'previous record file');
+  if (previousFile === null) return 2;
+  const currentFile = flag(argv, '--current');
+  if (argv.includes('--current') && currentFile === null) {
+    console.error('--current needs a record file.');
+    return 2;
+  }
+  let previous: PrecisionRecord | null = null;
+  let current: PrecisionRecord;
+  try {
+    if (existsSync(previousFile)) previous = parsePrecisionRecord(readFileSync(previousFile, 'utf8'), previousFile);
+    if (currentFile !== null) current = parsePrecisionRecord(readFileSync(currentFile, 'utf8'), currentFile);
+    else {
+      const db = openDatabase();
+      try {
+        current = precisionRecord(db);
+      } finally {
+        db.close();
+      }
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+  const verdict = precisionGate(previous, current);
+  console.error(verdict.message);
+  console.log(JSON.stringify(current, null, 2));
+  return verdict.pass ? 0 : 1;
+}
+
 export function evaluateCommand(argv: string[]): number | Promise<number> {
   if (argv[0] === 'calibration') return calibrationCommand(argv.slice(1));
   if (argv[0] === 'label-sample') return labelSampleCommand(argv.slice(1));
@@ -346,6 +389,7 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
     console.error(`evaluate: unknown subcommand ${argv[0]}; use calibration or label-sample, or no subcommand for the metrics.`);
     return 2;
   }
+  if (argv.includes('--gate-against')) return gateCommand(argv);
   // Read before the store is opened: a bad file is a bad invocation, and
   // should not touch the data directory on the way out.
   let recall: RecallResults | null = null;
@@ -373,6 +417,21 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
       return 2;
     }
     windowDays = Number(match[1]);
+  }
+  if (argv.includes('--digest')) {
+    const unknown = unknownArg(argv, ['--since'], ['--digest']);
+    if (unknown !== null) {
+      console.error(`evaluate --digest: unknown argument ${unknown}.`);
+      return 2;
+    }
+    const db = openDatabase();
+    try {
+      // A weekly digest by default; --since widens or narrows it.
+      process.stdout.write(terminalSafe(weeklyDigest(db, { days: argv.includes('--since') ? windowDays : 7 })));
+      return 0;
+    } finally {
+      db.close();
+    }
   }
   const json = argv.includes('--json');
   const html = argv.includes('--html');

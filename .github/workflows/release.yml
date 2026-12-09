@@ -28,6 +28,26 @@ jobs:
       - name: Verify everything before publishing a tag
         run: npm run verify
 
+      - name: Owner-accepted precision has not dropped (#599)
+        # Labels live in the owner's local store, never in CI, so the release
+        # carries them as docs/evaluation/precision-<version>.json, written by
+        # `review-voice evaluate --gate-against <previous record>`. With no
+        # record for this version, or none before it, the gate is skipped. The
+        # command itself is inert below 50 labels on either side.
+        run: |
+          version="${GITHUB_REF_NAME#review-voice--v}"
+          current="docs/evaluation/precision-${version}.json"
+          if [ ! -f "$current" ]; then
+            echo "Precision gate skipped: no $current committed for this release."
+            exit 0
+          fi
+          previous="$(ls docs/evaluation/precision-*.json | sort -V | awk -v c="$current" '$0 == c { print p; exit } { p = $0 }')"
+          if [ -z "$previous" ]; then
+            echo "Precision gate skipped: no earlier precision record than $current."
+            exit 0
+          fi
+          node plugins/review-voice/dist/review-voice.mjs evaluate --gate-against "$previous" --current "$current" > /dev/null
+
       - name: Install Claude Code
         # Pinned deliberately: an unpinned global install is a mutable
         # dependency running in CI with this repository's tokens, which is the

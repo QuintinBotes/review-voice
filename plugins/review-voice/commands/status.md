@@ -7,7 +7,8 @@ allowed-tools: Bash(node:*), Read
 
 Run `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" status` and show its
 output. It reports the data directory, review runs, audit events, feedback
-totals, owner precision, and the finding ids of the last review.
+totals, owner precision, labelled and unlabelled finding counts beside the
+strong fixed and dismissed outcomes, and the finding ids of the last review.
 
 Then run `RV evaluate` and show the metrics table. Present a metric with no
 data as "not yet measurable" rather than inventing a verdict - a reviewer that

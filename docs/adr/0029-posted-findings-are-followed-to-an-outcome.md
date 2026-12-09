@@ -120,3 +120,13 @@ list and thread states it already reads, classes each against the run as
 `reviewer_findings_missed` and `online_recall`, never as a gate. A weak outcome
 counts for nothing, and the rows are not calibration evidence. Nothing is
 written to GitHub.
+
+## Amendment - 2026-12-09 (strong outcomes beside the labels, #599)
+
+`status` prints the strong `fixed` and `dismissed` outcomes, all time, on a
+line beside the count of labelled and unlabelled findings, so the gap between
+what GitHub settled and what the owner labelled is visible every day.
+`evaluate --digest` reports the same strong outcomes over its window as
+strong-outcome precision, fixed over fixed or dismissed. Both read the rows
+`posted_dismissed_rate` already reads; a weak outcome still counts for
+nothing, and a strong outcome is never written as an owner label.
