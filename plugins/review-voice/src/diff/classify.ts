@@ -74,6 +74,7 @@ const GENERATED_PATTERNS: RegExp[] = [
   /_pb2?\.py$/,
   /\.g\.(dart|cs|ts)$/,
   /\.generated\.[a-z]+$/,
+  /\.gen\.[a-z]+$/,
   /\.d\.ts$/,
   /(^|\/)\.next\//,
   /(^|\/)\.nuxt\//,
