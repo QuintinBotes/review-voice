@@ -15,7 +15,7 @@ import { DEPENDENCY_SEVERITIES, type DependencySeverity } from '../diff/dependen
 import { DEFAULT_STRUCTURE, type StructureConfig } from '../diff/structure.ts';
 import { DEFAULT_VERDICT_POLICY, POSTED_TIERS, type VerdictPolicy } from '../publish/verdict.ts';
 import { globToRegExp } from '../conventions/globs.ts';
-import { CHANGE_KINDS, MODEL_KEYS, MODES, type ChangeKind, type ModelOverrides, type RequestedMode, type Tier } from '../review/plan.ts';
+import { CHANGE_KINDS, DEFAULT_MODEL_ORDER, EFFORTS, FLOOR_KEYS, MODEL_KEYS, MODES, modelRank, type ChangeKind, type EffortOverrides, type ModelFloor, type ModelOverrides, type RequestedMode, type Tier } from '../review/plan.ts';
 import { agentExists, DIFF_LANE, LANE_SIGNALS, LANE_TIERS, type Lane, type LaneSignal } from '../review/lanes.ts';
 import { allowlistEntryProblem } from '../github/client.ts';
 import {
@@ -131,6 +131,10 @@ export interface LoadedConfig {
   structure: StructureConfig;
   /** `review.mode` and `review.models` (docs/adr/0025). */
   costMode: { mode: RequestedMode; models: ModelOverrides };
+  /** `review.efforts`, the `claude --effort` level per stage; read from any source, since the trusted `effort_floor` bounds it (docs/adr/0043). */
+  efforts: EffortOverrides;
+  /** `review.model_floor`, `review.model_order` and `review.effort_floor`, read only from a trusted source (docs/adr/0043). */
+  floor: ModelFloor;
   /** `verdict:`, `review.human_review.cap_approval` and `review.suggestions`; see docs/adr/0028 and 0033. */
   verdictPolicy: VerdictPolicy;
   /** `review.lanes` after the built-in diff lane, which is always first (docs/adr/0023). */
@@ -187,7 +191,8 @@ function positiveInt(value: unknown): number | undefined {
 /**
  * Every mapping the loader reads, by dotted path ('' is the top level, [] each
  * entry of a list), and the keys it reads there. A test checks the readers read
- * exactly these. review.models is a map of stages, checked against MODEL_KEYS.
+ * exactly these. review.models, review.efforts and review.model_floor are maps
+ * of stages, checked against MODEL_KEYS and FLOOR_KEYS.
  */
 export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   '': ['identity', 'repositories', 'review', 'ci', 'verdict', 'static_evidence', 'reproduction', 'runners', 'verification', 'queue', 'watch', 'retention', 'outcomes', 'evaluate', 'writes'],
@@ -196,7 +201,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
     'lanes', 'suggestions', 'linked_issues', 'max_findings', 'max_words_per_finding', 'max_total_words', 'first_party_paths',
-    'linked_repositories',
+    'linked_repositories', 'model_floor', 'model_order', 'effort_floor', 'efforts',
   ],
   'review.human_review': [
     'max_decision_points', 'max_hunk_decision_points', 'sensitive_paths', 'sensitive_exempt_paths', 'test_paths',
@@ -340,6 +345,19 @@ function readCostMode(review: Record<string, unknown>, result: LoadedConfig): vo
     else result.costMode.mode = known;
   }
 
+  const efforts = review['efforts'];
+  if (efforts !== undefined) {
+    const block = asRecord(efforts);
+    if (block === null) result.warnings.push('review.efforts must be a map of stage to effort level; ignoring it.');
+    for (const [key, value] of Object.entries(block ?? {})) {
+      const known = MODEL_KEYS.find((candidate) => candidate === key);
+      const level = EFFORTS.find((candidate) => candidate === value);
+      if (known === undefined) result.warnings.push(`review.efforts.${key} is not a stage (${MODEL_KEYS.join(', ')}); ignoring it.`);
+      else if (level === undefined) result.warnings.push(`review.efforts.${key} must be one of ${EFFORTS.join(', ')}; using the runner default.`);
+      else result.efforts[known] = level;
+    }
+  }
+
   const models = review['models'];
   if (models === undefined) return;
   const block = asRecord(models);
@@ -356,6 +374,51 @@ function readCostMode(review: Record<string, unknown>, result: LoadedConfig): vo
     } else {
       result.costMode.models[known] = value.trim();
     }
+  }
+}
+
+/**
+ * The model and effort floor (docs/adr/0043). Read only from a trusted source,
+ * so a checkout, which may be the head under review, can neither set nor
+ * reorder it. A value that does not parse is reported and ignored.
+ */
+function readFloor(review: Record<string, unknown>, result: LoadedConfig, trusted: boolean): void {
+  const given = (['model_floor', 'model_order', 'effort_floor'] as const).filter((key) => review[key] !== undefined);
+  if (given.length === 0) return;
+  if (!trusted) {
+    const one = given.length === 1;
+    result.warnings.push(
+      `review.${given.join(', review.')} ${one ? 'is' : 'are'} read only from trusted configuration (--config, an absolute ` +
+        `REVIEW_VOICE_CONFIG or the base commit), never a checkout; ignoring ${one ? 'it' : 'them'}.`,
+    );
+    return;
+  }
+  const order = review['model_order'];
+  if (order !== undefined) {
+    const names = Array.isArray(order) ? order.map((entry) => (typeof entry === 'string' ? entry.trim().toLowerCase() : '')) : [];
+    if (names.length > 0 && !names.includes('') && new Set(names).size === names.length) result.floor.order = names;
+    else result.warnings.push(`review.model_order must be a list of distinct model names, lowest first; using ${DEFAULT_MODEL_ORDER.join(', ')}.`);
+  }
+  const floor = review['model_floor'];
+  if (floor !== undefined) {
+    const block = asRecord(floor);
+    if (block === null) result.warnings.push('review.model_floor must be a map of stage to model name; ignoring it.');
+    for (const [key, value] of Object.entries(block ?? {})) {
+      const known = FLOOR_KEYS.find((candidate) => candidate === key);
+      if (known === undefined) {
+        result.warnings.push(`review.model_floor.${key} is not a stage (${FLOOR_KEYS.join(', ')}); ignoring it.`);
+      } else if (typeof value !== 'string' || modelRank(value, result.floor.order) === null) {
+        result.warnings.push(`review.model_floor.${key} must be a model review.model_order ranks (${result.floor.order.join(', ')}); ignoring it.`);
+      } else {
+        result.floor.models[known] = value.trim();
+      }
+    }
+  }
+  const effort = review['effort_floor'];
+  if (effort !== undefined) {
+    const known = EFFORTS.find((candidate) => candidate === effort);
+    if (known === undefined) result.warnings.push(`review.effort_floor must be one of ${EFFORTS.join(', ')}; ignoring it.`);
+    else result.floor.effort = known;
   }
 }
 
@@ -640,6 +703,8 @@ function readRunners(value: unknown, result: LoadedConfig): void {
 export const CONFIG_SOURCES = ['flag', 'env', 'checkout', 'base', 'default'] as const;
 export type ConfigSourceKind = (typeof CONFIG_SOURCES)[number];
 const OPERATOR_SOURCES: readonly ConfigSourceKind[] = ['flag', 'env'];
+/** The model floor is also read from a base commit: that is trusted, just not the operator's own (docs/adr/0043). */
+const FLOOR_SOURCES: readonly ConfigSourceKind[] = ['flag', 'env', 'base'];
 
 /**
  * The source of an absolute REVIEW_VOICE_CONFIG: the operator's own
@@ -1322,9 +1387,10 @@ export function configFileSource(repositoryRoot: string, warnings: string[] = []
 /**
  * Reads a parsed config document into `result`. Split from `loadConfig` so a
  * test can see every key it reads (issue 318). `honourRunners` is whether
- * the file the document came from has an operator source.
+ * the file the document came from has an operator source; `trustedFloor`
+ * whether it is trusted for the model floor, which a base commit also is.
  */
-export function readConfigDocument(value: unknown, repositoryRoot: string, result: LoadedConfig, honourRunners: boolean): void {
+export function readConfigDocument(value: unknown, repositoryRoot: string, result: LoadedConfig, honourRunners: boolean, trustedFloor = honourRunners): void {
   const doc = section(value, '', result.warnings);
   if (doc === null) return;
   const identity = section(doc['identity'], 'identity', result.warnings);
@@ -1482,6 +1548,7 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     readHumanReview(section(review['human_review'], 'review.human_review', result.warnings), result);
     readStructure(section(review['structure'], 'review.structure', result.warnings), result);
     readCostMode(review, result);
+    readFloor(review, result, trustedFloor);
     readThresholds(review, result);
     readLanes(review['lanes'], result);
     // On the verdict policy, as cap_approval is, so verdict, post and the
@@ -1586,6 +1653,8 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     },
     structure: { ...DEFAULT_STRUCTURE },
     costMode: { mode: 'auto', models: {} },
+    efforts: {},
+    floor: { models: {}, order: DEFAULT_MODEL_ORDER, effort: null },
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},
@@ -1603,7 +1672,13 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
   const configPath = chosen.path;
   if (existsSync(configPath)) {
     try {
-      readConfigDocument(parseYaml(readFileSync(configPath, 'utf8')), repositoryRoot, result, OPERATOR_SOURCES.includes(chosen.source));
+      readConfigDocument(
+        parseYaml(readFileSync(configPath, 'utf8')),
+        repositoryRoot,
+        result,
+        OPERATOR_SOURCES.includes(chosen.source),
+        FLOOR_SOURCES.includes(chosen.source),
+      );
     } catch (error) {
       // A read that stops partway may have turned posting on without reaching the
       // verdict and review rules that cap it, so a half-read document posts nothing.

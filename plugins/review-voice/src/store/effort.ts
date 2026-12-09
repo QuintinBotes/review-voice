@@ -1,6 +1,7 @@
 import type { StageTiming } from './runs.ts';
 import { parseHunks } from '../diff/hunks.ts';
 import { FAMILIES } from '../agents/types.ts';
+import { EFFORTS } from '../review/plan.ts';
 
 /**
  * How much the analyst actually read, and whether a clean result came from a
@@ -46,6 +47,7 @@ const STAGE_FIELDS: Record<keyof StageTiming, true> = {
   diffFiles: true,
   model: true,
   models: true,
+  effort: true,
   costUsd: true,
   family: true,
 };
@@ -106,11 +108,13 @@ export function cleanStages(stages: StageTiming[], diff: string | null): StageTi
     const models = Array.isArray(stage.models) ? stage.models.filter(modelName).slice(0, 200) : [];
     // A family outside the closed enum is dropped, not stored.
     const family = (FAMILIES as readonly unknown[]).includes(stage.family) ? stage.family : undefined;
+    const effort = EFFORTS.find((level) => level === stage.effort);
     return {
       name: stage.name,
       ...(seconds === undefined ? {} : { seconds }),
       ...(model === undefined ? {} : { model }),
       ...(models.length === 0 ? {} : { models }),
+      ...(effort === undefined ? {} : { effort }),
       ...(family === undefined ? {} : { family }),
       ...(costUsd === undefined ? {} : { costUsd }),
       ...(toolCalls === undefined ? {} : { toolCalls }),

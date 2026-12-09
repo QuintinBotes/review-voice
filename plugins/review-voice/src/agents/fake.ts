@@ -28,6 +28,7 @@ export function runFake(
       {
         name: spec.name,
         model: spec.model,
+        ...(spec.effort === undefined ? {} : { effort: spec.effort }),
         tools: spec.tools,
         timeoutMs: spec.timeoutMs ?? null,
         cwd,
