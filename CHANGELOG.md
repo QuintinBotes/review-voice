@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The queue can wait for another reviewer, such as a review bot:
+  `queue.wait_for_reviews_from` lists a pull request with no review from a
+  listed login at its head as `WAITING` with the login named, until
+  `max_wait_minutes` (default 90) after the head commit, then lists it for
+  review with the note `waited-out`. The watcher records nothing for a waiting
+  pull request, so each pass checks it again.
+  `queue.skip.reviewed_at_head_by` skips what a listed login or a member of a
+  listed team already reviewed at the head, in the configured states and
+  sources; `approved_at_head_by` behaves as before. `queue --report` adds, per
+  repository, how many team-requested pull requests touch mostly code the team
+  does not own, from the owned share of `queue.relevance` (#593).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`

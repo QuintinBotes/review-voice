@@ -384,7 +384,22 @@ queue:
     assigned_to: []                  # skip pull requests assigned to any of these logins
     # Skip a team request one of these logins already approved at the current head.
     approved_at_head_by: { logins: [], sources: [team] }
+    # The same for any review state, and for members of a team (the author and
+    # you do not count). Off unless this block is present; approved_at_head_by
+    # is this rule with states: [APPROVED].
+    # reviewed_at_head_by:           # example
+    #   logins: []
+    #   teams: [your-org/your-team]
+    #   states: [APPROVED, CHANGES_REQUESTED, COMMENTED]  # default: all three
+    #   sources: [team, requested]                        # default: [team]
     drafts: true
+  # Wait for another reviewer, such as a review bot, to review the current head
+  # first. Until one of logins submits a review at the head, a pull request is
+  # listed as WAITING; max_wait_minutes after the head commit it is listed for
+  # review with the note waited-out. Off unless this block is present.
+  # wait_for_reviews_from:           # example
+  #   logins: ['some-review-bot[bot]']
+  #   max_wait_minutes: 90           # default
   # Skip team-only requests that do not concern the team (docs/adr/0038).
   # Off unless this block is present; personal requests are never filtered.
   # relevance:                       # example

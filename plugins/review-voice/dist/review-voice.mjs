@@ -15318,6 +15318,8 @@ function idempotencyKey(repository, pullNumber, payload) {
 
 // plugins/review-voice/src/queue/config.ts
 var QUEUE_SOURCES = ["requested", "assigned", "team", "follow-up", "dismissed"];
+var REVIEW_STATES = ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"];
+var DEFAULT_MAX_WAIT_MINUTES = 90;
 var DEFAULT_MIN_OWNED_SHARE = 0.2;
 var DEFAULT_DISCOVER_UPDATED_WITHIN_HOURS = 24;
 var DEFAULT_DISCOVER_MAX_PULLS = 50;
@@ -17837,9 +17839,11 @@ var CONFIG_KEYS = {
   "runners.gemini": ["command", "timeout_seconds", "label", "env_passthrough"],
   "runners.use": ["challenge", "agent_authored_challenge"],
   verification: ["enabled", "command", "runner", "family", "name", "timeout_seconds", "drop_threshold", "env_passthrough"],
-  queue: ["sources", "teams", "max_per_pass", "follow_up_days", "skip", "relevance"],
-  "queue.skip": ["authors", "assigned_to", "author_patterns", "allow_bots_when_requested", "drafts", "approved_at_head_by"],
+  queue: ["sources", "teams", "max_per_pass", "follow_up_days", "skip", "relevance", "wait_for_reviews_from"],
+  "queue.wait_for_reviews_from": ["logins", "max_wait_minutes"],
+  "queue.skip": ["authors", "assigned_to", "author_patterns", "allow_bots_when_requested", "drafts", "approved_at_head_by", "reviewed_at_head_by"],
   "queue.skip.approved_at_head_by": ["logins", "sources"],
+  "queue.skip.reviewed_at_head_by": ["logins", "teams", "states", "sources"],
   "queue.relevance": ["teams", "min_owned_share", "ignore_owned_paths", "paths", "added_line_patterns", "authors", "keywords", "discover"],
   "queue.relevance.discover": ["updated_within_hours", "max_pulls"],
   watch: ["workspace", "interval", "post", "lock_port", "run_repository_commands", "review_timeout", "max_attempts_per_head"],
@@ -18390,6 +18394,20 @@ function readQueue(block, result) {
   queue.maxPerPass = wholeAboveZero("max_per_pass") ?? queue.maxPerPass;
   queue.followUpDays = wholeAboveZero("follow_up_days") ?? queue.followUpDays;
   readQueueRelevance(block["relevance"], queue, result);
+  if (block["wait_for_reviews_from"] !== void 0) {
+    const wait = section(block["wait_for_reviews_from"], "queue.wait_for_reviews_from", result.warnings);
+    const waitLogins = wait === null ? [] : logins(wait["logins"], "wait_for_reviews_from.logins") ?? [];
+    const minutes = wait?.["max_wait_minutes"];
+    const valid = typeof minutes === "number" && Number.isInteger(minutes) && minutes > 0;
+    if (waitLogins.length === 0) {
+      result.warnings.push("queue.wait_for_reviews_from must be a mapping with at least one login; ignoring it.");
+    } else {
+      if (minutes !== void 0 && !valid) {
+        result.warnings.push(`queue.wait_for_reviews_from.max_wait_minutes must be a whole number above zero; using ${DEFAULT_MAX_WAIT_MINUTES}.`);
+      }
+      queue.waitForReviewsFrom = { logins: waitLogins, maxWaitMinutes: valid ? minutes : DEFAULT_MAX_WAIT_MINUTES };
+    }
+  }
   if (block["skip"] === void 0) return;
   const skip2 = section(block["skip"], "queue.skip", result.warnings);
   if (skip2 === null) {
@@ -18421,6 +18439,33 @@ function readQueue(block, result) {
       queue.skip.approvedAtHeadBy = {
         logins: logins(approved["logins"], "skip.approved_at_head_by.logins") ?? [],
         sources: sourceList(approved["sources"], "skip.approved_at_head_by.sources") ?? queue.skip.approvedAtHeadBy.sources
+      };
+    }
+  }
+  if (skip2["reviewed_at_head_by"] !== void 0) {
+    const reviewed = section(skip2["reviewed_at_head_by"], "queue.skip.reviewed_at_head_by", result.warnings);
+    if (reviewed === null) {
+      result.warnings.push("queue.skip.reviewed_at_head_by must be a mapping; ignoring it.");
+    } else {
+      const teamList = [];
+      for (const entry of list3(reviewed["teams"], "skip.reviewed_at_head_by.teams") ?? []) {
+        if (typeof entry === "string" && TEAM.test(entry)) teamList.push(entry);
+        else result.warnings.push(`queue.skip.reviewed_at_head_by.teams: ${JSON.stringify(entry)} is not org/team-slug; skipping it.`);
+      }
+      let states;
+      const stateList = list3(reviewed["states"], "skip.reviewed_at_head_by.states");
+      if (stateList !== void 0) {
+        states = [];
+        for (const entry of stateList) {
+          if (typeof entry === "string" && REVIEW_STATES.includes(entry)) states.push(entry);
+          else result.warnings.push(`queue.skip.reviewed_at_head_by.states: ${JSON.stringify(entry)} is not one of ${REVIEW_STATES.join(", ")}; skipping it.`);
+        }
+      }
+      queue.skip.reviewedAtHeadBy = {
+        logins: logins(reviewed["logins"], "skip.reviewed_at_head_by.logins") ?? [],
+        teams: teamList,
+        states: states ?? [...REVIEW_STATES],
+        sources: sourceList(reviewed["sources"], "skip.reviewed_at_head_by.sources") ?? ["team"]
       };
     }
   }
@@ -19374,7 +19419,21 @@ var lower2 = (value) => value.toLowerCase();
 function reviewsOf(client, repository, pull) {
   return client.paginate(`/repos/${repository}/pulls/${pull}/reviews?per_page=100`, MAX_REVIEWS);
 }
-async function buildQueue(deps) {
+function candidateReviews(client, candidate) {
+  candidate.reviews ??= reviewsOf(client, candidate.repository, candidate.pull);
+  return candidate.reviews;
+}
+function teamMembers(deps, team) {
+  let members = deps.teamMembers.get(lower2(team));
+  if (members === void 0) {
+    const [org, slug] = team.split("/");
+    members = deps.client.paginate(`/orgs/${org}/teams/${slug}/members?per_page=100`, MAX_REVIEWS).then((users) => new Set(users.map((user) => lower2(user.login ?? "")).filter((login) => login !== "")));
+    deps.teamMembers.set(lower2(team), members);
+  }
+  return members;
+}
+async function buildQueue(queueDeps) {
+  const deps = { ...queueDeps, teamMembers: /* @__PURE__ */ new Map() };
   const { client, db, config: config2, me } = deps;
   const candidates = /* @__PURE__ */ new Map();
   let outsideAllowlist = 0;
@@ -19463,6 +19522,7 @@ async function classify2(deps, candidate) {
   const sent = lastSentAtHead(db, candidate.repository, candidate.pull, head, deps.maxAttemptsPerHead);
   if (sent !== null && !sent.cappedByCi) return null;
   const author = pull.user?.login ?? "";
+  let ownedShare;
   const entry = (action) => ({
     repository: candidate.repository,
     pull: candidate.pull,
@@ -19470,7 +19530,8 @@ async function classify2(deps, candidate) {
     author,
     sources,
     action,
-    createdAt: pull.created_at ?? ""
+    createdAt: pull.created_at ?? "",
+    ...ownedShare === void 0 ? {} : { ownedShare }
   });
   const rule = await skipRule(deps, candidate, pull, head, sources);
   if (rule !== null) return entry({ kind: "skip", rule });
@@ -19484,7 +19545,21 @@ async function classify2(deps, candidate) {
       pull: candidate.pull,
       pullRequest: relevancePullOf(pull)
     });
+    ownedShare = relevance.ownedShare;
     if (!relevance.relevant) return entry({ kind: "skip", rule: "relevance", reasons: relevance.reasons });
+  }
+  const wait = deps.config.waitForReviewsFrom;
+  if (wait !== void 0 && wait.logins.length > 0) {
+    const wanted = wait.logins.map(lower2);
+    const reviewed = (await candidateReviews(client, candidate)).some(
+      (review2) => wanted.includes(lower2(review2.user?.login ?? "")) && review2.state !== "PENDING" && lower2(review2.commit_id ?? "") === lower2(head)
+    );
+    if (!reviewed) {
+      const commit = await client.get(`/repos/${candidate.repository}/commits/${head}`).then(({ data }) => data, () => null);
+      const since = Date.parse(commit?.commit?.committer?.date ?? "");
+      if (deps.now.getTime() - since < wait.maxWaitMinutes * 6e4) return entry({ kind: "wait", logins: wait.logins });
+      return entry({ kind: "review", note: "waited-out" });
+    }
   }
   return entry({ kind: "review" });
 }
@@ -19554,19 +19629,30 @@ async function skipRule(deps, candidate, pull, head, sources) {
   if (botLike && !(skip2.allowBotsWhenRequested && sources.includes("requested"))) return "author_patterns";
   const assignees = (pull.assignees ?? []).map((assignee) => lower2(assignee.login ?? ""));
   if (skip2.assignedTo.some((login) => assignees.includes(lower2(login)))) return "assigned_to";
-  const approvers = skip2.approvedAtHeadBy.logins.map(lower2);
-  if (approvers.length > 0 && sources.some((source) => skip2.approvedAtHeadBy.sources.includes(source))) {
-    const standing = /* @__PURE__ */ new Map();
-    for (const review2 of await reviewsOf(client, candidate.repository, candidate.pull)) {
-      const login = lower2(review2.user?.login ?? "");
-      if (approvers.includes(login) && review2.state !== "PENDING" && review2.state !== "COMMENTED") standing.set(login, review2);
+  const rules = [
+    ["approved_at_head_by", { ...skip2.approvedAtHeadBy, teams: [], states: ["APPROVED"] }]
+  ];
+  if (skip2.reviewedAtHeadBy !== void 0) rules.push(["reviewed_at_head_by", skip2.reviewedAtHeadBy]);
+  for (const [name, rule] of rules) {
+    if (rule.logins.length + rule.teams.length === 0 || !sources.some((source) => rule.sources.includes(source))) continue;
+    const reviewers = new Set(rule.logins.map(lower2));
+    for (const team of rule.teams) {
+      for (const login of await teamMembers(deps, team)) if (login !== author && login !== lower2(me)) reviewers.add(login);
     }
-    const approved = [...standing.values()].some(
-      (review2) => review2.state === "APPROVED" && lower2(review2.commit_id ?? "") === lower2(head)
-    );
-    if (approved) return "approved_at_head_by";
+    if (reviewedAtHead(await candidateReviews(client, candidate), reviewers, rule.states, head)) return name;
   }
   return null;
+}
+function reviewedAtHead(reviews, reviewers, states, head) {
+  const atHead = (review2) => lower2(review2.commit_id ?? "") === lower2(head);
+  const standing = /* @__PURE__ */ new Map();
+  for (const review2 of reviews) {
+    const login = lower2(review2.user?.login ?? "");
+    if (!reviewers.has(login) || review2.state === "PENDING") continue;
+    if (review2.state !== "COMMENTED") standing.set(login, review2);
+    else if (states.includes("COMMENTED") && atHead(review2)) return true;
+  }
+  return [...standing.values()].some((review2) => states.includes(review2.state ?? "") && atHead(review2));
 }
 
 // plugins/review-voice/src/queue/command.ts
@@ -19575,16 +19661,41 @@ var LABEL = {
   "verdict-only": "VERDICT-ONLY",
   "recheck-ci": "RECHECK-CI",
   skip: "SKIP",
-  surface: "SURFACE"
+  surface: "SURFACE",
+  wait: "WAITING"
 };
 function line2(entry) {
-  const rule = entry.action.kind === "skip" ? ` (${entry.action.rule}${entry.action.reasons === void 0 ? "" : `: ${entry.action.reasons.join("; ")}`})` : entry.action.kind === "surface" ? ` (${entry.action.signals.map((signal2) => signal2.detail).join("; ")})` : "";
+  const rule = entry.action.kind === "skip" ? ` (${entry.action.rule}${entry.action.reasons === void 0 ? "" : `: ${entry.action.reasons.join("; ")}`})` : entry.action.kind === "surface" ? ` (${entry.action.signals.map((signal2) => signal2.detail).join("; ")})` : entry.action.kind === "wait" ? ` (for ${entry.action.logins.join(", ")})` : entry.action.kind === "review" && entry.action.note !== void 0 ? ` (${entry.action.note})` : "";
   return `${LABEL[entry.action.kind]} ${entry.repository}#${entry.pull} ${entry.head.slice(0, 7)} @${entry.author} [${entry.sources.join(", ")}]${rule}`;
 }
 function renderQueue(result) {
   return [
     ...result.entries.map(line2),
     `${result.entries.length} listed, ${result.notReached.length} not reached, ${result.outsideAllowlist} outside the allowlist, truncated: ${result.truncated ? "yes" : "no"}`
+  ].join("\n");
+}
+function ownershipSpread(result) {
+  const spread = /* @__PURE__ */ new Map();
+  for (const entry of [...result.entries, ...result.notReached]) {
+    if (!entry.sources.includes("team")) continue;
+    const key2 = entry.repository.toLowerCase();
+    const row2 = spread.get(key2) ?? { repository: entry.repository, teamRequested: 0, mostlyUnowned: 0, unknown: 0, notMeasured: 0 };
+    spread.set(key2, row2);
+    row2.teamRequested += 1;
+    if (entry.ownedShare === void 0) row2.notMeasured += 1;
+    else if (entry.ownedShare === null) row2.unknown += 1;
+    else if (entry.ownedShare < 0.5) row2.mostlyUnowned += 1;
+  }
+  return [...spread.values()].sort((a, b) => a.repository.localeCompare(b.repository));
+}
+function renderOwnershipSpread(spread, relevanceOn) {
+  if (!relevanceOn) return "Ownership spread: queue.relevance is not configured, so no owned share was measured.";
+  return [
+    "Ownership spread (team-requested pull requests; mostly unowned means an owned share below 0.50):",
+    ...spread.map(
+      (row2) => `${row2.repository}: ${row2.mostlyUnowned} of ${row2.teamRequested} mostly unowned, ${row2.unknown} share unknown, ${row2.notMeasured} not measured`
+    ),
+    ...spread.length === 0 ? ["no team-requested pull requests in this pass"] : []
   ].join("\n");
 }
 function renderSettled(heads) {
@@ -19656,7 +19767,9 @@ async function queueCommand(argv, deps) {
   const db = deps.openDb();
   try {
     const result = await buildQueue({ client, db, config: queue, me: viewer.login, now: deps.now, maxAttemptsPerHead, allowlist: config2.allowlist });
-    deps.out(argv.includes("--json") ? JSON.stringify(result, null, 2) : renderQueue(result));
+    const report = argv.includes("--report") ? ownershipSpread(result) : void 0;
+    if (argv.includes("--json")) deps.out(JSON.stringify(report === void 0 ? result : { ...result, ownership: report }, null, 2));
+    else deps.out([renderQueue(result), ...report === void 0 ? [] : [renderOwnershipSpread(report, queue.relevance !== void 0)]].join("\n"));
     return 0;
   } finally {
     db.close();
@@ -21180,12 +21293,17 @@ async function runPass(options, json2) {
     const surfaced = [];
     const counts = /* @__PURE__ */ new Map();
     for (const entry of queue.entries) {
-      const summary2 = `${entry.repository}#${entry.pull}: ${entry.action.kind}`;
+      const summary2 = `${entry.repository}#${entry.pull}: ${entry.action.kind}${entry.action.kind === "review" && entry.action.note !== void 0 ? ` ${entry.action.note}` : ""}`;
       if (entry.action.kind === "surface") {
         const text5 = terminalSafeDeep(`${summary2} (${entry.action.signals.map((signal2) => signal2.detail).join("; ")})`);
         lines2.push(text5);
         surfaced.push(text5);
         counts.set("surfaced", (counts.get("surfaced") ?? 0) + 1);
+        continue;
+      }
+      if (entry.action.kind === "wait") {
+        lines2.push(terminalSafeDeep(`${summary2} (for ${entry.action.logins.join(", ")})`));
+        counts.set("waiting", (counts.get("waiting") ?? 0) + 1);
         continue;
       }
       const outcome = terminalSafeDeep(await handle(options, client, db, entry));
@@ -21240,6 +21358,8 @@ async function handle(options, client, db, entry) {
     switch (entry.action.kind) {
       case "surface":
         return { row: null, detail: "report-only" };
+      case "wait":
+        return { row: null, detail: "waiting" };
       case "skip":
         return {
           row: {
@@ -22566,12 +22686,19 @@ var COMMAND_HELP = {
       "  --settled              List the heads watch left for a person instead (held, skipped, or",
       "                         failed, failed-open or failed-closed watch.max_attempts_per_head",
       "                         times), with their detail; reads only the local store",
+      "  --report               Add the ownership spread: per repository, how many team-requested",
+      "                         entries have an owned share (queue.relevance) below 0.50; with",
+      "                         --json it is the ownership key",
       "Reads: nothing on stdin; GitHub search and pull requests (read-only), the local store and config.",
+      "  With queue.wait_for_reviews_from, an entry no listed login has reviewed at its head is",
+      "  WAITING for them until max_wait_minutes (default 90) after the head commit, then REVIEW",
+      "  (waited-out). queue.skip.reviewed_at_head_by skips an entry a listed login or team member",
+      "  reviewed at its head in one of its states; approved_at_head_by is it with states [APPROVED].",
       "  With queue.relevance set, a team-only entry the relevance check (see `relevance`) finds no",
       "  signal for is SKIP relevance with its reasons; with queue.relevance.discover, a recently",
       "  updated unrequested pull request that concerns the team is listed as SURFACE, report-only.",
-      "Writes: one line per entry on stdout (REVIEW, VERDICT-ONLY, RECHECK-CI, SURFACE with its",
-      "  signals, or SKIP with its rule), then a totals line; or JSON with --json. Nothing is",
+      "Writes: one line per entry on stdout (REVIEW, VERDICT-ONLY, RECHECK-CI, WAITING with its",
+      "  logins, SURFACE with its signals, or SKIP with its rule), then a totals line; or JSON with --json. Nothing is",
       "  written to the store, and a SURFACE entry is never reviewed.",
       "Exit codes: 0 ok, 1 a GitHub read failed, 2 bad invocation, empty allowlist or credential problem."
     )
@@ -22603,7 +22730,9 @@ var COMMAND_HELP = {
       "  Each pass builds the queue, then handles every entry in turn: review runs `review` in a",
       "  workspace clone, verdict-only and recheck-ci compute the verdict on the recorded run and",
       "  post it with --post, and skip is recorded. A surface entry (queue.relevance.discover) is",
-      "  only printed, with its signals: never reviewed, posted or recorded. One row per head remembers what was done, so a",
+      "  only printed, with its signals: never reviewed, posted or recorded. A waiting entry",
+      "  (queue.wait_for_reviews_from) is printed and not recorded, so the next pass checks it again.",
+      "  One row per head remembers what was done, so a",
       "  head that was posted, carried, skipped or held is never handled again, and a failed head",
       "  is retried up to watch.max_attempts_per_head. Then outcomes are followed for at most 20",
       "  pull requests with a review sent in the last 7 days. One watcher runs per data directory:",

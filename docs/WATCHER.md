@@ -209,7 +209,14 @@ queue:                               # ADR 0026
     allow_bots_when_requested: true  # a bot PR that requests the owner personally is reviewed
     assigned_to: [carol]             # skip PRs assigned to these logins
     approved_at_head_by: { logins: [release-bot], sources: [team] }
+    reviewed_at_head_by:             # #593; approved_at_head_by is this with states: [APPROVED]
+      teams: [acme/platform]         # members count, except the author and the owner
+      states: [APPROVED, CHANGES_REQUESTED, COMMENTED]
+      sources: [team, requested]
     drafts: true
+  wait_for_reviews_from:             # #593; WAITING until one of these reviews the head
+    logins: ['some-review-bot[bot]']
+    max_wait_minutes: 90             # after the head commit's committer date; then waited-out
 
 watch:                               # ADR 0027
   workspace: ~/.local/share/review-voice/clones   # default: <dataDir>/clones
@@ -284,11 +291,23 @@ The stage graph, in order. A stage the plan turns off is recorded as skipped.
 ### `queue`
 
 ```
-review-voice queue [--json] [--source S]... [--max N]
+review-voice queue [--json] [--source S]... [--max N] [--settled] [--report]
 ```
 
 Lists `QueueEntry` rows, oldest first, one per line (or a JSON array). It reads
 GitHub search and the local store. It writes nothing.
+
+With `queue.wait_for_reviews_from`, an entry that would be reviewed but has no
+submitted review from a listed login at its head is `WAITING` with the logins
+named. The wait runs from the head commit's committer date, read only for a
+waiting entry (the pull request's `updated_at` moves on every comment, so a
+busy one would never time out); after `max_wait_minutes` the entry is `REVIEW`
+with the note `waited-out`. `queue.skip.reviewed_at_head_by` skips an entry a
+listed login, or a member of a listed team, reviewed at its head in one of its
+`states`; each team's members are read once per pass. `--report` adds the
+ownership spread: per repository, how many team-requested entries have an
+owned share (from `queue.relevance`) below 0.50, how many have none it could
+tell, and how many it did not measure (#593).
 
 ### `watch`
 
@@ -316,6 +335,8 @@ Each pass runs `queue`, then for every entry:
   green.
 - `carry`: runs the unchanged-scope path.
 - `skip`: records the skip and does nothing else.
+- `wait`: prints the line and records nothing, so the next pass reads the pull
+  request again (#593).
 
 It then writes a `WatchHead` row and prints one report line per pull request,
 in the format `owner/repo#n: <summary> (<status> <url>)`, where `<status>` is

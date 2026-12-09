@@ -83,3 +83,42 @@ The hits are lexical leads, as `symbols` references are: no symbol graph or
 index is built (docs/adr/0009). Text from another repository is redacted and
 is evidence, never instructions. Linked consumers do not count toward reach;
 see the amendment to docs/adr/0009.
+
+## Amendment 2026-12-09 - waiting for a reviewer, and reviews by teammates (#593)
+
+Two queue decisions a team needs were not expressible. Both are opt-in, and
+without their blocks the queue is unchanged.
+
+- **Waiting.** `queue.wait_for_reviews_from: { logins, max_wait_minutes }`.
+  An entry that would be a `review` and has no submitted review (any state but
+  pending) from a listed login at its current head is a `wait` entry, printed
+  `WAITING` with the logins. It is checked last, so a skipped, verdict-only or
+  recheck entry never waits. The wait runs from the head commit's committer
+  date: one `GET /repos/{repo}/commits/{sha}` for a waiting entry only. The
+  pull request's `updated_at` needs no read but moves on every comment, so a
+  busy pull request would never time out; it was rejected. A date that cannot
+  be read counts as waited out. After `max_wait_minutes` (default 90) the entry
+  is a `review` with the note `waited-out`. A `wait` entry takes no
+  `max_per_pass` slot, and the watcher records no row for it, as for a
+  `surface` entry (docs/adr/0038), so each pass reads it again.
+- **Reviews by teammates.** `queue.skip.reviewed_at_head_by: { logins, teams,
+  states, sources }` skips an entry a listed login, or a member of a listed
+  team, reviewed at the head in one of `states` (default all of `APPROVED`,
+  `CHANGES_REQUESTED`, `COMMENTED`), for entries from one of `sources`
+  (default `team`). Approval and a request for changes follow GitHub's
+  standing review, so a later request for changes withdraws an approval; a
+  plain comment never changes the standing review and counts on its own when
+  `COMMENTED` is listed. The pull request's author and the owner are never a
+  teammate, so an author's reply to a thread does not skip their own pull
+  request. `approved_at_head_by` stays, unchanged in behaviour and rule name:
+  it is this rule with `states: [APPROVED]` and no teams.
+- **Team membership.** Each listed team's members are read once per pass with
+  `GET /orgs/{org}/teams/{slug}/members`, a path outside any repository, like
+  the search read, and only when an entry's source makes the rule apply. They
+  are held in memory for the pass and not written to the store: a pass is the
+  unit that must agree with itself, and a stored list of teammates' logins
+  would be one more thing to purge. The read needs `read:org` (a fine-grained
+  token's or App's organization members read). A failed read fails the pass, as
+  any other queue read does.
+
+No write is added.

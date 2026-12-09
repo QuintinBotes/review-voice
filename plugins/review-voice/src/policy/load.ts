@@ -21,12 +21,15 @@ import { allowlistEntryProblem } from '../github/client.ts';
 import {
   DEFAULT_DISCOVER_MAX_PULLS,
   DEFAULT_DISCOVER_UPDATED_WITHIN_HOURS,
+  DEFAULT_MAX_WAIT_MINUTES,
   DEFAULT_MIN_OWNED_SHARE,
   defaultQueueConfig,
   defaultRelevanceConfig,
   QUEUE_SOURCES,
+  REVIEW_STATES,
   type QueueConfig,
   type QueueSource,
+  type ReviewState,
 } from '../queue/config.ts';
 import { defaultWatchConfig, MAX_REVIEW_TIMEOUT_MS, parseDuration, type WatchConfig } from '../watch/config.ts';
 import { DEFAULT_RETENTION, type RetentionConfig } from '../store/retention.ts';
@@ -225,9 +228,11 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   'runners.gemini': ['command', 'timeout_seconds', 'label', 'env_passthrough'],
   'runners.use': ['challenge', 'agent_authored_challenge'],
   verification: ['enabled', 'command', 'runner', 'family', 'name', 'timeout_seconds', 'drop_threshold', 'env_passthrough'],
-  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'skip', 'relevance'],
-  'queue.skip': ['authors', 'assigned_to', 'author_patterns', 'allow_bots_when_requested', 'drafts', 'approved_at_head_by'],
+  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'skip', 'relevance', 'wait_for_reviews_from'],
+  'queue.wait_for_reviews_from': ['logins', 'max_wait_minutes'],
+  'queue.skip': ['authors', 'assigned_to', 'author_patterns', 'allow_bots_when_requested', 'drafts', 'approved_at_head_by', 'reviewed_at_head_by'],
   'queue.skip.approved_at_head_by': ['logins', 'sources'],
+  'queue.skip.reviewed_at_head_by': ['logins', 'teams', 'states', 'sources'],
   'queue.relevance': ['teams', 'min_owned_share', 'ignore_owned_paths', 'paths', 'added_line_patterns', 'authors', 'keywords', 'discover'],
   'queue.relevance.discover': ['updated_within_hours', 'max_pulls'],
   watch: ['workspace', 'interval', 'post', 'lock_port', 'run_repository_commands', 'review_timeout', 'max_attempts_per_head'],
@@ -865,6 +870,21 @@ function readQueue(block: Record<string, unknown> | null, result: LoadedConfig):
 
   readQueueRelevance(block['relevance'], queue, result);
 
+  if (block['wait_for_reviews_from'] !== undefined) {
+    const wait = section(block['wait_for_reviews_from'], 'queue.wait_for_reviews_from', result.warnings);
+    const waitLogins = wait === null ? [] : (logins(wait['logins'], 'wait_for_reviews_from.logins') ?? []);
+    const minutes = wait?.['max_wait_minutes'];
+    const valid = typeof minutes === 'number' && Number.isInteger(minutes) && minutes > 0;
+    if (waitLogins.length === 0) {
+      result.warnings.push('queue.wait_for_reviews_from must be a mapping with at least one login; ignoring it.');
+    } else {
+      if (minutes !== undefined && !valid) {
+        result.warnings.push(`queue.wait_for_reviews_from.max_wait_minutes must be a whole number above zero; using ${DEFAULT_MAX_WAIT_MINUTES}.`);
+      }
+      queue.waitForReviewsFrom = { logins: waitLogins, maxWaitMinutes: valid ? minutes : DEFAULT_MAX_WAIT_MINUTES };
+    }
+  }
+
   if (block['skip'] === undefined) return;
   const skip = section(block['skip'], 'queue.skip', result.warnings);
   if (skip === null) {
@@ -897,6 +917,34 @@ function readQueue(block: Record<string, unknown> | null, result: LoadedConfig):
       queue.skip.approvedAtHeadBy = {
         logins: logins(approved['logins'], 'skip.approved_at_head_by.logins') ?? [],
         sources: sourceList(approved['sources'], 'skip.approved_at_head_by.sources') ?? queue.skip.approvedAtHeadBy.sources,
+      };
+    }
+  }
+
+  if (skip['reviewed_at_head_by'] !== undefined) {
+    const reviewed = section(skip['reviewed_at_head_by'], 'queue.skip.reviewed_at_head_by', result.warnings);
+    if (reviewed === null) {
+      result.warnings.push('queue.skip.reviewed_at_head_by must be a mapping; ignoring it.');
+    } else {
+      const teamList: string[] = [];
+      for (const entry of list(reviewed['teams'], 'skip.reviewed_at_head_by.teams') ?? []) {
+        if (typeof entry === 'string' && TEAM.test(entry)) teamList.push(entry);
+        else result.warnings.push(`queue.skip.reviewed_at_head_by.teams: ${JSON.stringify(entry)} is not org/team-slug; skipping it.`);
+      }
+      let states: ReviewState[] | undefined;
+      const stateList = list(reviewed['states'], 'skip.reviewed_at_head_by.states');
+      if (stateList !== undefined) {
+        states = [];
+        for (const entry of stateList) {
+          if (typeof entry === 'string' && (REVIEW_STATES as readonly string[]).includes(entry)) states.push(entry as ReviewState);
+          else result.warnings.push(`queue.skip.reviewed_at_head_by.states: ${JSON.stringify(entry)} is not one of ${REVIEW_STATES.join(', ')}; skipping it.`);
+        }
+      }
+      queue.skip.reviewedAtHeadBy = {
+        logins: logins(reviewed['logins'], 'skip.reviewed_at_head_by.logins') ?? [],
+        teams: teamList,
+        states: states ?? [...REVIEW_STATES],
+        sources: sourceList(reviewed['sources'], 'skip.reviewed_at_head_by.sources') ?? ['team'],
       };
     }
   }

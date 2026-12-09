@@ -20,6 +20,7 @@ const LABEL: Record<QueueEntry['action']['kind'], string> = {
   'recheck-ci': 'RECHECK-CI',
   skip: 'SKIP',
   surface: 'SURFACE',
+  wait: 'WAITING',
 };
 
 function line(entry: QueueEntry): string {
@@ -28,7 +29,11 @@ function line(entry: QueueEntry): string {
       ? ` (${entry.action.rule}${entry.action.reasons === undefined ? '' : `: ${entry.action.reasons.join('; ')}`})`
       : entry.action.kind === 'surface'
         ? ` (${entry.action.signals.map((signal) => signal.detail).join('; ')})`
-        : '';
+        : entry.action.kind === 'wait'
+          ? ` (for ${entry.action.logins.join(', ')})`
+          : entry.action.kind === 'review' && entry.action.note !== undefined
+            ? ` (${entry.action.note})`
+            : '';
   return `${LABEL[entry.action.kind]} ${entry.repository}#${entry.pull} ${entry.head.slice(0, 7)} @${entry.author} [${entry.sources.join(', ')}]${rule}`;
 }
 
@@ -38,6 +43,47 @@ export function renderQueue(result: QueueResult): string {
     ...result.entries.map(line),
     `${result.entries.length} listed, ${result.notReached.length} not reached, ` +
       `${result.outsideAllowlist} outside the allowlist, truncated: ${result.truncated ? 'yes' : 'no'}`,
+  ].join('\n');
+}
+
+/** Per repository, the team-requested pull requests of one pass and how many touch mostly code the team does not own (#593). */
+export interface OwnershipSpread {
+  repository: string;
+  teamRequested: number;
+  /** Owned share below one half. */
+  mostlyUnowned: number;
+  /** The relevance check ran but could not tell the share (no CODEOWNERS, say). */
+  unknown: number;
+  /** The relevance check did not run: another source asked too, or an earlier rule decided the entry. */
+  notMeasured: number;
+}
+
+/** The ownership spread over every listed and not-reached entry, by repository name. */
+export function ownershipSpread(result: QueueResult): OwnershipSpread[] {
+  const spread = new Map<string, OwnershipSpread>();
+  for (const entry of [...result.entries, ...result.notReached]) {
+    if (!entry.sources.includes('team')) continue;
+    const key = entry.repository.toLowerCase();
+    const row = spread.get(key) ?? { repository: entry.repository, teamRequested: 0, mostlyUnowned: 0, unknown: 0, notMeasured: 0 };
+    spread.set(key, row);
+    row.teamRequested += 1;
+    if (entry.ownedShare === undefined) row.notMeasured += 1;
+    else if (entry.ownedShare === null) row.unknown += 1;
+    else if (entry.ownedShare < 0.5) row.mostlyUnowned += 1;
+  }
+  return [...spread.values()].sort((a, b) => a.repository.localeCompare(b.repository));
+}
+
+export function renderOwnershipSpread(spread: OwnershipSpread[], relevanceOn: boolean): string {
+  if (!relevanceOn) return 'Ownership spread: queue.relevance is not configured, so no owned share was measured.';
+  return [
+    'Ownership spread (team-requested pull requests; mostly unowned means an owned share below 0.50):',
+    ...spread.map(
+      (row) =>
+        `${row.repository}: ${row.mostlyUnowned} of ${row.teamRequested} mostly unowned` +
+        `, ${row.unknown} share unknown, ${row.notMeasured} not measured`,
+    ),
+    ...(spread.length === 0 ? ['no team-requested pull requests in this pass'] : []),
   ].join('\n');
 }
 
@@ -55,7 +101,7 @@ export function renderSettled(heads: WatchHead[]): string {
 }
 
 /**
- * `review-voice queue [--json] [--source <s>]... [--max <n>] [--settled]`. Read-only.
+ * `review-voice queue [--json] [--source <s>]... [--max <n>] [--settled] [--report]`. Read-only.
  * Exit 0, or 2 on a bad invocation or an empty allowlist.
  */
 export async function queueCommand(argv: string[], deps: QueueCommandDeps): Promise<number> {
@@ -129,7 +175,9 @@ export async function queueCommand(argv: string[], deps: QueueCommandDeps): Prom
   const db = deps.openDb();
   try {
     const result = await buildQueue({ client, db, config: queue, me: viewer.login, now: deps.now, maxAttemptsPerHead, allowlist: config.allowlist });
-    deps.out(argv.includes('--json') ? JSON.stringify(result, null, 2) : renderQueue(result));
+    const report = argv.includes('--report') ? ownershipSpread(result) : undefined;
+    if (argv.includes('--json')) deps.out(JSON.stringify(report === undefined ? result : { ...result, ownership: report }, null, 2));
+    else deps.out([renderQueue(result), ...(report === undefined ? [] : [renderOwnershipSpread(report, queue.relevance !== undefined)])].join('\n'));
     return 0;
   } finally {
     db.close();

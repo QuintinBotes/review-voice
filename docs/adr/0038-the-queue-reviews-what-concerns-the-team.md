@@ -45,3 +45,20 @@ non-determinism for a question GitHub's own data mostly answers.
 
 **Fetch team membership for the author signal.** Rejected. A configured
 `authors` list needs no extra permission.
+
+## Amendment 2026-12-09 - the ownership spread report (#593)
+
+The owned share the check computes is also the measure of whether a team's
+CODEOWNERS entries are wider than its real scope. `queue --report` totals it
+per repository over the pass: of the team-requested entries (listed or not
+reached), how many have an owned share below 0.50, how many have a share the
+check could not tell (no readable CODEOWNERS), and how many it did not measure
+because another source asked too or an earlier rule decided the entry. Each
+entry the check ran for carries `ownedShare` in `--json`. The report reads
+nothing the pass did not already read, and without `queue.relevance` it says
+that no share was measured.
+
+`queue.skip.reviewed_at_head_by` (docs/adr/0026, amended the same day) reads
+team membership, which the rejected alternative below declined for the author
+signal. It is a separate, opt-in rule with its own permission note; the
+relevance check still reads no membership.

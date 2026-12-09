@@ -1,13 +1,16 @@
 import type { GitHubClient, SearchSource } from '../github/client.ts';
 import type { Database } from '../store/db.ts';
-import type { QueueConfig, QueueSource } from './config.ts';
+import type { QueueConfig, QueueSource, ReviewedAtHeadBy } from './config.ts';
 import { checkRelevance, type RelevancePull, type RelevanceSignal } from './relevance.ts';
 import { lastSentAtHead, recentlyReviewedPulls, runRecordedAtHead } from './store.ts';
 
 export type { QueueSource } from './config.ts';
 
 export type QueueAction =
-  | { kind: 'review' }
+  /** `note: 'waited-out'` when a `wait_for_reviews_from` login did not review in time (#593). */
+  | { kind: 'review'; note?: 'waited-out' }
+  /** No review from any of `logins` at the head yet: listed, not reviewed, rechecked next pass (#593). */
+  | { kind: 'wait'; logins: string[] }
   | { kind: 'verdict-only' }
   | { kind: 'recheck-ci' }
   | { kind: 'skip'; rule: string; reasons?: string[] }
@@ -22,6 +25,8 @@ export interface QueueEntry {
   sources: QueueSource[];
   action: QueueAction;
   createdAt: string;
+  /** The relevance check's owned share, when it ran for this entry; null when it could not be told (docs/adr/0038). */
+  ownedShare?: number | null;
 }
 
 export interface QueueResult {
@@ -46,6 +51,11 @@ export interface QueueDeps {
    * Absent, the client's own entries are used.
    */
   allowlist?: string[];
+}
+
+/** One pass's deps, with team membership read at most once per team (#593). */
+interface PassDeps extends QueueDeps {
+  teamMembers: Map<string, Promise<Set<string>>>;
 }
 
 interface RawPull {
@@ -73,6 +83,8 @@ interface Candidate {
   sources: Set<QueueSource>;
   /** The head the latest recorded run read, for a follow-up candidate. */
   followUpFrom?: string;
+  /** Its reviews, read at most once. */
+  reviews?: Promise<RawReview[]>;
 }
 
 const SOURCE_ORDER: QueueSource[] = ['requested', 'assigned', 'team', 'follow-up', 'dismissed', 'discovered'];
@@ -84,12 +96,31 @@ function reviewsOf(client: GitHubClient, repository: string, pull: number): Prom
   return client.paginate<RawReview>(`/repos/${repository}/pulls/${pull}/reviews?per_page=100`, MAX_REVIEWS);
 }
 
+function candidateReviews(client: GitHubClient, candidate: Candidate): Promise<RawReview[]> {
+  candidate.reviews ??= reviewsOf(client, candidate.repository, candidate.pull);
+  return candidate.reviews;
+}
+
+/** The lower-cased logins of one `org/slug` team, read once per pass. */
+function teamMembers(deps: PassDeps, team: string): Promise<Set<string>> {
+  let members = deps.teamMembers.get(lower(team));
+  if (members === undefined) {
+    const [org, slug] = team.split('/');
+    members = deps.client
+      .paginate<{ login?: string }>(`/orgs/${org}/teams/${slug}/members?per_page=100`, MAX_REVIEWS)
+      .then((users) => new Set(users.map((user) => lower(user.login ?? '')).filter((login) => login !== '')));
+    deps.teamMembers.set(lower(team), members);
+  }
+  return members;
+}
+
 /**
  * The pull requests that need the owner's review, with skip rules applied
  * (docs/adr/0026). Reads GitHub search, each candidate pull request and the
  * local store; writes nothing.
  */
-export async function buildQueue(deps: QueueDeps): Promise<QueueResult> {
+export async function buildQueue(queueDeps: QueueDeps): Promise<QueueResult> {
+  const deps: PassDeps = { ...queueDeps, teamMembers: new Map() };
   const { client, db, config, me } = deps;
   const candidates = new Map<string, Candidate>();
   let outsideAllowlist = 0;
@@ -181,7 +212,7 @@ async function latestOwnReviewDismissed(client: GitHubClient, repository: string
 }
 
 /** The entry for one candidate, or null when it is not listed at all. */
-async function classify(deps: QueueDeps, candidate: Candidate): Promise<QueueEntry | null> {
+async function classify(deps: PassDeps, candidate: Candidate): Promise<QueueEntry | null> {
   const { client, db } = deps;
   const { data: pull } = await client.get<RawPull>(`/repos/${candidate.repository}/pulls/${candidate.pull}`);
   const head = pull.head?.sha;
@@ -198,6 +229,7 @@ async function classify(deps: QueueDeps, candidate: Candidate): Promise<QueueEnt
   if (sent !== null && !sent.cappedByCi) return null;
 
   const author = pull.user?.login ?? '';
+  let ownedShare: number | null | undefined;
   const entry = (action: QueueAction): QueueEntry => ({
     repository: candidate.repository,
     pull: candidate.pull,
@@ -206,6 +238,7 @@ async function classify(deps: QueueDeps, candidate: Candidate): Promise<QueueEnt
     sources,
     action,
     createdAt: pull.created_at ?? '',
+    ...(ownedShare === undefined ? {} : { ownedShare }),
   });
 
   const rule = await skipRule(deps, candidate, pull, head, sources);
@@ -226,7 +259,33 @@ async function classify(deps: QueueDeps, candidate: Candidate): Promise<QueueEnt
       pull: candidate.pull,
       pullRequest: relevancePullOf(pull),
     });
+    ownedShare = relevance.ownedShare;
     if (!relevance.relevant) return entry({ kind: 'skip', rule: 'relevance', reasons: relevance.reasons });
+  }
+
+  // Waiting last: only a pull request this pass would review waits, and it
+  // writes nothing, so the watcher reads it again next pass (#593).
+  const wait = deps.config.waitForReviewsFrom;
+  if (wait !== undefined && wait.logins.length > 0) {
+    const wanted = wait.logins.map(lower);
+    const reviewed = (await candidateReviews(client, candidate)).some(
+      (review) =>
+        wanted.includes(lower(review.user?.login ?? '')) &&
+        review.state !== 'PENDING' &&
+        lower(review.commit_id ?? '') === lower(head),
+    );
+    if (!reviewed) {
+      // The wait runs from the head commit's committer date, one read only for
+      // a waiting pull request; the pull request's own updated_at moves on every
+      // comment, so a busy one would never time out. Unreadable means waited out,
+      // so a failed read can only lead to a review, never to waiting for ever.
+      const commit = await client
+        .get<{ commit?: { committer?: { date?: string } } }>(`/repos/${candidate.repository}/commits/${head}`)
+        .then(({ data }) => data, () => null);
+      const since = Date.parse(commit?.commit?.committer?.date ?? '');
+      if (deps.now.getTime() - since < wait.maxWaitMinutes * 60_000) return entry({ kind: 'wait', logins: wait.logins });
+      return entry({ kind: 'review', note: 'waited-out' });
+    }
   }
   return entry({ kind: 'review' });
 }
@@ -250,7 +309,7 @@ function relevancePullOf(pull: RawPull): RelevancePull {
  * surfaced entry is report-only: it is never a review.
  */
 async function discover(
-  deps: QueueDeps,
+  deps: PassDeps,
   known: ReadonlySet<string>,
 ): Promise<{ entries: QueueEntry[]; outsideAllowlist: number; truncated: boolean }> {
   const { client, config } = deps;
@@ -306,7 +365,7 @@ async function discover(
 
 /** The first skip rule that matches, by its configuration name, or null. */
 async function skipRule(
-  deps: QueueDeps,
+  deps: PassDeps,
   candidate: Candidate,
   pull: RawPull,
   head: string,
@@ -328,20 +387,38 @@ async function skipRule(
   const assignees = (pull.assignees ?? []).map((assignee) => lower(assignee.login ?? ''));
   if (skip.assignedTo.some((login) => assignees.includes(lower(login)))) return 'assigned_to';
 
-  const approvers = skip.approvedAtHeadBy.logins.map(lower);
-  if (approvers.length > 0 && sources.some((source) => skip.approvedAtHeadBy.sources.includes(source))) {
-    // GitHub's own rule: a login's standing review is its latest one that is
-    // neither pending nor a plain comment, so a later request for changes
-    // withdraws an earlier approval.
-    const standing = new Map<string, RawReview>();
-    for (const review of await reviewsOf(client, candidate.repository, candidate.pull)) {
-      const login = lower(review.user?.login ?? '');
-      if (approvers.includes(login) && review.state !== 'PENDING' && review.state !== 'COMMENTED') standing.set(login, review);
+  // `approved_at_head_by` is `reviewed_at_head_by` with `states: [APPROVED]` and no teams (#593).
+  const rules: [string, ReviewedAtHeadBy][] = [
+    ['approved_at_head_by', { ...skip.approvedAtHeadBy, teams: [], states: ['APPROVED'] }],
+  ];
+  if (skip.reviewedAtHeadBy !== undefined) rules.push(['reviewed_at_head_by', skip.reviewedAtHeadBy]);
+  for (const [name, rule] of rules) {
+    if (rule.logins.length + rule.teams.length === 0 || !sources.some((source) => rule.sources.includes(source))) continue;
+    const reviewers = new Set(rule.logins.map(lower));
+    for (const team of rule.teams) {
+      // A teammate is someone else: the author's replies and the owner's own reviews are not a teammate's.
+      for (const login of await teamMembers(deps, team)) if (login !== author && login !== lower(me)) reviewers.add(login);
     }
-    const approved = [...standing.values()].some(
-      (review) => review.state === 'APPROVED' && lower(review.commit_id ?? '') === lower(head),
-    );
-    if (approved) return 'approved_at_head_by';
+    if (reviewedAtHead(await candidateReviews(client, candidate), reviewers, rule.states, head)) return name;
   }
   return null;
+}
+
+/**
+ * Whether one of `reviewers` left a review in one of `states` at `head`.
+ * APPROVED and CHANGES_REQUESTED follow GitHub's own rule: a login's standing
+ * review is its latest one that is neither pending nor a plain comment, so a
+ * later request for changes withdraws an earlier approval. A plain comment
+ * never changes that standing; it counts on its own when COMMENTED is asked for.
+ */
+function reviewedAtHead(reviews: RawReview[], reviewers: ReadonlySet<string>, states: readonly string[], head: string): boolean {
+  const atHead = (review: RawReview): boolean => lower(review.commit_id ?? '') === lower(head);
+  const standing = new Map<string, RawReview>();
+  for (const review of reviews) {
+    const login = lower(review.user?.login ?? '');
+    if (!reviewers.has(login) || review.state === 'PENDING') continue;
+    if (review.state !== 'COMMENTED') standing.set(login, review);
+    else if (states.includes('COMMENTED') && atHead(review)) return true;
+  }
+  return [...standing.values()].some((review) => states.includes(review.state ?? '') && atHead(review));
 }

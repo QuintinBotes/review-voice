@@ -190,8 +190,9 @@ test('the loader reads exactly the keys CONFIG_KEYS lists for each section', () 
       '  gemini: { command: [gemini] }',
       '  use: {}',
       'queue:',
-      '  skip: { approved_at_head_by: {} }',
+      '  skip: { approved_at_head_by: {}, reviewed_at_head_by: {} }',
       '  relevance: { discover: {} }',
+      '  wait_for_reviews_from: {}',
       '',
     ].join('\n'),
   );

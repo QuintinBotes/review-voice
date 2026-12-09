@@ -8,6 +8,20 @@ export type QueueSource = 'requested' | 'assigned' | 'team' | 'follow-up' | 'dis
 
 export const QUEUE_SOURCES: readonly QueueSource[] = ['requested', 'assigned', 'team', 'follow-up', 'dismissed'];
 
+/** The submitted review states `skip.reviewed_at_head_by` can match (#593). */
+export type ReviewState = 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED';
+
+export const REVIEW_STATES: readonly ReviewState[] = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'];
+
+/** One "someone already reviewed this head" skip rule; `approved_at_head_by` is the one with `states: [APPROVED]` and no teams. */
+export interface ReviewedAtHeadBy {
+  logins: string[];
+  /** `org/slug`; every member but the author and the owner counts as a reviewer. */
+  teams: string[];
+  states: ReviewState[];
+  sources: QueueSource[];
+}
+
 export interface QueueSkipConfig {
   /** Exact logins, matched case-insensitively. */
   authors: string[];
@@ -19,6 +33,8 @@ export interface QueueSkipConfig {
   assignedTo: string[];
   /** Skipped when one of `logins` approved the current head, for entries from one of `sources`. */
   approvedAtHeadBy: { logins: string[]; sources: QueueSource[] };
+  /** Skipped when a listed login or team member left a review in one of `states` at the current head (#593). Absent means off. */
+  reviewedAtHeadBy?: ReviewedAtHeadBy;
   drafts: boolean;
 }
 
@@ -54,7 +70,15 @@ export interface QueueConfig {
   skip: QueueSkipConfig;
   /** The relevance check (docs/adr/0038); absent means off. */
   relevance?: RelevanceConfig;
+  /**
+   * Hold a pull request as `wait` until one of `logins` submits a review at
+   * its head, for at most `maxWaitMinutes` after the head commit (#593).
+   * Absent means off.
+   */
+  waitForReviewsFrom?: { logins: string[]; maxWaitMinutes: number };
 }
+
+export const DEFAULT_MAX_WAIT_MINUTES = 90;
 
 export const DEFAULT_MIN_OWNED_SHARE = 0.2;
 export const DEFAULT_DISCOVER_UPDATED_WITHIN_HOURS = 24;
