@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The default `lenses.max_bytes` is 40000 bytes of checklist, up from 12000.
+  Lens files shared with another reviewer run to about 4000 bytes each, so three
+  of them firing on one change went over the old cap and failed the run.
+
 ### Added
 
 - A lens label trigger holding a glob character (`*`, `?`, `[`, `{`) is matched

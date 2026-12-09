@@ -71,7 +71,7 @@ with its reason on stderr and in `skipped`; the other lenses still run.
    ```yaml
    lenses:
      max_selected: 8      # lenses one review answers
-     max_bytes: 12000     # bytes of checklist text across them
+     max_bytes: 40000     # bytes of checklist text across them
    ```
 
 3. A `grep` precheck's hits on the lens's added lines, and a `semgrep`

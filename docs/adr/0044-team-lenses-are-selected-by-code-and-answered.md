@@ -95,3 +95,7 @@ by nobody, a `correctness` checklist; keys that tune another reviewer (`pass`,
 `model`, `tools`, `effort`) are accepted and ignored, and any other key is
 refused as a misspelt native key is. Its labels match literally, so a glob
 label only matches a label spelt the same way; that is the known limit.
+
+Amended 2026-12-09: the default `lenses.max_bytes` is 40000, up from 12000.
+Lens files written for another reviewer run to about 4000 bytes each, and three
+of them firing on one change came to 12758 bytes, failing the run.
