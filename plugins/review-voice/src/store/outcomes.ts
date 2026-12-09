@@ -366,6 +366,12 @@ export interface CheckOptions {
    * (#550): the owner and `identity.reviewers`. Absent or empty, none are.
    */
   reviewers?: readonly string[] | undefined;
+  /**
+   * Another bot reviewer's login (#598): its root inline comments at a run's
+   * head are followed as `baselineFindings`, bot or not, before or after the
+   * run, and never stored. `[bot]` on either side is ignored.
+   */
+  baseline?: string | undefined;
 }
 
 export interface CheckResult {
@@ -376,6 +382,8 @@ export interface CheckResult {
   questions: PendingQuestion[];
   /** Reviewers' comments after a run on lines it covered, from the same reads (#550). */
   reviewerFindings: ReviewerFinding[];
+  /** The baseline bot's comments at a run's head, followed the same way (#598); empty without `baseline`. */
+  baselineFindings: ReviewerFinding[];
 }
 
 interface PullContext {
@@ -395,7 +403,7 @@ interface PullContext {
  */
 export async function checkOutcomes(options: CheckOptions): Promise<CheckResult> {
   const allowed = new Set(options.allowlist.map((name) => name.toLowerCase()));
-  const result: CheckResult = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [] };
+  const result: CheckResult = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [] };
   const byPull = new Map<string, SentRun[]>();
   for (const run of sentRuns(options.db, { since: options.since, repository: options.repository })) {
     if (options.pullNumber !== undefined && run.pullNumber !== options.pullNumber) continue;
@@ -436,6 +444,7 @@ export async function checkOutcomes(options: CheckOptions): Promise<CheckResult>
         for (const id of followed.reviewIds) own.add(id);
       }
       result.reviewerFindings.push(...(await followReviewers(options, context, runs, own)));
+      if (options.baseline !== undefined) result.baselineFindings.push(...(await followReviewers(options, context, runs, own, true)));
     } catch (error) {
       result.warnings.push(`${repository}#${pullNumber}: not checked (${error instanceof Error ? error.message.slice(0, 160) : String(error)})`);
     }
@@ -684,11 +693,12 @@ export function classifyReviewerComment(detail: RunDetail, path: string, line: n
  * it reviewed and on a file it read, classed against that run and followed to
  * an outcome with `decide`, from the comments, thread states and compares the
  * posted findings already read. This tool's own reviews are left out by id,
- * and bots always are. A strong `fixed` the run did not post is a defect it
+ * and bots always are, except the `baseline` one (#598). A strong `fixed` the run did not post is a defect it
  * missed; anything else is reported and proves nothing (docs/adr/0004).
  */
-async function followReviewers(options: CheckOptions, context: PullContext, runs: SentRun[], own: Set<number>): Promise<ReviewerFinding[]> {
-  const reviewers = new Set((options.reviewers ?? []).map((login) => login.toLowerCase()));
+async function followReviewers(options: CheckOptions, context: PullContext, runs: SentRun[], own: Set<number>, baseline = false): Promise<ReviewerFinding[]> {
+  const bare = (login: string): string => login.toLowerCase().replace(/\[bot\]$/, '');
+  const reviewers = new Set((baseline ? [options.baseline ?? ''] : (options.reviewers ?? [])).filter((login) => login !== '').map(bare));
   if (reviewers.size === 0) return [];
   const recorded = runs.flatMap((run) => {
     const detail = runDetail(options.db, run.runId);
@@ -700,12 +710,13 @@ async function followReviewers(options: CheckOptions, context: PullContext, runs
     const author = comment.user?.login;
     const line = comment.original_line ?? comment.line;
     const madeOn = comment.original_commit_id;
-    if (typeof comment.id !== 'number' || comment.in_reply_to_id != null || isBot(comment.user) || author === undefined || !reviewers.has(author.toLowerCase())) continue;
+    if (typeof comment.id !== 'number' || comment.in_reply_to_id != null || (!baseline && isBot(comment.user)) || author === undefined || !reviewers.has(bare(author))) continue;
     if (typeof comment.pull_request_review_id === 'number' && own.has(comment.pull_request_review_id)) continue;
     if (typeof comment.path !== 'string' || typeof line !== 'number' || typeof madeOn !== 'string') continue;
     const made = Date.parse(comment.created_at ?? '');
-    // The newest run on the head the comment was made on, recorded before it.
-    const latest = recorded.filter(({ run, at }) => sameHead(run.headRef!, madeOn) && at <= made).at(-1);
+    // The newest run on the head the comment was made on, recorded before it. A
+    // baseline bot runs beside the review, so at the head is enough for it (#598).
+    const latest = recorded.filter(({ run, at }) => sameHead(run.headRef!, madeOn) && (baseline || at <= made)).at(-1);
     if (latest === undefined || !covers(latest.detail, comment.path)) continue;
     const as: StoredFinding = { findingId: `reviewer-comment-${comment.id}`, severity: '', path: comment.path, line, text: '' };
     const decided = await decide(options, context, latest.run, as, comment);
@@ -723,7 +734,7 @@ async function followReviewers(options: CheckOptions, context: PullContext, runs
       evidence: decided.evidence,
       checkedAt,
     };
-    if (options.store !== false) saveReviewerFinding(options.db, finding);
+    if (options.store !== false && !baseline) saveReviewerFinding(options.db, finding);
     found.push(finding);
   }
   return found;

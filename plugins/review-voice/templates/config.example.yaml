@@ -29,6 +29,12 @@ review:
   # Also read the issues the description closes (`Closes #12`; same repository,
   # at most five). A quote from an issue is checked like one from the description.
   linked_issues: false
+  # Pass another bot reviewer's open inline comments on changed lines to the
+  # verifier as untrusted candidates, never as findings (#598). Each is
+  # verified, challenged and scored like any candidate; while the bot's comment
+  # is on the thread a confirmed one is held as a repeat, not posted again.
+  # The owner and outcomes.recover_from are never the baseline.
+  baseline_as_evidence: false
   # Paths that are this repository's own code although a directory in them
   # has a name that dependency directories use (vendor, third_party,
   # node_modules). Globs, as for sensitive_paths, e.g. "packages/vendor/**".

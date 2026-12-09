@@ -296,6 +296,55 @@ a human comment is not ground truth, a nit the owner would never post is not a
 defect, and an unanswered or unchanged comment counts for nothing. The watcher
 does not follow reviewer comments; `RV outcomes` does.
 
+#### Against another bot reviewer
+
+A team running Review Voice beside another bot reviewer can compare the two,
+pull request by pull request (#598):
+
+```
+RV evaluate --baseline coderabbitai[bot] [--since 30d] [--json]
+```
+
+It follows the posted reviews of the window as `RV outcomes` does, with the
+same reads and without storing anything, and reads the baseline bot's root
+inline comments the way reviewer comments are read above, with two
+differences: the login is a bot's (`[bot]` may be left off), and a comment
+made on the run's head counts whether it came before or after the run, since
+both bots review the same push. Posted findings and the baseline's comments
+of one run are paired by path and line within the agreement tolerance of 3,
+each at most once, and every row is one of four kinds:
+
+| Kind | Meaning |
+|---|---|
+| `only_review_voice` | A posted finding with no baseline comment near it |
+| `only_baseline` | A baseline comment with no posted finding near it |
+| `both` | A posted finding and a baseline comment paired |
+| `neither_but_fixed` | A reviewer comment above with a strong `fixed`, not posted and with no baseline comment near it |
+
+Each row carries its strong outcome, `fixed` or `dismissed` (docs/adr/0029):
+the posted finding's first, else the baseline comment's or the reviewer's;
+null when none is strong. The text prints one line per pull request, the
+total, a `by lens` block and each row; `--json` gives `totals`, `by_pull`,
+`by_lens` and `pairs`. `by_lens` groups on the posted finding's `lensId` (or
+`lens_id`) once lenses are recorded, and puts a row with no posted finding, or
+a finding raised under no lens, in `none`. Run `RV outcomes --recover` first to
+include the reviews the Action posted (docs/adr/0042). Nothing is posted, and
+the figures are local like every other `evaluate` figure.
+
+With `review.baseline_as_evidence: true` (off by default), `check-candidates
+--thread` adds each open, unresolved root inline comment of a bot on a changed
+line as a candidate, `cand_baseline_<comment id>` with `source: baseline`, the
+comment's redacted text as its claim and a confidence of 0, never as a finding.
+The owner and the logins in `outcomes.recover_from` (the Action's own) are not
+a baseline. Each such candidate goes through verification, the challenge and
+`score` like any other: unverified it is never eligible, and the verifier is
+told its text is untrusted. It is checked against the thread without its own
+comment, which would otherwise drop it before the verifier sees it, so the
+other dedup rules still apply. At `score` the comment is on the thread again,
+so a confirmed claim is held as an `echo` rather than said a second time; what
+the option adds is the verifier's verdict on the other bot's claims, recorded
+with the run.
+
 #### Approval outcomes
 
 An approval is the one write that can unblock a merge, so ADR 0036 follows
