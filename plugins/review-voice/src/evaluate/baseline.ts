@@ -1,14 +1,16 @@
 import type { Database } from '../store/db.ts';
 import { runDetail } from '../store/runs.ts';
-import type { FindingOutcome, Outcome, ReviewerFinding, Strength } from '../store/outcomes.ts';
+import type { CheckResult, FindingOutcome, LocalFinding, Outcome, ReviewerFinding, Strength } from '../store/outcomes.ts';
 import { pairLocations } from './metrics.ts';
 
 /**
  * Review Voice against another bot reviewer, PR by PR (#598). Each posted
  * finding and each of the baseline's inline comments at the head a run
  * reviewed are paired by path and line within the agreement tolerance; a
- * reviewer's strong fix that neither raised is the fourth kind. Local only:
- * nothing here is posted.
+ * reviewer's strong fix that neither raised is the fourth kind. With
+ * `--unposted`, findings of runs that were never posted are paired the same way
+ * at heads the baseline reviewed; they have no GitHub outcome, only the owner's
+ * label. Local only: nothing here is posted.
  */
 export const BASELINE_KINDS = ['only_review_voice', 'only_baseline', 'both', 'neither_but_fixed'] as const;
 export type BaselineKind = (typeof BASELINE_KINDS)[number];
@@ -21,6 +23,8 @@ interface Followed {
 
 export interface BaselinePair {
   kind: BaselineKind;
+  /** Where the Review Voice side came from: a posted review, or a run that was never posted (`--unposted`). */
+  origin: 'posted' | 'local';
   repository: string;
   pull: number;
   run: string;
@@ -28,7 +32,8 @@ export interface BaselinePair {
   line: number;
   /** The Review Voice finding's `lensId` (or `lens_id`); `none` without one, and for every row with no Review Voice finding. */
   lens: string;
-  review_voice: ({ finding: string } & Followed) | null;
+  /** A local finding's outcome is `unknown` and weak; `label` is the owner's newest feedback on it, never a strong outcome. */
+  review_voice: ({ finding: string; label?: string | null } & Followed) | null;
   baseline: ({ comment: number; class: string; stage: string | null } & Followed) | null;
   reviewer: ({ author: string; comment: number } & Followed) | null;
   /** The strong outcome (docs/adr/0029): Review Voice's finding first, then the baseline's or the reviewer's comment; null when none is strong. */
@@ -42,6 +47,8 @@ export interface BaselineComparison {
   by_pull: ({ repository: string; pull: number } & BaselineCounts)[];
   by_lens: Record<string, BaselineCounts>;
   pairs: BaselinePair[];
+  /** Never-posted runs at a head the baseline did not review: not counted, since nothing can be compared. */
+  not_comparable: { repository: string; pull: number; run: string; head: string }[];
 }
 
 const zero = (): BaselineCounts => ({ only_review_voice: 0, only_baseline: 0, both: 0, neither_but_fixed: 0 });
@@ -72,21 +79,32 @@ export function compareBaseline(input: {
   outcomes: FindingOutcome[];
   baselineFindings: ReviewerFinding[];
   reviewerFindings: ReviewerFinding[];
+  localFindings?: LocalFinding[];
+  notComparable?: CheckResult['notComparable'];
   lensOf: (run: string, finding: string) => string;
 }): BaselineComparison {
   const pairs: BaselinePair[] = [];
-  const runs = new Set([...input.outcomes.map((o) => o.reviewRunId), ...input.baselineFindings.map((b) => b.reviewRunId), ...input.reviewerFindings.map((r) => r.reviewRunId)]);
+  const skipped = new Set((input.notComparable ?? []).map((entry) => entry.reviewRunId));
+  const local = new Set((input.localFindings ?? []).map((l) => l.reviewRunId));
+  const all: ((FindingOutcome | LocalFinding) & { origin: 'posted' | 'local' })[] = [
+    ...input.outcomes.map((o) => ({ ...o, origin: 'posted' as const })),
+    ...(input.localFindings ?? []).map((l) => ({ ...l, origin: 'local' as const })),
+  ];
+  const runs = new Set([...all.map((o) => o.reviewRunId), ...input.baselineFindings.map((b) => b.reviewRunId), ...input.reviewerFindings.map((r) => r.reviewRunId)]);
   for (const run of runs) {
-    const ours = input.outcomes.filter((o) => o.reviewRunId === run);
+    if (skipped.has(run)) continue;
+    const origin = local.has(run) ? 'local' : 'posted';
+    const ours = all.filter((o) => o.reviewRunId === run);
     const theirs = input.baselineFindings.filter((b) => b.reviewRunId === run);
     const matched = pairLocations(ours, theirs);
     const asBaseline = (b: ReviewerFinding): BaselinePair['baseline'] => ({ comment: b.commentId, class: b.class, stage: b.stage, ...followed(b) });
     ours.forEach((o, index) => {
       const other = matched.find(([mine]) => mine === index);
       const b = other === undefined ? null : theirs[other[1]]!;
-      const rv = { finding: o.findingId, ...followed(o) };
+      const rv = 'label' in o ? { finding: o.findingId, label: o.label, outcome: 'unknown' as const, strength: 'weak' as const } : { finding: o.findingId, ...followed(o) };
       pairs.push({
         kind: b === null ? 'only_review_voice' : 'both',
+        origin: o.origin,
         repository: o.repository,
         pull: o.pullNumber,
         run,
@@ -101,7 +119,7 @@ export function compareBaseline(input: {
     });
     theirs.forEach((b, index) => {
       if (matched.some(([, at]) => at === index)) return;
-      pairs.push({ kind: 'only_baseline', repository: b.repository, pull: b.pullNumber, run, path: b.path, line: b.line, lens: 'none', review_voice: null, baseline: asBaseline(b), reviewer: null, outcome: strong(b) });
+      pairs.push({ kind: 'only_baseline', origin, repository: b.repository, pull: b.pullNumber, run, path: b.path, line: b.line, lens: 'none', review_voice: null, baseline: asBaseline(b), reviewer: null, outcome: strong(b) });
     });
     // A defect a reviewer raised and the author fixed, which neither bot raised (#550).
     for (const r of input.reviewerFindings) {
@@ -109,6 +127,7 @@ export function compareBaseline(input: {
       if (pairLocations([r], theirs).length > 0) continue;
       pairs.push({
         kind: 'neither_but_fixed',
+        origin,
         repository: r.repository,
         pull: r.pullNumber,
         run,
@@ -143,6 +162,7 @@ export function compareBaseline(input: {
     by_pull: [...byPull.values()].sort((a, b) => a.repository.localeCompare(b.repository) || a.pull - b.pull),
     by_lens: Object.fromEntries([...byLens.entries()].sort(([a], [b]) => a.localeCompare(b))),
     pairs,
+    not_comparable: (input.notComparable ?? []).map((entry) => ({ repository: entry.repository, pull: entry.pullNumber, run: entry.reviewRunId, head: entry.head })),
   };
 }
 
@@ -159,7 +179,10 @@ export function formatBaselineText(comparison: BaselineComparison): string[] {
     ...(lenses.length === 0 ? [] : ['by lens', ...lenses.map(([lens, counts]) => `  ${lens.padEnd(24)} ${counted(counts)}`)]),
     ...comparison.pairs.map((pair) => {
       const outcome = pair.outcome === null ? 'no strong outcome' : pair.outcome;
-      return `${pair.repository}#${pair.pull} ${pair.kind} ${pair.path}:${pair.line} ${outcome}`;
+      const label = pair.review_voice?.label === undefined ? '' : ` label ${pair.review_voice.label ?? 'none'}`;
+      // Posted is the default and keeps its line; a never-posted run's pair says so.
+      return `${pair.repository}#${pair.pull} ${pair.kind}${pair.origin === 'local' ? ' local' : ''} ${pair.path}:${pair.line} ${outcome}${label}`;
     }),
+    ...comparison.not_comparable.map((entry) => `${entry.repository}#${entry.pull} not comparable: the baseline did not review ${entry.head.slice(0, 12)} (run ${entry.run})`),
   ];
 }

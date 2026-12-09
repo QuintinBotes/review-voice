@@ -167,6 +167,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on changed lines to the verifier as untrusted candidates, never as findings;
   a confirmed one posts as Review Voice's own, with every thread comment but its
   own source still checked for a repeat (#598).
+- `evaluate --baseline <login> --unposted` also compares the runs that were
+  recorded but never posted, so a team that reviews on demand only can still
+  measure itself against another bot reviewer. Their pairs say local, carry the
+  owner's label instead of a GitHub outcome, and a run at a head the baseline
+  never reviewed is listed as not comparable rather than counted (#598).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`

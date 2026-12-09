@@ -160,6 +160,8 @@ interface SentRun {
   reviewIds: number[];
   /** Rebuilt from a review found on GitHub (docs/adr/0042), not posted from here: no reply is offered on its threads. */
   recovered: boolean;
+  /** Recorded but never posted, read only with `unposted` (#598): its findings have no GitHub outcome. */
+  local?: true;
 }
 
 /** The run each `review_post_attempted` row names, by audit id; a sent row points at its attempt, not its run. */
@@ -173,8 +175,12 @@ function attemptRuns(db: Database): Map<string, string> {
   return attempts;
 }
 
-/** Runs with a `review_post_sent` row at or after `since`, oldest first. */
-export function sentRuns(db: Database, options: { since: string; repository?: string | undefined }): SentRun[] {
+/**
+ * Runs with a `review_post_sent` row at or after `since`, oldest first. With
+ * `unposted`, also every run of a pull request recorded at or after `since` that
+ * was never posted and names its head, marked `local`.
+ */
+export function sentRuns(db: Database, options: { since: string; repository?: string | undefined; unposted?: boolean | undefined }): SentRun[] {
   const attempts = attemptRuns(db);
   const reviewIdsByRun = new Map<string, number[]>();
   const recoveredRuns = new Set<string>();
@@ -198,16 +204,21 @@ export function sentRuns(db: Database, options: { since: string; repository?: st
 
   const rows = db
     .prepare(
-      `SELECT review_run_id, repository, pull_number, head_ref FROM review_runs
+      `SELECT review_run_id, repository, pull_number, head_ref, created_at FROM review_runs
        WHERE repository IS NOT NULL AND pull_number IS NOT NULL ORDER BY created_at, rowid`,
     )
-    .all() as { review_run_id: string; repository: string; pull_number: number; head_ref: string | null }[];
+    .all() as { review_run_id: string; repository: string; pull_number: number; head_ref: string | null; created_at: string }[];
   const wanted = options.repository?.toLowerCase();
   const runs: SentRun[] = [];
   for (const row of rows) {
     const reviewIds = reviewIdsByRun.get(row.review_run_id);
-    if (reviewIds === undefined) continue;
     if (wanted !== undefined && row.repository.toLowerCase() !== wanted) continue;
+    if (reviewIds === undefined) {
+      if (options.unposted === true && row.head_ref !== null && row.created_at >= options.since) {
+        runs.push({ runId: row.review_run_id, repository: row.repository, pullNumber: row.pull_number, headRef: row.head_ref, reviewIds: [], recovered: false, local: true });
+      }
+      continue;
+    }
     runs.push({
       runId: row.review_run_id,
       repository: row.repository,
@@ -383,6 +394,24 @@ export interface CheckOptions {
    * run, and never stored. Matched by `isBaselineLogin`.
    */
   baseline?: string | undefined;
+  /**
+   * With `baseline`, also compare runs that were recorded but never posted
+   * (#598): their findings become `localFindings`, and a run at a head the
+   * baseline never reviewed is listed in `notComparable` instead.
+   */
+  unposted?: boolean | undefined;
+}
+
+/** A finding of a run that was never posted (#598), with the owner's newest feedback on it, if any. */
+export interface LocalFinding {
+  reviewRunId: string;
+  findingId: string;
+  repository: string;
+  pullNumber: number;
+  path: string;
+  line: number;
+  /** The newest feedback action recorded for it (keep, rewrite, dismiss and so on); null when unlabelled. */
+  label: string | null;
 }
 
 export interface CheckResult {
@@ -395,6 +424,10 @@ export interface CheckResult {
   reviewerFindings: ReviewerFinding[];
   /** The baseline bot's comments at a run's head, followed the same way (#598); empty without `baseline`. */
   baselineFindings: ReviewerFinding[];
+  /** Findings of never-posted runs the baseline also reviewed; empty without `unposted`. */
+  localFindings: LocalFinding[];
+  /** Never-posted runs at a head the baseline left no review or inline comment on. */
+  notComparable: { repository: string; pullNumber: number; reviewRunId: string; head: string }[];
 }
 
 interface PullContext {
@@ -414,9 +447,10 @@ interface PullContext {
  */
 export async function checkOutcomes(options: CheckOptions): Promise<CheckResult> {
   const allowed = new Set(options.allowlist.map((name) => name.toLowerCase()));
-  const result: CheckResult = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [] };
+  const result: CheckResult = { outcomes: [], skipped: [], warnings: [], questions: [], reviewerFindings: [], baselineFindings: [], localFindings: [], notComparable: [] };
   const byPull = new Map<string, SentRun[]>();
-  for (const run of sentRuns(options.db, { since: options.since, repository: options.repository })) {
+  const unposted = options.unposted === true && (options.baseline ?? '') !== '';
+  for (const run of sentRuns(options.db, { since: options.since, repository: options.repository, unposted })) {
     if (options.pullNumber !== undefined && run.pullNumber !== options.pullNumber) continue;
     const key = `${run.repository.toLowerCase()}#${run.pullNumber}`;
     byPull.set(key, [...(byPull.get(key) ?? []), run]);
@@ -449,6 +483,7 @@ export async function checkOutcomes(options: CheckOptions): Promise<CheckResult>
       if (cut && options.pullNumber !== undefined) result.warnings.push(`${repository}#${pullNumber}: only the first ${READ_LIMIT} inline comments were read, so no reply is offered on it`);
       const own = new Set<number>();
       for (const run of runs) {
+        if (run.local === true) continue;
         const followed = await followRun(options, context, run, viewerLogin);
         result.outcomes.push(...followed.outcomes);
         if (!cut) result.questions.push(...followed.questions);
@@ -456,12 +491,48 @@ export async function checkOutcomes(options: CheckOptions): Promise<CheckResult>
       }
       result.reviewerFindings.push(...(await followReviewers(options, context, runs, own)));
       if (options.baseline !== undefined) result.baselineFindings.push(...(await followReviewers(options, context, runs, own, true)));
+      const local = runs.filter((run) => run.local === true);
+      if (local.length > 0) {
+        const heads = await baselineHeads(options, context, result.warnings);
+        for (const run of local) {
+          if (!heads.some((head) => sameHead(head, run.headRef!))) {
+            result.notComparable.push({ repository, pullNumber, reviewRunId: run.runId, head: run.headRef! });
+            continue;
+          }
+          for (const finding of runDetail(options.db, run.runId)?.findings ?? []) {
+            result.localFindings.push({ reviewRunId: run.runId, findingId: finding.findingId, repository, pullNumber, path: finding.path, line: finding.line, label: newestLabel(options.db, run.runId, finding.findingId) });
+          }
+        }
+      }
     } catch (error) {
       result.warnings.push(`${repository}#${pullNumber}: not checked (${error instanceof Error ? error.message.slice(0, 160) : String(error)})`);
     }
   }
   // A stored path is the pull request's file name, which can hold any byte but NUL.
   return terminalSafeDeep(result);
+}
+
+/** The heads the baseline reviewed on this pull request: its reviews' commits and its inline comments' (#598). */
+async function baselineHeads(options: CheckOptions, context: PullContext, warnings: string[]): Promise<string[]> {
+  const login = options.baseline ?? '';
+  let reviews: { user?: { login?: string } | null; commit_id?: unknown }[] = [];
+  try {
+    reviews = await options.client.paginate(`/repos/${context.repository}/pulls/${context.pullNumber}/reviews?per_page=100`, READ_LIMIT);
+  } catch (error) {
+    // Without the reviews, only a head the baseline commented on counts: a clean baseline review reads as not comparable.
+    warnings.push(`${context.repository}#${context.pullNumber}: could not read the reviews (${error instanceof Error ? error.message.slice(0, 120) : String(error)}); only heads the baseline commented on are compared`);
+  }
+  return [
+    ...reviews.filter((review) => isBaselineLogin(review.user?.login ?? '', login)).map((review) => review.commit_id),
+    ...context.replies.filter((comment) => isBaselineLogin(comment.user?.login ?? '', login)).map((comment) => comment.original_commit_id),
+  ].filter((sha): sha is string => typeof sha === 'string');
+}
+
+function newestLabel(db: Database, run: string, finding: string): string | null {
+  const row = db
+    .prepare('SELECT action FROM feedback WHERE review_run_id = ? AND finding_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
+    .get(run, finding) as { action: string } | undefined;
+  return row?.action ?? null;
 }
 
 async function readPull(client: GitHubClient, repository: string, pullNumber: number, warnings: string[]): Promise<PullContext> {

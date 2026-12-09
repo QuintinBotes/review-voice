@@ -386,11 +386,12 @@ function gateCommand(argv: string[]): number {
 }
 
 /**
- * `evaluate --baseline <login> [--since <Nd>] [--json]` (#598): the posted
- * reviews of the window against another bot's inline comments at the same
+ * `evaluate --baseline <login> [--unposted] [--since <Nd>] [--json]` (#598):
+ * the posted reviews of the window, and with `--unposted` the recorded ones
+ * that were never posted, against another bot's inline comments at the same
  * heads, read from GitHub as `outcomes` reads them and never stored or posted.
  */
-async function baselineCommand(login: string, windowDays: number, json: boolean): Promise<number> {
+async function baselineCommand(login: string, windowDays: number, json: boolean, unposted: boolean): Promise<number> {
   const config = repositoryConfig();
   const allowlist = config?.allowlist ?? [];
   const db = openDatabase();
@@ -403,6 +404,7 @@ async function baselineCommand(login: string, windowDays: number, json: boolean)
       ownerReviewer: config?.ownerReviewer ?? null,
       reviewers: config?.reviewers ?? [],
       baseline: login,
+      unposted,
       store: false,
     });
     for (const warning of result.warnings) console.error(warning);
@@ -492,7 +494,11 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
       console.error('--baseline prints its own table, as text or with --json; it takes neither --html nor --recall.');
       return 2;
     }
-    return baselineCommand(login, windowDays, json);
+    return baselineCommand(login, windowDays, json, argv.includes('--unposted'));
+  }
+  if (argv.includes('--unposted')) {
+    console.error('--unposted needs --baseline <login>.');
+    return 2;
   }
   // With no model or effort floor configured the report is what it always was (docs/adr/0043).
   const floor = repositoryConfig()?.floor;
