@@ -308,7 +308,8 @@ RV evaluate --baseline coderabbitai[bot] [--since 30d] [--json]
 It follows the posted reviews of the window as `RV outcomes` does, with the
 same reads and without storing anything, and reads the baseline bot's root
 inline comments the way reviewer comments are read above, with two
-differences: the login is a bot's (`[bot]` may be left off), and a comment
+differences: the login is a bot's (a login ending in `[bot]` matches only
+itself; without the suffix it matches either form), and a comment
 made on the run's head counts whether it came before or after the run, since
 both bots review the same push. Posted findings and the baseline's comments
 of one run are paired by path and line within the agreement tolerance of 3,
@@ -332,7 +333,7 @@ include the reviews the Action posted (docs/adr/0042). Nothing is posted, and
 the figures are local like every other `evaluate` figure.
 
 With `review.baseline_as_evidence: true` and `review.baseline_login` naming
-the bot (both off by default; `[bot]` may be left off), `check-candidates
+the bot (both off by default; matched as `--baseline` is), `check-candidates
 --thread` adds each open, unresolved root inline comment of that login on a
 changed line as a candidate, `cand_baseline_<comment id>` with `source:
 baseline`, the comment's redacted text as its claim and a confidence of 0,

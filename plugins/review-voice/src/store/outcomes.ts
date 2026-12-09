@@ -279,6 +279,17 @@ export function approvedRuns(db: Database, options: { since: string; repository?
   return runs;
 }
 
+/**
+ * Whether `author` is the baseline `login` names (#598): a login ending in
+ * `[bot]` matches only itself, so a person `foo` is never `foo[bot]`; one
+ * without the suffix matches either form. Case is ignored, as GitHub ignores it.
+ */
+export function isBaselineLogin(author: string, login: string): boolean {
+  const want = login.toLowerCase();
+  const got = author.toLowerCase();
+  return want.endsWith('[bot]') ? got === want : got.replace(/\[bot\]$/, '') === want;
+}
+
 export const isBot = (user: { login?: string; type?: string } | undefined): boolean =>
   user?.type === 'Bot' || (user?.login ?? '').endsWith('[bot]');
 
@@ -369,7 +380,7 @@ export interface CheckOptions {
   /**
    * Another bot reviewer's login (#598): its root inline comments at a run's
    * head are followed as `baselineFindings`, bot or not, before or after the
-   * run, and never stored. `[bot]` on either side is ignored.
+   * run, and never stored. Matched by `isBaselineLogin`.
    */
   baseline?: string | undefined;
 }
@@ -697,9 +708,9 @@ export function classifyReviewerComment(detail: RunDetail, path: string, line: n
  * missed; anything else is reported and proves nothing (docs/adr/0004).
  */
 async function followReviewers(options: CheckOptions, context: PullContext, runs: SentRun[], own: Set<number>, baseline = false): Promise<ReviewerFinding[]> {
-  const bare = (login: string): string => login.toLowerCase().replace(/\[bot\]$/, '');
-  const reviewers = new Set((baseline ? [options.baseline ?? ''] : (options.reviewers ?? [])).filter((login) => login !== '').map(bare));
-  if (reviewers.size === 0) return [];
+  const reviewers = new Set((options.reviewers ?? []).map((login) => login.toLowerCase()));
+  const listed = (author: string): boolean => (baseline ? isBaselineLogin(author, options.baseline ?? '') : reviewers.has(author.toLowerCase()));
+  if (baseline ? (options.baseline ?? '') === '' : reviewers.size === 0) return [];
   const recorded = runs.flatMap((run) => {
     const detail = runDetail(options.db, run.runId);
     return detail === null || run.headRef === null ? [] : [{ run, detail, at: Date.parse(detail.createdAt) }];
@@ -710,7 +721,7 @@ async function followReviewers(options: CheckOptions, context: PullContext, runs
     const author = comment.user?.login;
     const line = comment.original_line ?? comment.line;
     const madeOn = comment.original_commit_id;
-    if (typeof comment.id !== 'number' || comment.in_reply_to_id != null || (!baseline && isBot(comment.user)) || author === undefined || !reviewers.has(bare(author))) continue;
+    if (typeof comment.id !== 'number' || comment.in_reply_to_id != null || (!baseline && isBot(comment.user)) || author === undefined || !listed(author)) continue;
     if (typeof comment.pull_request_review_id === 'number' && own.has(comment.pull_request_review_id)) continue;
     if (typeof comment.path !== 'string' || typeof line !== 'number' || typeof madeOn !== 'string') continue;
     const made = Date.parse(comment.created_at ?? '');

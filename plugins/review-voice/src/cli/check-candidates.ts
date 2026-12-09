@@ -3,6 +3,7 @@ import { isAbsolute, posix, relative } from 'node:path';
 import { ordinaryFindingHint, parseHunks, reason, suggestedPatchMismatch, type FileHunks } from '../diff/hunks.ts';
 import type { ThreadComment } from '../diff/thread.ts';
 import { openDatabase } from '../store/db.ts';
+import { isBaselineLogin } from '../store/outcomes.ts';
 import { challengeNotRun, runDetail, type HeldFinding } from '../store/runs.ts';
 import { carryFindings, CarryError } from '../diff/carry.ts';
 import { DIFF_LANE, laneNamed } from '../review/lanes.ts';
@@ -256,17 +257,16 @@ type BaselineCandidate = RawCandidate & { source: 'baseline'; baseline_comment: 
 
 /**
  * The `review.baseline_login` reviewer's open root inline comments as
- * candidates (#598); `[bot]` on either side is ignored. The redacted text is
+ * candidates (#598); matched by `isBaselineLogin`. The redacted text is
  * untrusted data the verifier checks like any claim; it never decides anything
  * by itself, so it starts at no confidence of its own and `score` reads only
  * the verifier's.
  */
 export function baselineCandidates(thread: readonly ThreadComment[], login: string): BaselineCandidate[] {
-  const bare = (name: string): string => name.toLowerCase().replace(/\[bot\]$/, '');
   return thread.flatMap((comment) => {
     if (comment.kind !== 'review-comment' || comment.inReplyTo !== undefined || typeof comment.id !== 'number') return [];
     if (comment.path === null || comment.line === null || comment.outdated === true || comment.resolved === true) return [];
-    if (bare(comment.author) !== bare(login)) return [];
+    if (!isBaselineLogin(comment.author, login)) return [];
     return [
       {
         candidate_id: `cand_baseline_${comment.id}`,

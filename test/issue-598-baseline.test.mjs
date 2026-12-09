@@ -20,7 +20,8 @@ import { openDatabase } from '../plugins/review-voice/src/store/db.ts';
 import { recordAudit } from '../plugins/review-voice/src/store/audit.ts';
 import { recordRun } from '../plugins/review-voice/src/store/runs.ts';
 import { GitHubClient } from '../plugins/review-voice/src/github/client.ts';
-import { checkOutcomes } from '../plugins/review-voice/src/store/outcomes.ts';
+import { checkOutcomes, isBaselineLogin } from '../plugins/review-voice/src/store/outcomes.ts';
+import { baselineCandidates } from '../plugins/review-voice/src/cli/check-candidates.ts';
 import { compareBaseline, formatBaselineText, lensReader } from '../plugins/review-voice/src/evaluate/baseline.ts';
 import { loadConfig } from '../plugins/review-voice/src/policy/load.ts';
 import { runInProcess } from '../plugins/review-voice/src/cli.ts';
@@ -449,4 +450,34 @@ test('#598: post --recheck-thread skips the baseline claim\'s own comment, and s
   assert.equal(other.exitCode, 8, JSON.stringify(other.output));
   assert.deepEqual(other.output.findings.map((f) => f.raisedBy), ['a-colleague']);
   assert.equal(other.posts, 0);
+});
+
+test('#598: a baseline login ending in [bot] matches only that bot, and one without the suffix matches either form', async () => {
+  assert.equal(isBaselineLogin('coderabbitai[bot]', 'CodeRabbitAI[bot]'), true);
+  assert.equal(isBaselineLogin('coderabbitai', 'coderabbitai[bot]'), false, 'a person named foo is not foo[bot]');
+  assert.equal(isBaselineLogin('coderabbitai[bot]', 'coderabbitai'), true);
+  assert.equal(isBaselineLogin('CodeRabbitAI', 'coderabbitai'), true);
+  assert.equal(isBaselineLogin('coderabbitai-x[bot]', 'coderabbitai'), false);
+
+  const thread = [
+    { id: 1, path: 'src/a.ts', line: 3, author: 'coderabbitai[bot]', body: 'The bot.', kind: 'review-comment' },
+    { id: 2, path: 'src/a.ts', line: 4, author: 'coderabbitai', body: 'A person with the bot name.', kind: 'review-comment' },
+  ];
+  assert.deepEqual(baselineCandidates(thread, 'coderabbitai[bot]').map((c) => c.baseline_comment.id), [1]);
+  assert.deepEqual(baselineCandidates(thread, 'coderabbitai').map((c) => c.baseline_comment.id), [1, 2]);
+
+  // evaluate --baseline reads the same way: a person's comment is not the bot's.
+  await withDb(async (db) => {
+    recordReviewedRun(db);
+    const base = fakeGitHub();
+    const impl = async (url, init) => {
+      const response = await base(url, init);
+      if (new URL(String(url)).pathname !== `/repos/${REPO}/pulls/${PR}/comments`) return response;
+      const all = await response.json();
+      return json([...all, comment(709, 'coderabbitai', 'src/q.ts', 9)]);
+    };
+    const followed = (login) => checkOutcomes({ db, client: client(impl), allowlist: [REPO], since: SINCE, baseline: login, store: false }).then((r) => r.baselineFindings.map((b) => b.commentId).sort());
+    assert.deepEqual(await followed('coderabbitai[bot]'), [701, 702, 703]);
+    assert.deepEqual(await followed('coderabbitai'), [701, 702, 703, 709]);
+  });
 });

@@ -36,7 +36,7 @@ review:
   # Needs baseline_login; without it nothing is added and a warning says so.
   baseline_as_evidence: false
   # The bot whose comments baseline_as_evidence adds, e.g. coderabbitai[bot]
-  # ([bot] optional).
+  # (with [bot], only that bot matches; without it, either form does).
   # baseline_login: coderabbitai[bot]
   # Paths that are this repository's own code although a directory in them
   # has a name that dependency directories use (vendor, third_party,

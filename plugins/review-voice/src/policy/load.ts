@@ -152,7 +152,7 @@ export interface LoadedConfig {
    * the verifier, never as findings. Off by default.
    */
   baselineAsEvidence: boolean;
-  /** `review.baseline_login`: the bot whose comments `baseline_as_evidence` adds, with or without `[bot]`. None by default. */
+  /** `review.baseline_login`: the bot whose comments `baseline_as_evidence` adds; with `[bot]` only that bot matches, without it either form does. None by default. */
   baselineLogin: string | null;
   /**
    * `review.first_party_paths`: globs for paths that are never classified as
