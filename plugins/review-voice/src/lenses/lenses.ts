@@ -215,7 +215,6 @@ function parseWhenLens(path: string, front: Record<string, unknown>, body: strin
   if (extra !== undefined) return `when.${extra} is not a trigger (paths, labels)`;
   const paths = strings(when['paths'], 'when.paths');
   if (typeof paths === 'string') return paths;
-  // shortcut: a label glob such as `scope: *` only matches a label spelt exactly that way, since labels match literally here; match globs when a lens needs one.
   const labels = strings(when['labels'], 'when.labels');
   if (typeof labels === 'string') return labels;
   if (paths.length === 0 && labels.length === 0) return 'when names no paths or labels, so the lens could never fire';
@@ -316,7 +315,11 @@ export function selectLenses(
       if (files.length > 0) fired.push({ kind: 'added_line_patterns', value: source, files });
     }
     for (const label of lens.triggers.labels) {
-      if (hasLabel(view.labels, label)) fired.push({ kind: 'labels', value: label, files: [...view.files] });
+      // A label holding a glob character is a pattern, as other lens readers treat it: `scope: *` fires on any scope label.
+      const matched = /[*?[{]/.test(label)
+        ? governsAny([label.toLowerCase()], view.labels.map((name) => name.toLowerCase()))
+        : hasLabel(view.labels, label);
+      if (matched) fired.push({ kind: 'labels', value: label, files: [...view.files] });
     }
     for (const team of lens.triggers.owners) {
       // CODEOWNERS spells a team `@org/team`; a lens may write it with or without the `@`, in any case.
