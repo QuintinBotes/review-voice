@@ -26,6 +26,8 @@ export interface StagePlan {
   stages: Record<StageName, { run: boolean; model: string | null }>;
   /** `others: null` means the other lanes are off. */
   laneModels: { diff: string; others: string | null };
+  /** How many times the diff lane runs: `review.samples` in thorough, else 1 (docs/adr/0047). */
+  samples: number;
   /** The configured overrides, kept so a per-finding model honours them. */
   overrides: ModelOverrides;
   /**
@@ -58,6 +60,8 @@ export interface PlanInput {
   runners?: LoadedConfig['runners'] | undefined;
   /** Who wrote the change, from `--authorship`; absent means not known. */
   authorship?: Authorship | undefined;
+  /** `review.samples`; absent means 1, no sampling. */
+  samples?: number | undefined;
 }
 
 const SONNET = 'sonnet';
@@ -144,6 +148,8 @@ export function resolvePlan(input: PlanInput): StagePlan {
       edit: { run: true, model: overrides.edit ?? SONNET },
     },
     laneModels: { diff: diffLane, others: otherLanes },
+    // Sampling buys recall where risk is high; only thorough pays for it.
+    samples: thorough ? (input.samples ?? 1) : 1,
     overrides,
     families: challengeFamily(input),
     runners: input.runners?.external ?? {},

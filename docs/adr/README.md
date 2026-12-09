@@ -55,3 +55,4 @@ after that gate. 0021 to 0031 make Review Voice a watcher; see
 | [0041](0041-holds-are-recorded-as-data.md) | Holds are recorded as data | Accepted |
 | [0042](0042-the-actions-reviews-are-recovered-from-github.md) | The Action's reviews are recovered from GitHub | Accepted |
 | [0044](0044-team-lenses-are-selected-by-code-and-answered.md) | Team lenses are selected by code and answered | Accepted |
+| [0047](0047-a-review-is-reused-sampled-and-seeded-by-prechecks.md) | A review is reused on the same inputs, sampled where risk is high, and seeded by lens prechecks | Accepted |

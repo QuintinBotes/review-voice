@@ -389,7 +389,7 @@ async function runFixture(fixture: Fixture, index: number, context: Context): Pr
   process.chdir(repoDir);
   try {
     report = await runReview(
-      { repository: REPOSITORY, pullNumber: PULL_NUMBER, mode: context.options.mode, post: false, out: null, since: null, full: false, recheckThread: false },
+      { repository: REPOSITORY, pullNumber: PULL_NUMBER, mode: context.options.mode, post: false, out: null, since: null, full: false, recheckThread: false, fresh: true },
       {
         command: context.deps.commandWith(shim),
         client: new GitHubClient({ allowlist: [REPOSITORY], token: PLACEHOLDER_TOKEN, fetchImpl: shim, sleep: async () => {} }),

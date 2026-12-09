@@ -26,6 +26,12 @@ review:
   # Which stages run and on which model (docs/adr/0025): fast, standard,
   # thorough, or auto, which picks from the diff. `--mode` beats this.
   mode: auto
+  # How many times a thorough review runs the diff lane, 1 to 5 (docs/adr/0047).
+  # Candidates on one path within 3 lines merge, each with sample_agreement,
+  # and the union is verified. Each sample is one more analyst call. Only
+  # thorough samples; sampling by queue risk waits for a risk score (#593).
+  # The default, 1, does not sample; 2 adds one analyst call where risk is high.
+  # samples: 2
   # Also read the issues the description closes (`Closes #12`; same repository,
   # at most five). A quote from an issue is checked like one from the description.
   linked_issues: false

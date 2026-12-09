@@ -36,7 +36,7 @@ Does any loop run a query per item? Is eager loading used where a projection wou
 | `owners` | no | Who keeps the lens: teams or logins. |
 | `category` | yes | One of the finding categories (`schemas/finding-category.schema.json`). |
 | `triggers` | yes | At least one of the lists below. Any one firing selects the lens. |
-| `precheck` | no | Exactly one of `semgrep` (a `.yaml` rule under `.review-voice/lenses/`) or `grep` (one fixed string). |
+| `precheck` | no | Exactly one of `semgrep` (a `.yaml` rule under `.review-voice/lenses/`) or `grep` (one fixed string), and optionally `promote: true` (step 5 below). |
 | `min_tier` | no | `nit`, `minor`, `important` or `blocking`. Recorded and given to the analyst; nothing enforces it yet (#596). |
 
 Triggers, matched against the reviewed files of the change (a lock file or
@@ -69,8 +69,8 @@ with its reason on stderr and in `skipped`; the other lenses still run.
 
 3. A `grep` precheck's hits on the lens's added lines, and a `semgrep`
    precheck's SARIF results on the lens's files (`evidence --lenses`), become
-   `lens_signal` evidence. A signal supports a candidate; it is never a finding
-   on its own. A semgrep precheck is a command, so it runs only when the
+   `lens_signal` evidence. Without `promote`, a signal supports a candidate; it
+   is never a finding on its own. A semgrep precheck is a command, so it runs only when the
    trusted config sets `static_evidence.enabled: true` (ADR 0003); otherwise,
    or with `REVIEW_VOICE_NO_COMMANDS=1`, it is listed in `didNotRun` and never
    reported as passed. A grep precheck runs no program and always runs.
@@ -79,7 +79,22 @@ with its reason on stderr and in `skipped`; the other lenses still run.
    `not_applicable`, with a line. A candidate a lens led to carries `lens_id`.
    `check-candidates --lenses` refuses a missing or inconsistent answer, the
    analyst is asked once more, and a second miss fails the run (exit 7).
-5. `record --lenses` keeps the selection and the answers; `explain` lists them,
+5. With `precheck.promote: true`, each hit also becomes a candidate with
+   `source: precheck`, the lens's `category`, its `min_tier` as severity
+   (`minor` when unset), `lens_id`, and an analyst confidence of 0.5, unless a
+   candidate of the same lens already sits within 3 lines. It goes to the
+   candidate check, the verifier, the challenge and the confidence floor like
+   any candidate, so a known pattern no longer depends on the analyst noticing
+   it, and a hit the code does not bear out is still not posted
+   ([ADR 0047](adr/0047-a-review-is-reused-sampled-and-seeded-by-prechecks.md)).
+
+   ```yaml
+   precheck:
+     grep: '.Include('
+     promote: true
+   ```
+
+6. `record --lenses` keeps the selection and the answers; `explain` lists them,
    and each finding shows its lens. `evaluate --json` reports
    `precision_breakdown.by_lens` from your keep and dismiss labels.
 

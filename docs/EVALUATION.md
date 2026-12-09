@@ -726,6 +726,15 @@ between runs with no change to the plugin, and a difference of one fixture is
 not a trend. `--runs` measures that spread. The figures are goals, reported
 and not gated.
 
+`recall` always reviews afresh: it never reads the result cache `review`
+keeps (docs/adr/0047), so each fixture is its own review even when two share a
+diff, and `evaluate calibration --stability` re-verifies stored candidates
+without running the driver. With `review.samples` above 1 (the default is 1),
+a thorough run samples the diff lane that many times and verifies the union,
+each candidate with `sample_agreement`. The sampled and unsampled recall have
+not been measured against each other yet; that needs two paid recall runs, one
+with `review.samples: 2`, and so does choosing k from measured gains.
+
 The frozen fixture set must not be tuned against. Editing a prompt until these
 fixtures pass measures the prompt's fit to the fixtures, not the reviewer; a
 fixture that is wrong is fixed in its own change, with the reason.
@@ -966,6 +975,40 @@ lost (`lostAt`, described under "Where a miss was lost"). Of the 241 misses,
 lines of the listed line. Of the rest, 41 are `not-raised`, 23 are
 `verifier-rejected`, 17 are `below-gate`, 5 are `challenge` and 2 are
 `held-other`. Of the 299 completed reviews, 69 ended in `APPROVE`.
+
+#### What `posted-elsewhere` is on this set (#597)
+
+`posted-elsewhere` means no candidate came within 3 lines of the listed line
+and the review posted at least one finding somewhere else. The question was
+whether those are real findings anchored outside the causal line, which a
+wider re-anchoring or a hunk-level match would recover. Read from `results.json`
+and `import.json` above, with no model call, the 153 break down as follows.
+
+| Where the run's findings were | Misses |
+|---|---|
+| None on the issue's file; every one of these pull requests lists another issue in another file | 81 |
+| On the issue's file, at a distance that puts the nearest finding within 3 lines of another listed issue of the same pull request | 47 |
+| On the issue's file, which lists other issues, but not near any of them | 16 |
+| On the issue's file, which lists no other issue | 9 |
+
+Every one of the 153 is on a pull request that lists more than one issue (the
+median is 4 per pull request, up to 14), and 88 of them posted exactly one
+finding. Each listed issue is its own run of the whole diff, scored on that
+issue alone, so a review that finds a different listed defect is scored as a
+miss for this one. That is the set's design meeting a reviewer that posts one
+to three findings, not an anchoring fault.
+
+So the matching code is unchanged. Widening the tolerance to 10 lines would
+turn 22 of these misses into hits, and in 13 of them the nearest finding sits
+where another listed issue is, so it would credit one defect's finding to
+another. Matching on the hunk would do the same wherever two issues share a
+hunk. The `lineDelta` of the 9 on a file with no other listed issue is 4, 5,
+5, 13, 14, 14, 36, 39 and 47: at most three are near enough for a wider
+re-anchor to matter. Recovering the 81 and 47 needs a different protocol, one
+review per pull request scored against every listed issue, which is a
+benchmark run and has not been measured. The results file records the
+distance to the nearest finding but not where each posted finding was, so this
+table cannot say which listed issue a finding on another file matched.
 
 | Refusal | Count |
 |---|---|

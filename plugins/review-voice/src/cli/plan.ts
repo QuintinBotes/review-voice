@@ -47,6 +47,7 @@ export async function planCommand(argv: string[]): Promise<number> {
     reproductionConfigured: config !== null && config.reproduction.enabled && config.reproduction.runners.length > 0,
     runners: config?.runners,
     authorship,
+    samples: config?.samples,
   });
   console.log(JSON.stringify(plan, null, 2));
   return 0;

@@ -1,6 +1,7 @@
 import { withComparisons } from '../evidence/comparisons.ts';
 import type { EvidenceReport } from '../evidence/types.ts';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { claudeBin } from '../agents/claude-cli.ts';
@@ -18,7 +19,10 @@ import { blockingContext, isSuppressionExempt, type MissingContext } from '../sc
 import { recordAudit } from '../store/audit.ts';
 import { openDatabase } from '../store/db.ts';
 import { dataDirectory } from '../store/paths.ts';
-import { describeFamilies, describeProvenance, heldProblem, runDetail, type HeldFinding, type RunFamilies, type RunProvenance, type StageTiming } from '../store/runs.ts';
+import { challengeNotRun, describeFamilies, describeProvenance, hashDiff, heldProblem, runDetail, type HeldFinding, type RunFamilies, type RunProvenance, type StageTiming } from '../store/runs.ts';
+import { activePolicyVersions } from '../policy/versions.ts';
+import { pluginVersion } from '../version.ts';
+import { mergeSamples, precheckCandidates, type PromotableLens } from './sampling.ts';
 import { parseChallengeVerdicts } from '../verify/challenge.ts';
 import { parseTieBreaks } from '../verify/reconcile.ts';
 import { detectAuthorship, type Authorship } from './authorship.ts';
@@ -70,6 +74,8 @@ export interface ReviewOptions {
   config?: string | null | undefined;
   /** Who started the review; `driver` (the default) when a person ran it. See `RunProvenance`. */
   origin?: 'driver' | 'watch' | 'action' | undefined;
+  /** `--fresh`: review again even when a recorded run had the same inputs (docs/adr/0047). `evaluate` always sets it. */
+  fresh?: boolean | undefined;
 }
 
 export interface ReviewDeps {
@@ -194,6 +200,10 @@ interface Run {
   followUps: boolean;
   /** Whether `lenses` selected a team lens, which the diff lane must answer (docs/adr/0044). */
   lenses: boolean;
+  /** The hash of the run's inputs (docs/adr/0047); null until computed after `carry`, and for a carried run. */
+  cacheKey: string | null;
+  /** A stage that should have run did not (intent, a tie-break), so the result is not reused. */
+  partial: boolean;
   kept: Json[];
   survivors: Json[];
   setAside: Json[];
@@ -741,7 +751,10 @@ async function intent(run: Run): Promise<void> {
     return null;
   });
   if (result.ok) run.intent = true;
-  else run.notes.push(`Intent extraction failed twice, so the review goes on without it: ${firstLines(result.error)}`);
+  else {
+    run.partial = true;
+    run.notes.push(`Intent extraction failed twice, so the review goes on without it: ${firstLines(result.error)}`);
+  }
 }
 
 /** The schema check alone; exit 1 (anchors, lanes, intent) is the merged check's to report. */
@@ -760,18 +773,41 @@ async function lanes(run: Run): Promise<void> {
     .filter((entry) => entry.eligible && (entry.lane.name === 'diff' || plan.laneModels.others !== null))
     .map((entry) => entry.lane);
   const modelOf = (lane: Lane): string => (lane.name === 'diff' ? plan.laneModels.diff : (plan.laneModels.others ?? plan.laneModels.diff));
-  const results = await inParallel(running, (lane) =>
+  // Thorough runs the diff lane `samples` times and verifies the union (docs/adr/0047).
+  const samples = plan.samples ?? 1;
+  const calls = running.flatMap((lane) => (lane.name === 'diff' ? Array.from({ length: samples }, () => lane) : [lane]));
+  const results = await inParallel(calls, (lane) =>
     agent(run, laneStage(lane), lane.agent, modelOf(lane), prompts.SCHEMAS.candidates, prompts.lanePrompt(files(run), lane), (output) =>
       candidateShape(run, output, run.lenses && lane.name === 'diff'),
     ),
   );
   const output = new Map<string, Json[]>();
+  const answers: Json[] = [];
+  let lost = 0;
   results.forEach((result, index) => {
-    const lane = running[index]!;
-    if (!result.ok) throw new Stop(7, `The ${lane.name} lane failed twice: ${firstLines(result.error)}`);
-    output.set(lane.name, list(withoutCounts(result.output)['candidates']));
-    if (lane.name === 'diff' && run.lenses) writeJson(at(run, 'lens-checks.json'), { lens_checks: withoutCounts(result.output)['lens_checks'] ?? [] });
+    const lane = calls[index]!;
+    // A sample past the first is extra recall: losing it costs that, not the review.
+    const extra = lane.name === 'diff' && calls.indexOf(lane) !== index;
+    if (!result.ok && extra) lost += 1;
+    else if (!result.ok) throw new Stop(7, `The ${lane.name} lane failed twice: ${firstLines(result.error)}`);
+    else if (lane.name === 'diff') answers.push(withoutCounts(result.output));
+    else output.set(lane.name, list(withoutCounts(result.output)['candidates']));
   });
+  if (lost > 0) run.notes.push(`${lost} of ${samples} diff lane samples failed twice, so the candidates are the union of the other ${samples - lost}.`);
+  const raised = samples > 1 ? mergeSamples(answers.map((answer) => list(answer['candidates']))) : list(answers[0]?.['candidates']);
+  if (run.lenses) {
+    // A lens one sample answered `finding` stays answered so, since the union carries that sample's candidate.
+    const checks = new Map<string, Json>();
+    for (const entry of answers.flatMap((answer) => list(answer['lens_checks']))) {
+      const id = String(entry['lens_id']);
+      if (!checks.has(id) || (entry['status'] === 'finding' && checks.get(id)!['status'] !== 'finding')) checks.set(id, entry);
+    }
+    writeJson(at(run, 'lens-checks.json'), { lens_checks: [...checks.values()] });
+    const selected = list(parsed(readFileSync(at(run, 'lenses.json'), 'utf8'))['lenses']) as unknown as PromotableLens[];
+    const evidence = readJson(at(run, 'evidence.json'));
+    const signals = isRecord(evidence) && Array.isArray(evidence['signals']) ? (evidence['signals'] as EvidenceReport['signals']) : [];
+    output.set('diff', [...raised, ...precheckCandidates(selected, signals, raised)]);
+  } else output.set('diff', raised);
 
   const prior = isRecord(run.summary['prior']) ? run.summary['prior']['runId'] : null;
   const args = [
@@ -1048,6 +1084,7 @@ async function tieBreak(run: Run): Promise<void> {
   );
   const rulings = results.flatMap((result, index) => {
     if (result.ok) return [withoutCounts(result.output)];
+    run.partial = true;
     run.notes.push(`The dispute on ${idOf(run.disputes[index]!)} stays unsettled: ${firstLines(result.error)}`);
     return [];
   });
@@ -1390,7 +1427,12 @@ async function record(run: Run, extra: string[]): Promise<void> {
     const actions = (run.deps.env ?? process.env)['GITHUB_ACTIONS'] === 'true';
     run.heldQueue = heldQueue(run.held, actions ? null : run.promoteCall);
   }
+  storeCacheKey(run);
+  await judgeAndPost(run);
+}
 
+/** The verdict on the recorded run, and the post when asked; a branch review has neither. */
+async function judgeAndPost(run: Run): Promise<void> {
   // A branch review has no pull request to judge or post to.
   if (run.options.pullNumber === null) {
     skip(run, 'verdict', 'no pull request');
@@ -1432,6 +1474,106 @@ async function record(run: Run, extra: string[]): Promise<void> {
   // The refusal's own reasons, as text: the Action prints this note as the error when the job fails.
   const why = Array.isArray(reasons) ? reasons.filter((reason): reason is string => typeof reason === 'string').join('; ') : '';
   if (posted.code !== 0) run.notes.push(`post exited ${posted.code}: ${firstLines(posted.stderr) || why}`);
+}
+
+/**
+ * The hash of what decides a review's result (docs/adr/0047): the diff, the
+ * selected lenses and their versions, the approved policy versions, the plan's
+ * mode, samples and model per stage, the plugin version, the configuration the
+ * run read, and whether the repository's commands ran. Any change is a new key.
+ */
+function cacheKeyOf(run: Run): string {
+  const plan = run.plan!;
+  const lenses = list(parsed(readFileSync(at(run, 'lenses.json'), 'utf8'))['lenses']).map((lens) => [lens['id'], lens['version']]);
+  let config = '';
+  try {
+    config = readFileSync(run.configSource?.path ?? '', 'utf8');
+  } catch {
+    // The built-in defaults, which the plugin version already names.
+  }
+  const db = openDatabase();
+  let policies: unknown;
+  try {
+    policies = activePolicyVersions(db);
+  } finally {
+    db.close();
+  }
+  return resultCacheKey({
+    diff: hashDiff(readFileSync(at(run, 'diff.patch'), 'utf8')),
+    lenses,
+    policies,
+    models: { mode: plan.mode, samples: plan.samples ?? 1, stages: plan.stages, lanes: plan.laneModels, challenge: plan.families?.challenge ?? null },
+    plugin: pluginVersion(),
+    config: createHash('sha256').update(config).digest('hex'),
+    commands: !noCommands(run),
+  });
+}
+
+/** Every part of a result cache key; changing any one is a miss. */
+export interface CacheInputs {
+  diff: string;
+  lenses: unknown;
+  policies: unknown;
+  models: unknown;
+  plugin: string;
+  config: string;
+  commands: boolean;
+}
+
+export const resultCacheKey = (inputs: CacheInputs): string => createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
+
+/**
+ * The recorded run with this run's inputs, returned as its result with a
+ * `cached` note, then judged and posted as a new run would be. A pull request
+ * review reuses only a run of the same head, the one `post` accepts. False
+ * when there is none, or under `--fresh`; the key is computed either way, so
+ * a fresh run is reused next time.
+ */
+async function fromCache(run: Run): Promise<boolean> {
+  run.cacheKey = cacheKeyOf(run);
+  if (run.options.fresh === true) return false;
+  const head = run.options.pullNumber === null ? null : run.head;
+  const db = openDatabase();
+  let detail: ReturnType<typeof runDetail> = null;
+  try {
+    const row = db
+      .prepare(
+        "SELECT review_run_id AS id FROM review_runs WHERE json_extract(provenance_json, '$.cacheKey') = ? AND repository = ? AND pull_number IS ? AND (? IS NULL OR head_ref = ?) ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      )
+      .get(run.cacheKey, run.options.repository, run.options.pullNumber, head, head) as { id: string } | undefined;
+    if (row !== undefined) detail = runDetail(db, row.id);
+  } finally {
+    db.close();
+  }
+  if (detail === null) return false;
+  run.runId = detail.reviewRunId;
+  run.findings = detail.findings as unknown as ReviewReport['findings'];
+  run.held = detail.held;
+  run.provenance = detail.provenance;
+  run.families = detail.families;
+  run.text = `${detail.output.trimEnd()}\n`;
+  writeFileSync(at(run, 'review.txt'), run.text);
+  run.notes.push(`cached: the result recorded as run ${detail.reviewRunId} for the same inputs; pass --fresh to review again.`);
+  run.done = true;
+  await judgeAndPost(run);
+  return true;
+}
+
+/** Keeps the run's key beside it. A run a stage did not complete, or a challenger did not judge, is not reused, so the next run can. */
+function storeCacheKey(run: Run): void {
+  const unjudged = run.held.some((entry) => challengeNotRun(entry) || entry.reason.startsWith('challenger failed:'));
+  if (run.cacheKey === null || run.runId === null || run.partial || unjudged) return;
+  try {
+    const db = openDatabase();
+    try {
+      // Beside the provenance in its column, as the families are: no migration, and storedProvenance reads only the keys it knows.
+      db.prepare("UPDATE review_runs SET provenance_json = json_set(provenance_json, '$.cacheKey', ?) WHERE review_run_id = ? AND provenance_json IS NOT NULL").run(run.cacheKey, run.runId);
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    run.notes.push(`The run was not kept for reuse: ${firstLines(error instanceof Error ? error.message : String(error))}`);
+  }
 }
 
 /** record walks verdict and post itself, so the walker has nothing left for `post`. */
@@ -1631,6 +1773,8 @@ export async function runReview(options: ReviewOptions, deps: ReviewDeps): Promi
     intent: false,
     followUps: false,
     lenses: false,
+    cacheKey: null,
+    partial: false,
     kept: [],
     survivors: [],
     setAside: [],
@@ -1685,7 +1829,7 @@ export async function runReview(options: ReviewOptions, deps: ReviewDeps): Promi
       run.stage = stage.name;
       if (stage.kind === 'agent' && run.headDir === null) prepareWorkspace(run);
       await HANDLERS[stage.name](run);
-      if (stage.name === 'carry' && run.done) break;
+      if (stage.name === 'carry' && (run.done || (await fromCache(run)))) break;
     }
   } catch (caught) {
     run.exitCode = caught instanceof Stop ? caught.code : 1;

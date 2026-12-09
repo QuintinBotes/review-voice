@@ -110,6 +110,14 @@ consequence; reject a preference with no nameable consequence. These are
   Keep it only when the stated invariant makes the fallback hide a real
   violation; legitimate optional input or expected error handling refutes it.
 
+## Where a candidate came from
+
+A candidate may carry `sample_agreement`, how many of the diff lane's samples
+raised it, and `source: precheck`, a team lens's precheck hit raised without
+the analyst. Both say where the candidate came from. Neither is a score: a
+candidate every sample raised still needs its evidence, and one sample alone
+is no reason to reject it. Verify each against the code like any other.
+
 ## A candidate with a blocker class
 
 A lane candidate may carry `blocker_class`. Set `blocker_confirmed: true` only

@@ -134,6 +134,8 @@ export interface LoadedConfig {
   structure: StructureConfig;
   /** `review.mode` and `review.models` (docs/adr/0025). */
   costMode: { mode: RequestedMode; models: ModelOverrides };
+  /** `review.samples`: how many times a thorough review runs the diff lane (docs/adr/0047). */
+  samples: number;
   /** `verdict:`, `review.human_review.cap_approval` and `review.suggestions`; see docs/adr/0028 and 0033. */
   verdictPolicy: VerdictPolicy;
   /** `review.lanes` after the built-in diff lane, which is always first (docs/adr/0023). */
@@ -199,7 +201,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
     'lanes', 'suggestions', 'linked_issues', 'max_findings', 'max_words_per_finding', 'max_total_words', 'first_party_paths',
-    'linked_repositories',
+    'linked_repositories', 'samples',
   ],
   'review.human_review': [
     'max_decision_points', 'max_hunk_decision_points', 'sensitive_paths', 'sensitive_exempt_paths', 'test_paths',
@@ -1104,6 +1106,12 @@ function readOutcomes(block: Record<string, unknown> | null, result: LoadedConfi
 }
 
 export const DEFAULT_STABILITY_MAX_CALLS = 200;
+/**
+ * `review.samples`: each sample is one more diff-lane call, so the ceiling bounds what one review can spend.
+ * shortcut: off (1) by default until the owner turns it on (#597 asks for 2), when the thorough-mode test fixtures get a second analyst answer.
+ */
+export const DEFAULT_SAMPLES = 1;
+const MAX_SAMPLES = 5;
 
 /** `evaluate:` (#484). A bad value warns and keeps the default. */
 function readEvaluate(block: Record<string, unknown> | null, result: LoadedConfig): void {
@@ -1501,6 +1509,9 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     readHumanReview(section(review['human_review'], 'review.human_review', result.warnings), result);
     readStructure(section(review['structure'], 'review.structure', result.warnings), result);
     readCostMode(review, result);
+    const samples = review['samples'];
+    if (typeof samples === 'number' && Number.isInteger(samples) && samples >= 1 && samples <= MAX_SAMPLES) result.samples = samples;
+    else if (samples !== undefined) result.warnings.push(`review.samples must be a whole number from 1 to ${MAX_SAMPLES}; using ${DEFAULT_SAMPLES}.`);
     readThresholds(review, result);
     readLanes(review['lanes'], result);
     // On the verdict policy, as cap_approval is, so verdict, post and the
@@ -1606,6 +1617,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     },
     structure: { ...DEFAULT_STRUCTURE },
     costMode: { mode: 'auto', models: {} },
+    samples: DEFAULT_SAMPLES,
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},
