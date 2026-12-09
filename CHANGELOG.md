@@ -31,6 +31,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lenses it would select. No model is called; max reach is left out, as it
   needs the head tree. Ties fall to repository and number. Off by default
   (#593, ADR 0038 amendment).
+- `review` returns the recorded result, with a `cached` note, when a completed
+  run had the same inputs: the diff, the selected lenses and their versions,
+  the approved policy versions, the mode and model per stage, the plugin
+  version, the config and whether commands ran (a pull request review also needs
+  the same head). It is then judged and posted as a new run would be. `--fresh`
+  reviews again; `recall` and the benchmark always do. A run a stage did not
+  complete, or a challenger did not judge, is not reused. In `thorough` mode
+  the diff lane runs `review.samples` times (1 to 5; the default, 1, does not
+  sample), candidates on
+  one path within 3 lines merge, each carries `sample_agreement`, and the union
+  is verified; agreement is evidence for the verifier, never a score. A lens
+  precheck with `promote: true` turns each hit into a `source: precheck`
+  candidate that still goes through verification, the challenge and the
+  confidence floor. `recall --samples <k>` (and `plan --samples`) set the
+  sample count, and the weekly `Recall` workflow runs a second pass with
+  `--samples 2`, reporting recall with and without sampling side by side in the
+  job summary and the artifact. `EVALUATION.md` explains the benchmark's `posted-elsewhere`
+  misses: mostly findings on another listed issue of the same pull request, so
+  the matching is unchanged (#597, ADR 0047). `review.sample_above` (a risk
+  score above 0 and at most 1) makes any mode sample, at least twice, once the
+  change's queue risk score reaches it; the plan JSON records
+  `sampledByRisk` (#597, ADR 0047 amendment).
 - Team lenses: versioned checklists under `.review-voice/lenses/` with trigger
   frontmatter (paths, added-line patterns, labels, structural signals) and an
   optional semgrep or fixed-string precheck (semgrep only with

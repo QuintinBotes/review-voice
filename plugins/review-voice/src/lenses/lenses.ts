@@ -49,7 +49,8 @@ export interface Lens {
   /** Repository-relative path of the lens file. */
   path: string;
   triggers: LensTriggers;
-  precheck: { semgrep: string } | { grep: string } | null;
+  /** `promote: true` makes each hit a `source: precheck` candidate (docs/adr/0047); otherwise a hit is evidence only. */
+  precheck: (({ semgrep: string } | { grep: string }) & { promote?: true }) | null;
   checklist: string;
 }
 
@@ -72,7 +73,7 @@ export interface SelectedLens {
   files: string[];
   checklist: string;
   /** A semgrep precheck carries its rule as the trusted tree holds it, so `evidence` runs that one. */
-  precheck?: { grep: string } | { semgrep: string; rule: string };
+  precheck?: ({ grep: string } | { semgrep: string; rule: string }) & { promote?: true };
 }
 
 export interface LensReport {
@@ -151,10 +152,11 @@ export function parseLens(path: string, text: string): Lens | string {
   let precheck: Lens['precheck'] = null;
   const rawPrecheck = front['precheck'];
   if (rawPrecheck !== undefined) {
-    const { semgrep, grep } = isRecord(rawPrecheck) ? rawPrecheck : {};
-    if (!isRecord(rawPrecheck) || Object.keys(rawPrecheck).length !== 1 || (semgrep === undefined && grep === undefined)) {
-      return 'precheck must hold exactly one of semgrep or grep';
+    const { semgrep, grep, promote } = isRecord(rawPrecheck) ? rawPrecheck : {};
+    if (!isRecord(rawPrecheck) || Object.keys(rawPrecheck).filter((key) => key !== 'promote').length !== 1 || (semgrep === undefined && grep === undefined)) {
+      return 'precheck must hold exactly one of semgrep or grep, and may add promote';
     }
+    if (promote !== undefined && typeof promote !== 'boolean') return 'precheck.promote must be true or false';
     if (semgrep !== undefined) {
       const rule = typeof semgrep === 'string' ? posix.normalize(semgrep) : '';
       if (!rule.startsWith(`${LENS_DIRECTORY}/`) || !/\.ya?ml$/.test(rule) || !/^[\w./-]+$/.test(rule)) {
@@ -166,6 +168,7 @@ export function parseLens(path: string, text: string): Lens | string {
     } else {
       return 'precheck.grep must be one line of at most 200 characters';
     }
+    if (promote === true) precheck = { ...precheck, promote: true };
   }
 
   const checklist = text.slice(match[0].length).trim();
@@ -367,7 +370,8 @@ export async function lensReport(
       loaded.skipped.push({ path: precheck.semgrep, reason: `larger than ${MAX_FILE_BYTES} bytes, so lens ${entry.id} runs without its precheck` });
       lenses.push(entry);
     } else {
-      lenses.push({ ...entry, precheck: { semgrep: precheck.semgrep, rule: (await source.read(precheck.semgrep)).toString('utf8') } });
+      const rule = (await source.read(precheck.semgrep)).toString('utf8');
+      lenses.push({ ...entry, precheck: { semgrep: precheck.semgrep, rule, ...(precheck.promote === true ? { promote: true as const } : {}) } });
     }
   }
   return {

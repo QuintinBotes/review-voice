@@ -56,5 +56,6 @@ after that gate. 0021 to 0031 make Review Voice a watcher; see
 | [0042](0042-the-actions-reviews-are-recovered-from-github.md) | The Action's reviews are recovered from GitHub | Accepted, amended 2026-12-09 by 0048 (`sync --team`) |
 | [0044](0044-team-lenses-are-selected-by-code-and-answered.md) | Team lenses are selected by code and answered | Accepted |
 | [0046](0046-routing-by-label-and-codeowners-is-a-lookup.md) | Routing by label and CODEOWNERS is a lookup | Accepted |
+| [0047](0047-a-review-is-reused-sampled-and-seeded-by-prechecks.md) | A review is reused on the same inputs, sampled where risk is high, and seeded by lens prechecks | Accepted |
 | [0048](0048-claims-through-the-check-run-and-pooled-outcomes.md) | Claims through the check run, and pooled outcomes | Accepted |
 | [0049](0049-a-team-policy-repository-approved-by-maintainers.md) | A team policy repository, approved by its maintainers | Accepted |

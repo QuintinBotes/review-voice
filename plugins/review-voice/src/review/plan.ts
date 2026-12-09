@@ -26,6 +26,8 @@ export interface StagePlan {
   stages: Record<StageName, { run: boolean; model: string | null }>;
   /** `others: null` means the other lanes are off. */
   laneModels: { diff: string; others: string | null };
+  /** How many times the diff lane runs: `review.samples` in thorough, else 1 (docs/adr/0047). */
+  samples: number;
   /** The configured overrides, kept so a per-finding model honours them. */
   overrides: ModelOverrides;
   /**
@@ -58,6 +60,10 @@ export interface PlanInput {
   runners?: LoadedConfig['runners'] | undefined;
   /** Who wrote the change, from `--authorship`; absent means not known. */
   authorship?: Authorship | undefined;
+  /** `review.samples`; absent means 1, no sampling. */
+  samples?: number | undefined;
+  /** The change's risk score reached `review.sample_above`, so any mode samples (docs/adr/0047). */
+  sampleByRisk?: boolean | undefined;
 }
 
 const SONNET = 'sonnet';
@@ -144,6 +150,8 @@ export function resolvePlan(input: PlanInput): StagePlan {
       edit: { run: true, model: overrides.edit ?? SONNET },
     },
     laneModels: { diff: diffLane, others: otherLanes },
+    // Sampling buys recall where risk is high: thorough pays for it, and so does any mode once the risk score reaches review.sample_above.
+    samples: thorough || input.sampleByRisk === true ? (input.samples ?? 1) : 1,
     overrides,
     families: challengeFamily(input),
     runners: input.runners?.external ?? {},

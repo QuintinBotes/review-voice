@@ -52,6 +52,18 @@ review:
   # as a suggestion; it is added only with writes.labels_enabled.
   # label_rules:
   #   - { paths: ['**/migrations/**'], label: 'area:database' }
+  # How many times a thorough review runs the diff lane, 1 to 5 (docs/adr/0047).
+  # Candidates on one path within 3 lines merge, each with sample_agreement,
+  # and the union is verified. Each sample is one more analyst call. Only
+  # thorough samples, unless sample_above is set.
+  # The default, 1, does not sample; 2 adds one analyst call where risk is high.
+  # samples: 2
+  # A queue risk score (0 to 1; docs/WATCHER.md) at which a review samples in
+  # any mode: the diff lane runs `samples` times, at least 2. The score is
+  # computed from the change's production lines, decision points, sensitive
+  # paths and removed controls, weighted by queue.rank.weights; age is left out.
+  # Unset, only thorough samples.
+  # sample_above: 0.5
   # Also read the issues the description closes (`Closes #12`; same repository,
   # at most five). A quote from an issue is checked like one from the description.
   linked_issues: false

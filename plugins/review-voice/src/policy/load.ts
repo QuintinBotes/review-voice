@@ -164,6 +164,10 @@ export interface LoadedConfig {
   escalation: EscalationConfig;
   /** `writes.request_reviewers_enabled`: a confirmed post may also request the escalation's owners. Off by default. */
   requestReviewersEnabled: boolean;
+  /** `review.samples`: how many times a thorough review runs the diff lane (docs/adr/0047). */
+  samples: number;
+  /** `review.sample_above`: a risk score from 0 to 1 at which any mode samples; null is never (docs/adr/0047). */
+  sampleAbove: number | null;
   /** `verdict:`, `review.human_review.cap_approval` and `review.suggestions`; see docs/adr/0028 and 0033. */
   verdictPolicy: VerdictPolicy;
   /** `review.lanes` after the built-in diff lane, which is always first (docs/adr/0023). */
@@ -229,7 +233,7 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
     'lanes', 'suggestions', 'linked_issues', 'max_findings', 'max_words_per_finding', 'max_total_words', 'first_party_paths',
-    'linked_repositories', 'mode_by_label', 'label_rules',
+    'linked_repositories', 'mode_by_label', 'label_rules', 'samples', 'sample_above',
   ],
   'review.label_rules[]': ['paths', 'label'],
   'review.human_review': [
@@ -1294,6 +1298,12 @@ function readOutcomes(block: Record<string, unknown> | null, result: LoadedConfi
 }
 
 export const DEFAULT_STABILITY_MAX_CALLS = 200;
+/**
+ * `review.samples`: each sample is one more diff-lane call, so the ceiling bounds what one review can spend.
+ * shortcut: off (1) by default until the owner turns it on (#597 asks for 2), when the thorough-mode test fixtures get a second analyst answer.
+ */
+export const DEFAULT_SAMPLES = 1;
+const MAX_SAMPLES = 5;
 
 /** `evaluate:` (#484). A bad value warns and keeps the default. */
 function readEvaluate(block: Record<string, unknown> | null, result: LoadedConfig): void {
@@ -1797,6 +1807,12 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     if (humanReview !== null) readEscalation(humanReview, result);
     readStructure(section(review['structure'], 'review.structure', result.warnings), result);
     readCostMode(review, result);
+    const samples = review['samples'];
+    if (typeof samples === 'number' && Number.isInteger(samples) && samples >= 1 && samples <= MAX_SAMPLES) result.samples = samples;
+    else if (samples !== undefined) result.warnings.push(`review.samples must be a whole number from 1 to ${MAX_SAMPLES}; using ${DEFAULT_SAMPLES}.`);
+    const sampleAbove = review['sample_above'];
+    if (typeof sampleAbove === 'number' && sampleAbove > 0 && sampleAbove <= 1) result.sampleAbove = sampleAbove;
+    else if (sampleAbove !== undefined) result.warnings.push('review.sample_above must be a risk score above 0 and at most 1; ignoring it, so only thorough samples.');
     readThresholds(review, result);
     readLanes(review['lanes'], result);
     readLabelRules(review['label_rules'], result);
@@ -1910,6 +1926,8 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
     labelsEnabled: false,
     escalation: { route: [], fallback: null },
     requestReviewersEnabled: false,
+    samples: DEFAULT_SAMPLES,
+    sampleAbove: null,
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},

@@ -528,6 +528,7 @@ async function reviewCommand(argv: string[]): Promise<number> {
       expectHead: flag(argv, '--expect-head'),
       config: flag(argv, '--config'),
       origin: reviewOrigin,
+      fresh: argv.includes('--fresh'),
     },
     {
       command: (args, stdin) => runInProcess(args, { stdin }),

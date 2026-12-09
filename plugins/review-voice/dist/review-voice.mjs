@@ -2040,8 +2040,8 @@ function changedLines(file2, line3) {
   const byDistance = [.../* @__PURE__ */ new Set([...file2.added, ...file2.deletionSites])].sort(
     (left, right) => Math.abs(left - line3) - Math.abs(right - line3) || left - right
   );
-  const near = byDistance.filter((changed) => Math.abs(changed - line3) <= 3);
-  return near.length > 0 ? near : byDistance.slice(0, 1);
+  const near2 = byDistance.filter((changed) => Math.abs(changed - line3) <= 3);
+  return near2.length > 0 ? near2 : byDistance.slice(0, 1);
 }
 function patchLineFor(hunks, line3) {
   for (const [path, file2] of hunks) {
@@ -3101,6 +3101,8 @@ function resolvePlan(input) {
       edit: { run: true, model: overrides.edit ?? SONNET }
     },
     laneModels: { diff: diffLane, others: otherLanes },
+    // Sampling buys recall where risk is high: thorough pays for it, and so does any mode once the risk score reaches review.sample_above.
+    samples: thorough || input.sampleByRisk === true ? input.samples ?? 1 : 1,
     overrides,
     families: challengeFamily(input),
     runners: input.runners?.external ?? {}
@@ -10587,10 +10589,11 @@ function parseLens(path, text5) {
   let precheck = null;
   const rawPrecheck = front["precheck"];
   if (rawPrecheck !== void 0) {
-    const { semgrep, grep } = isRecord(rawPrecheck) ? rawPrecheck : {};
-    if (!isRecord(rawPrecheck) || Object.keys(rawPrecheck).length !== 1 || semgrep === void 0 && grep === void 0) {
-      return "precheck must hold exactly one of semgrep or grep";
+    const { semgrep, grep, promote } = isRecord(rawPrecheck) ? rawPrecheck : {};
+    if (!isRecord(rawPrecheck) || Object.keys(rawPrecheck).filter((key2) => key2 !== "promote").length !== 1 || semgrep === void 0 && grep === void 0) {
+      return "precheck must hold exactly one of semgrep or grep, and may add promote";
     }
+    if (promote !== void 0 && typeof promote !== "boolean") return "precheck.promote must be true or false";
     if (semgrep !== void 0) {
       const rule = typeof semgrep === "string" ? posix2.normalize(semgrep) : "";
       if (!rule.startsWith(`${LENS_DIRECTORY}/`) || !/\.ya?ml$/.test(rule) || !/^[\w./-]+$/.test(rule)) {
@@ -10602,6 +10605,7 @@ function parseLens(path, text5) {
     } else {
       return "precheck.grep must be one line of at most 200 characters";
     }
+    if (promote === true) precheck = { ...precheck, promote: true };
   }
   const checklist = text5.slice(match[0].length).trim();
   if (checklist === "") return "the checklist body is empty";
@@ -10754,7 +10758,8 @@ async function lensReport(reader, manifest, diff, limits, team) {
       loaded.skipped.push({ path: precheck.semgrep, reason: `larger than ${MAX_FILE_BYTES} bytes, so lens ${entry.id} runs without its precheck` });
       lenses.push(entry);
     } else {
-      lenses.push({ ...entry, precheck: { semgrep: precheck.semgrep, rule: (await source.read(precheck.semgrep)).toString("utf8") } });
+      const rule = (await source.read(precheck.semgrep)).toString("utf8");
+      lenses.push({ ...entry, precheck: { semgrep: precheck.semgrep, rule, ...precheck.promote === true ? { promote: true } : {} } });
     }
   }
   return {
@@ -17658,8 +17663,8 @@ function sharedLocations(a, b) {
       if (taken.has(i)) continue;
       const right = b[i];
       if (right.path !== left.path) continue;
-      const near = left.line === null || right.line === null ? left.line === right.line : Math.abs(left.line - right.line) <= AGREEMENT_LINE_TOLERANCE;
-      if (!near) continue;
+      const near2 = left.line === null || right.line === null ? left.line === right.line : Math.abs(left.line - right.line) <= AGREEMENT_LINE_TOLERANCE;
+      if (!near2) continue;
       taken.add(i);
       shared += 1;
       break;
@@ -17899,13 +17904,13 @@ async function checkOutcomes(options) {
     }
     try {
       const context2 = await readPull(options.client, repository, pullNumber, result.warnings);
-      const cut4 = context2.replies.length >= READ_LIMIT;
-      if (cut4 && options.pullNumber !== void 0) result.warnings.push(`${repository}#${pullNumber}: only the first ${READ_LIMIT} inline comments were read, so no reply is offered on it`);
+      const cut5 = context2.replies.length >= READ_LIMIT;
+      if (cut5 && options.pullNumber !== void 0) result.warnings.push(`${repository}#${pullNumber}: only the first ${READ_LIMIT} inline comments were read, so no reply is offered on it`);
       const own = /* @__PURE__ */ new Set();
       for (const run of runs) {
         const followed = await followRun(options, context2, run, viewerLogin);
         result.outcomes.push(...followed.outcomes);
-        if (!cut4) result.questions.push(...followed.questions);
+        if (!cut5) result.questions.push(...followed.questions);
         for (const id of followed.reviewIds) own.add(id);
       }
       result.reviewerFindings.push(...await followReviewers(options, context2, runs, own));
@@ -18057,12 +18062,12 @@ function covers(detail, path) {
   return scope.kind !== "unchanged" && scope.files.includes(path);
 }
 function classifyReviewerComment(detail, path, line3) {
-  const near = (at2) => at2.path === path && typeof at2.line === "number" && Math.abs(at2.line - line3) <= AGREEMENT_LINE_TOLERANCE;
-  if (detail.findings.some(near)) return { class: "also_posted", stage: null, lane: null };
+  const near2 = (at2) => at2.path === path && typeof at2.line === "number" && Math.abs(at2.line - line3) <= AGREEMENT_LINE_TOLERANCE;
+  if (detail.findings.some(near2)) return { class: "also_posted", stage: null, lane: null };
   const scores = Array.isArray(detail.scores) ? detail.scores : [];
-  const held = detail.held.find(near);
+  const held = detail.held.find(near2);
   if (held !== void 0) return { class: "held", stage: held.verdict, lane: scores.find((score3) => score3.candidateId === held.candidateId)?.lane ?? null };
-  const score2 = scores.find(near);
+  const score2 = scores.find(near2);
   if (score2 !== void 0) return { class: "rejected", stage: score2.gate ?? (score2.eligible === true ? "not-posted" : "score"), lane: score2.lane ?? null };
   return { class: "never_raised", stage: null, lane: null };
 }
@@ -18636,7 +18641,9 @@ var CONFIG_KEYS = {
     "first_party_paths",
     "linked_repositories",
     "mode_by_label",
-    "label_rules"
+    "label_rules",
+    "samples",
+    "sample_above"
   ],
   "review.label_rules[]": ["paths", "label"],
   "review.human_review": [
@@ -19594,6 +19601,8 @@ function readOutcomes(block, result) {
   }
 }
 var DEFAULT_STABILITY_MAX_CALLS = 200;
+var DEFAULT_SAMPLES = 1;
+var MAX_SAMPLES = 5;
 function readEvaluate(block, result) {
   if (block === null) {
     result.warnings.push("evaluate must be a mapping; using the defaults.");
@@ -19979,6 +19988,12 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners, honou
     if (humanReview !== null) readEscalation(humanReview, result);
     readStructure(section(review2["structure"], "review.structure", result.warnings), result);
     readCostMode(review2, result);
+    const samples = review2["samples"];
+    if (typeof samples === "number" && Number.isInteger(samples) && samples >= 1 && samples <= MAX_SAMPLES) result.samples = samples;
+    else if (samples !== void 0) result.warnings.push(`review.samples must be a whole number from 1 to ${MAX_SAMPLES}; using ${DEFAULT_SAMPLES}.`);
+    const sampleAbove = review2["sample_above"];
+    if (typeof sampleAbove === "number" && sampleAbove > 0 && sampleAbove <= 1) result.sampleAbove = sampleAbove;
+    else if (sampleAbove !== void 0) result.warnings.push("review.sample_above must be a risk score above 0 and at most 1; ignoring it, so only thorough samples.");
     readThresholds(review2, result);
     readLanes(review2["lanes"], result);
     readLabelRules(review2["label_rules"], result);
@@ -20066,6 +20081,8 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     labelsEnabled: false,
     escalation: { route: [], fallback: null },
     requestReviewersEnabled: false,
+    samples: DEFAULT_SAMPLES,
+    sampleAbove: null,
     verdictPolicy: { ...DEFAULT_VERDICT_POLICY },
     lanes: [DIFF_LANE],
     thresholds: {},
@@ -21405,13 +21422,13 @@ var MAX_LINKED_ISSUES = 5;
 var MAX_ISSUE_BODY = 1e4;
 var cappedBody = (body) => {
   if (body.length <= MAX_ISSUE_BODY) return body;
-  const cut4 = body.slice(0, MAX_ISSUE_BODY);
-  const paragraph = cut4.lastIndexOf("\n\n");
-  if (paragraph !== -1) return cut4.slice(0, paragraph);
-  const line3 = cut4.lastIndexOf("\n");
-  if (line3 !== -1) return cut4.slice(0, line3);
-  const sentence = [...cut4.matchAll(/[.!?](?=\s)/gu)].at(-1);
-  return sentence === void 0 ? "" : cut4.slice(0, sentence.index + 1);
+  const cut5 = body.slice(0, MAX_ISSUE_BODY);
+  const paragraph = cut5.lastIndexOf("\n\n");
+  if (paragraph !== -1) return cut5.slice(0, paragraph);
+  const line3 = cut5.lastIndexOf("\n");
+  if (line3 !== -1) return cut5.slice(0, line3);
+  const sentence = [...cut5.matchAll(/[.!?](?=\s)/gu)].at(-1);
+  return sentence === void 0 ? "" : cut5.slice(0, sentence.index + 1);
 };
 var CLOSING_REFERENCE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(https?:\/\/([^\s/?#@]+)\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)|([\w.-]+\/[\w.-]+)#(\d+)|#(\d+))\b/giu;
 function closingReferences(description, repository) {
@@ -23955,6 +23972,9 @@ var COMMAND_HELP = {
       "                         number up to 1000, default 1). One run cannot tell a regression from chance, so",
       "                         a figure is stated with its number of runs and its range",
       "  --keep                 Keep the temporary store of every run, and the repositories, and print where they are",
+      "  --samples <k>          Diff lane samples in thorough mode, 1 to 5, beating each fixture's review.samples",
+      "                         (docs/adr/0047); recorded as samples in the results. The weekly workflow runs a",
+      "                         second pass with --samples 2 to report recall with and without sampling",
       "Reads: the fixtures; with the claude runner, the model through the agent runner.",
       "Writes: the results file and one line per fixture on stdout; a temporary directory, removed unless --keep.",
       "  Every completed fixture records event, the verdict its run reached. Every completed positive records",
@@ -24510,7 +24530,7 @@ var COMMAND_HELP = {
   plan: {
     summary: "Print the stage plan a cost mode resolves to",
     body: lines(
-      "review-voice plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--authorship <file>]",
+      "review-voice plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--samples <k>] [--authorship <file>]",
       "  Print which review stages run and on which model, as JSON (docs/adr/0025).",
       "  `auto` picks fast when no production source changed, thorough when",
       "  complexity is high or over 150 production lines changed, else standard.",
@@ -24521,12 +24541,17 @@ var COMMAND_HELP = {
       "  --files <path>         files.json from `diff --out` (required)",
       "  --diff-file <path>     diff.patch from `diff --out` (required)",
       "  --mode <mode>          fast, standard, thorough or auto; beats review.mode and review.mode_by_label",
+      "  --samples <k>          diff lane samples in thorough mode, 1 to 5; beats review.samples (docs/adr/0047)",
+      "                         and the sample_above count",
       "  --authorship <file>    authorship.json the review driver writes, naming who wrote the change from a",
       "                         Bot author and Co-authored-by trailers. A lead for the challenge family only",
       "Labels: only when the mode is auto (no --mode, review.mode unset or auto), the first",
       "  review.mode_by_label entry whose label the manifest carries (ignoring case) raises auto's mode",
       "  when its own is higher (fast < standard < thorough), never lowers it, and `reason` names the",
       "  label only when it raised the mode (docs/adr/0046). A set review.mode wins over every label.",
+      "Sampling: with review.sample_above, the queue's risk score of the change (queue.rank.weights or",
+      "  the defaults, without age) at or above it makes any mode sample review.samples times, at least 2,",
+      "  and the JSON gains sampledByRisk: {score, sample_above} (docs/adr/0047).",
       "Reads: --files, --diff-file, --authorship, and review.mode, review.mode_by_label, review.models, verification.enabled and",
       "  the reproduction block from .review-voice/config.yaml when the working directory has one, or an",
       "  absolute REVIEW_VOICE_CONFIG; runners only from an absolute REVIEW_VOICE_CONFIG whose source is the",
@@ -24750,7 +24775,7 @@ var COMMAND_HELP = {
       "review-voice review --pr <n> [--repository owner/repo] [--mode fast|standard|thorough|auto]",
       "review-voice review --base <ref> [--repository owner/repo] [--mode ...] [--out <dir>] [--config <path>] [--json]",
       "                    [--post] [--no-recheck-thread] [--expect-head <sha>] [--out <dir>]",
-      "                    [--since <sha>] [--full] [--config <path>] [--origin watch|action] [--json]",
+      "                    [--since <sha>] [--full] [--fresh] [--config <path>] [--origin watch|action] [--json]",
       "  Run every review stage in a clone of the repository (docs/adr/0022): diff, thread,",
       "  context, evidence, conventions, symbols and follow-ups; the intent, analyst lanes,",
       "  evidence-verifier, tie-breaker, challenger and concise-editor agents through the",
@@ -24759,6 +24784,15 @@ var COMMAND_HELP = {
       "  head inside the run directory, with base copies and history beside it, and get no",
       "  shell. A refused agent output is relaunched once; a second refusal stops the run",
       "  with nothing recorded. The head is read at the start and again before record.",
+      "  A recorded run with the same inputs (the diff, the selected lenses and their versions, the",
+      "  approved policy versions, the mode and model per stage, the plugin version, the config and",
+      "  whether commands ran; for a pull request, the same head) is returned instead, with a",
+      "  `cached` note, then judged and posted as a new run would be (docs/adr/0047). A run a stage",
+      "  did not complete, or a challenger did not judge, is not reused. In thorough mode the diff",
+      "  lane runs review.samples times (default 1), and so does any mode whose risk score reaches",
+      "  review.sample_above: candidates on one path within 3 lines merge,",
+      "  each with sample_agreement, the number of samples that raised it, and the union is",
+      "  verified. A lens precheck with promote: true adds a source: precheck candidate per hit.",
       "",
       "Flags:",
       "  --pr <n>               the pull request number (required)",
@@ -24774,6 +24808,8 @@ var COMMAND_HELP = {
       "  --out <dir>            the run directory; default <dataDir>/runs/<owner>-<repo>-<n>-<sha8>/",
       "  --since <sha>          the previous head, as for `diff --pr --since`",
       "  --full                 review the whole pull request, as for `diff --pr --full`",
+      "  --fresh                review again even when a recorded run had the same inputs; the",
+      "                         new run is the one reused next time. `evaluate` always runs fresh",
       "  --config <path>        read this config file for the whole run; beats an absolute",
       "                         REVIEW_VOICE_CONFIG, which beats the pull request's base commit",
       "  --origin <watch|action>  who started the review (default driver); recorded with the run, and",
@@ -25080,6 +25116,7 @@ async function withComparisons(report, artifact, dir, firstPartyPaths = []) {
 
 // plugins/review-voice/src/review/driver.ts
 import { execFileSync as execFileSync8 } from "node:child_process";
+import { createHash as createHash7 } from "node:crypto";
 import { appendFileSync as appendFileSync2, copyFileSync, existsSync as existsSync13, mkdirSync as mkdirSync7, readFileSync as readFileSync17, rmSync as rmSync8, writeFileSync as writeFileSync9 } from "node:fs";
 import { dirname as dirname11, join as join22, resolve as resolve6, sep as sep2 } from "node:path";
 
@@ -26207,6 +26244,62 @@ function parseIntent(value, description, issues = []) {
   if (twice !== void 0) return refuse(`id ${twice} is used by two statements`, dropped);
   if (raw.length > 0 && statements.length === 0) return refuse("no statement survives validation", dropped);
   return { value: { statements }, problem: null, dropped, removed };
+}
+
+// plugins/review-voice/src/review/sampling.ts
+var near = (a, b) => a["path"] === b["path"] && Math.abs(Number(a["line"]) - Number(b["line"])) <= AGREEMENT_LINE_TOLERANCE;
+var nextNumber = (candidates) => Math.max(0, ...candidates.map((candidate) => Number(/_(\d+)$/.exec(String(candidate["candidate_id"]))?.[1] ?? 0))) + 1;
+var idAfter = (candidate, number) => `${/^([a-z]+)_/.exec(String(candidate["candidate_id"]))?.[1] ?? "cand"}_${String(number).padStart(3, "0")}`;
+function mergeSamples(samples) {
+  const merged = [];
+  for (const sample of samples) {
+    const paired = /* @__PURE__ */ new Set();
+    const added = [];
+    for (const candidate of sample) {
+      const same = merged.find((earlier) => !paired.has(earlier) && near(earlier, candidate));
+      if (same === void 0) {
+        added.push({ ...candidate, ...merged.length === 0 ? {} : { candidate_id: idAfter(candidate, nextNumber([...merged, ...added])) }, sample_agreement: 1 });
+        continue;
+      }
+      paired.add(same);
+      same["sample_agreement"] = Number(same["sample_agreement"]) + 1;
+    }
+    merged.push(...added);
+  }
+  return merged;
+}
+var cut3 = (text5, max) => {
+  const points = [...text5];
+  return points.length > max ? `${points.slice(0, max - 1).join("")}\u2026` : text5;
+};
+function precheckCandidates(lenses, signals, existing) {
+  const all = [...existing];
+  const promoted = [];
+  for (const lens of lenses) {
+    if (lens.precheck?.promote !== true || typeof lens.category !== "string") continue;
+    const severity = typeof lens.min_tier === "string" ? lens.min_tier : "minor";
+    for (const signal2 of signals) {
+      if (signal2.kind !== "lens_signal" || signal2.tool !== `lens:${lens.id}` || signal2.path === null || signal2.line === null) continue;
+      const evidence = signal2.evidence.filter((entry) => entry.trim() !== "");
+      const candidate = {
+        candidate_id: `cand_${String(nextNumber(all)).padStart(3, "0")}`,
+        path: signal2.path.replace(/^\.\//, ""),
+        line: signal2.line,
+        category: lens.category,
+        severity,
+        claim: cut3(signal2.claim, 300),
+        failure_mode: cut3(`The team lens ${lens.id} flags this pattern as a ${lens.category} risk; it is a defect only if the code here bears that out.`, 300),
+        evidence: evidence.length > 0 ? evidence : [signal2.claim],
+        technical_confidence: 0.5,
+        lens_id: lens.id,
+        source: "precheck"
+      };
+      if (all.some((other) => other["lens_id"] === lens.id && near(other, candidate))) continue;
+      all.push(candidate);
+      promoted.push(candidate);
+    }
+  }
+  return promoted;
 }
 
 // plugins/review-voice/src/verify/challenge.ts
@@ -27435,7 +27528,14 @@ async function prep(run) {
   run.followUps = list2(parsed(followUps)["followUps"]).length > 0;
   writeJson(at(run, "authorship.json"), authorshipOf(run));
   const input = ["--files", at(run, "files.json"), "--diff-file", at(run, "diff.patch")];
-  const plan = (await must(run, ["plan", ...input, "--authorship", at(run, "authorship.json"), ...run.options.mode === void 0 ? [] : ["--mode", run.options.mode]])).stdout;
+  const plan = (await must(run, [
+    "plan",
+    ...input,
+    "--authorship",
+    at(run, "authorship.json"),
+    ...run.options.mode === void 0 ? [] : ["--mode", run.options.mode],
+    ...run.options.samples === void 0 ? [] : ["--samples", String(run.options.samples)]
+  ])).stdout;
   writeFileSync9(at(run, "plan.json"), plan);
   run.plan = parsed(plan);
   writeFileSync9(at(run, "lanes.json"), (await must(run, ["lanes", ...input])).stdout);
@@ -27580,7 +27680,10 @@ async function intent(run) {
     return null;
   });
   if (result.ok) run.intent = true;
-  else run.notes.push(`Intent extraction failed twice, so the review goes on without it: ${firstLines(result.error)}`);
+  else {
+    run.partial = true;
+    run.notes.push(`Intent extraction failed twice, so the review goes on without it: ${firstLines(result.error)}`);
+  }
 }
 async function candidateShape(run, output, lenses = false) {
   const checked = await cli(run, ["check-candidates", ...lenses ? ["--lenses", at(run, "lenses.json")] : []], JSON.stringify(withoutCounts(output)));
@@ -27592,8 +27695,10 @@ async function lanes(run) {
   const eligibility = readJson(at(run, "lanes.json"));
   const running = eligibility.filter((entry) => entry.eligible && (entry.lane.name === "diff" || plan.laneModels.others !== null)).map((entry) => entry.lane);
   const modelOf = (lane) => lane.name === "diff" ? plan.laneModels.diff : plan.laneModels.others ?? plan.laneModels.diff;
+  const samples = plan.samples ?? 1;
+  const calls = running.flatMap((lane) => lane.name === "diff" ? Array.from({ length: samples }, () => lane) : [lane]);
   const results = await inParallel(
-    running,
+    calls,
     (lane) => agent(
       run,
       laneStage(lane),
@@ -27605,12 +27710,30 @@ async function lanes(run) {
     )
   );
   const output = /* @__PURE__ */ new Map();
+  const answers = [];
+  let lost = 0;
   results.forEach((result2, index) => {
-    const lane = running[index];
-    if (!result2.ok) throw new Stop(7, `The ${lane.name} lane failed twice: ${firstLines(result2.error)}`);
-    output.set(lane.name, list2(withoutCounts(result2.output)["candidates"]));
-    if (lane.name === "diff" && run.lenses) writeJson(at(run, "lens-checks.json"), { lens_checks: withoutCounts(result2.output)["lens_checks"] ?? [] });
+    const lane = calls[index];
+    const extra = lane.name === "diff" && calls.indexOf(lane) !== index;
+    if (!result2.ok && extra) lost += 1;
+    else if (!result2.ok) throw new Stop(7, `The ${lane.name} lane failed twice: ${firstLines(result2.error)}`);
+    else if (lane.name === "diff") answers.push(withoutCounts(result2.output));
+    else output.set(lane.name, list2(withoutCounts(result2.output)["candidates"]));
   });
+  if (lost > 0) run.notes.push(`${lost} of ${samples} diff lane samples failed twice, so the candidates are the union of the other ${samples - lost}.`);
+  const raised = samples > 1 ? mergeSamples(answers.map((answer2) => list2(answer2["candidates"]))) : list2(answers[0]?.["candidates"]);
+  if (run.lenses) {
+    const checks = /* @__PURE__ */ new Map();
+    for (const entry of answers.flatMap((answer2) => list2(answer2["lens_checks"]))) {
+      const id = String(entry["lens_id"]);
+      if (!checks.has(id) || entry["status"] === "finding" && checks.get(id)["status"] !== "finding") checks.set(id, entry);
+    }
+    writeJson(at(run, "lens-checks.json"), { lens_checks: [...checks.values()] });
+    const selected = list2(parsed(readFileSync17(at(run, "lenses.json"), "utf8"))["lenses"]);
+    const evidence = readJson(at(run, "evidence.json"));
+    const signals = isRecord6(evidence) && Array.isArray(evidence["signals"]) ? evidence["signals"] : [];
+    output.set("diff", [...raised, ...precheckCandidates(selected, signals, raised)]);
+  } else output.set("diff", raised);
   const prior = isRecord6(run.summary["prior"]) ? run.summary["prior"]["runId"] : null;
   const args = [
     "check-candidates",
@@ -27857,6 +27980,7 @@ async function tieBreak(run) {
   );
   const rulings = results.flatMap((result, index) => {
     if (result.ok) return [withoutCounts(result.output)];
+    run.partial = true;
     run.notes.push(`The dispute on ${idOf3(run.disputes[index])} stays unsettled: ${firstLines(result.error)}`);
     return [];
   });
@@ -28150,6 +28274,10 @@ async function record2(run, extra) {
     const actions = (run.deps.env ?? process.env)["GITHUB_ACTIONS"] === "true";
     run.heldQueue = heldQueue(run.held, actions ? null : run.promoteCall);
   }
+  storeCacheKey(run);
+  await judgeAndPost(run);
+}
+async function judgeAndPost(run) {
   if (run.options.pullNumber === null) {
     skip(run, "verdict", "no pull request");
     return skip(run, "post", "no pull request");
@@ -28190,6 +28318,74 @@ async function record2(run, extra) {
   }
   const why = Array.isArray(reasons) ? reasons.filter((reason2) => typeof reason2 === "string").join("; ") : "";
   if (posted.code !== 0) run.notes.push(`post exited ${posted.code}: ${firstLines(posted.stderr) || why}`);
+}
+function cacheKeyOf(run) {
+  const plan = run.plan;
+  const lenses = list2(parsed(readFileSync17(at(run, "lenses.json"), "utf8"))["lenses"]).map((lens) => [lens["id"], lens["version"]]);
+  let config2 = "";
+  try {
+    config2 = readFileSync17(run.configSource?.path ?? "", "utf8");
+  } catch {
+  }
+  const db = openDatabase();
+  let policies;
+  try {
+    policies = activePolicyVersions(db);
+  } finally {
+    db.close();
+  }
+  return resultCacheKey({
+    diff: hashDiff(readFileSync17(at(run, "diff.patch"), "utf8")),
+    lenses,
+    policies,
+    models: { mode: plan.mode, samples: plan.samples ?? 1, stages: plan.stages, lanes: plan.laneModels, challenge: plan.families?.challenge ?? null },
+    plugin: pluginVersion(),
+    config: createHash7("sha256").update(config2).digest("hex"),
+    commands: !noCommands(run)
+  });
+}
+var resultCacheKey = (inputs) => createHash7("sha256").update(JSON.stringify(inputs)).digest("hex");
+async function fromCache(run) {
+  run.cacheKey = cacheKeyOf(run);
+  if (run.options.fresh === true) return false;
+  const head = run.options.pullNumber === null ? null : run.head;
+  const db = openDatabase();
+  let detail = null;
+  try {
+    const row2 = db.prepare(
+      "SELECT review_run_id AS id FROM review_runs WHERE json_extract(provenance_json, '$.cacheKey') = ? AND repository = ? AND pull_number IS ? AND (? IS NULL OR head_ref = ?) ORDER BY created_at DESC, rowid DESC LIMIT 1"
+    ).get(run.cacheKey, run.options.repository, run.options.pullNumber, head, head);
+    if (row2 !== void 0) detail = runDetail(db, row2.id);
+  } finally {
+    db.close();
+  }
+  if (detail === null) return false;
+  run.runId = detail.reviewRunId;
+  run.findings = detail.findings;
+  run.held = detail.held;
+  run.provenance = detail.provenance;
+  run.families = detail.families;
+  run.text = `${detail.output.trimEnd()}
+`;
+  writeFileSync9(at(run, "review.txt"), run.text);
+  run.notes.push(`cached: the result recorded as run ${detail.reviewRunId} for the same inputs; pass --fresh to review again.`);
+  run.done = true;
+  await judgeAndPost(run);
+  return true;
+}
+function storeCacheKey(run) {
+  const unjudged = run.held.some((entry) => challengeNotRun(entry) || entry.reason.startsWith("challenger failed:"));
+  if (run.cacheKey === null || run.runId === null || run.partial || unjudged) return;
+  try {
+    const db = openDatabase();
+    try {
+      db.prepare("UPDATE review_runs SET provenance_json = json_set(provenance_json, '$.cacheKey', ?) WHERE review_run_id = ? AND provenance_json IS NOT NULL").run(run.cacheKey, run.runId);
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    run.notes.push(`The run was not kept for reuse: ${firstLines(error instanceof Error ? error.message : String(error))}`);
+  }
 }
 var HANDLERS = {
   prep,
@@ -28342,6 +28538,8 @@ async function runReview(options, deps) {
     intent: false,
     followUps: false,
     lenses: false,
+    cacheKey: null,
+    partial: false,
     kept: [],
     survivors: [],
     setAside: [],
@@ -28394,7 +28592,7 @@ async function runReview(options, deps) {
       run.stage = stage.name;
       if (stage.kind === "agent" && run.headDir === null) prepareWorkspace(run);
       await HANDLERS[stage.name](run);
-      if (stage.name === "carry" && run.done) break;
+      if (stage.name === "carry" && (run.done || await fromCache(run))) break;
     }
   } catch (caught) {
     run.exitCode = caught instanceof Stop ? caught.code : 1;
@@ -28672,7 +28870,7 @@ function boundLists(value, limit = TEXT_CAP2) {
   if (Array.isArray(value)) return value.map((entry) => boundLists(entry, limit));
   if (value === null || typeof value !== "object") return value;
   const out = {};
-  let cut4 = false;
+  let cut5 = false;
   for (const [key2, item] of Object.entries(value)) {
     if (key2 === "precedentIds") {
       continue;
@@ -28680,17 +28878,17 @@ function boundLists(value, limit = TEXT_CAP2) {
     if (Array.isArray(item) && item.length > LIST_CAP && item.every((entry) => typeof entry === "string")) {
       out[key2] = item.slice(0, LIST_CAP);
       out[`${key2}Total`] = item.length;
-      cut4 = true;
+      cut5 = true;
     } else if (key2 === "excerpt" && typeof item === "string" && item.length > EXCERPT_CAP) {
       out[key2] = `${item.slice(0, EXCERPT_CAP)}...`;
     } else {
       const childLimit = key2 === "claim" || key2 === "failureMode" ? CLAIM_CAP : TEXT_CAP2;
       const bounded = boundLists(item, childLimit);
-      if (JSON.stringify(bounded) !== JSON.stringify(item)) cut4 = cut4 || containsCut(item, bounded);
+      if (JSON.stringify(bounded) !== JSON.stringify(item)) cut5 = cut5 || containsCut(item, bounded);
       out[key2] = bounded;
     }
   }
-  if (cut4) out["truncated"] = true;
+  if (cut5) out["truncated"] = true;
   return out;
 }
 function containsCut(before, after) {
@@ -28774,10 +28972,10 @@ function verificationProblem(list3) {
       return `${who}: material_reason must be a string.`;
     }
     if (typeof materialReason === "string" && materialReason.length > 300) {
-      const cut4 = materialReason.slice(0, 300);
+      const cut5 = materialReason.slice(0, 300);
       const key2 = "material_reason" in entry ? "material_reason" : "materialReason";
-      const atWord = /\s/.test(cut4) && !/\s/.test(materialReason.charAt(300));
-      entry[key2] = (atWord ? cut4.replace(/\s+\S*$/, "") : cut4).trimEnd();
+      const atWord = /\s/.test(cut5) && !/\s/.test(materialReason.charAt(300));
+      entry[key2] = (atWord ? cut5.replace(/\s+\S*$/, "") : cut5).trimEnd();
       console.error(`Warning: ${who}: material_reason was ${materialReason.length} characters; truncated to at most 300.`);
     }
     const severityFit = entry["severity_fit"] ?? entry["severityFit"];
@@ -30661,11 +30859,11 @@ var CUT_AT = 120;
 function escapeHtml(text5) {
   return text5.replace(/[\r\n]+/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
-function cut3(text5) {
+function cut4(text5) {
   const points = [...text5];
   return points.length > CUT_AT ? `${points.slice(0, CUT_AT).join("")}...` : text5;
 }
-var text4 = (value) => escapeHtml(cut3(value));
+var text4 = (value) => escapeHtml(cut4(value));
 var count2 = (value) => value === null ? "no data" : String(value);
 var rate = (value) => value === null ? "no data" : value.toFixed(2);
 var p = (body) => `<p>${escapeHtml(body)}</p>
@@ -30776,8 +30974,8 @@ function acceptedAnchors(expectation) {
 }
 function lostAt(expectation, trail) {
   const anchors = acceptedAnchors(expectation);
-  const near = trail.candidates.filter((candidate) => anchors.some((anchor) => anchor.path === candidate.path && Math.abs(candidate.line - anchor.line) <= AGREEMENT_LINE_TOLERANCE));
-  if (near.length === 0) return trail.posted.length > 0 ? "posted-elsewhere" : "not-raised";
+  const near2 = trail.candidates.filter((candidate) => anchors.some((anchor) => anchor.path === candidate.path && Math.abs(candidate.line - anchor.line) <= AGREEMENT_LINE_TOLERANCE));
+  if (near2.length === 0) return trail.posted.length > 0 ? "posted-elsewhere" : "not-raised";
   const furthest = (stages) => stages.reduce((a, b) => LOST_AT.indexOf(b) > LOST_AT.indexOf(a) ? b : a);
   const stage = (id) => {
     if (!trail.kept.includes(id)) return "dropped-at-check";
@@ -30787,7 +30985,7 @@ function lostAt(expectation, trail) {
     const left = trail.eligible.find((entry) => entry.id === id);
     return left !== void 0 && trail.posted.some((finding) => finding.path === left.path && finding.line === left.line) ? "posted-elsewhere" : "held-other";
   };
-  return furthest(near.map((candidate) => stage(candidate.id)));
+  return furthest(near2.map((candidate) => stage(candidate.id)));
 }
 function scoreFixture(expectation, outcome) {
   if (expectation.class !== "positive") {
@@ -33550,7 +33748,7 @@ async function runFixture(fixture, index, context2) {
   process.chdir(repoDir);
   try {
     report = await runReview(
-      { repository: REPOSITORY2, pullNumber: PULL_NUMBER, mode: context2.options.mode, post: false, out: null, since: null, full: false, recheckThread: false },
+      { repository: REPOSITORY2, pullNumber: PULL_NUMBER, mode: context2.options.mode, post: false, out: null, since: null, full: false, recheckThread: false, fresh: true, ...context2.options.samples === void 0 ? {} : { samples: context2.options.samples } },
       {
         command: context2.deps.commandWith(shim),
         client: new GitHubClient({ allowlist: [REPOSITORY2], token: PLACEHOLDER_TOKEN, fetchImpl: shim, sleep: async () => {
@@ -33629,6 +33827,7 @@ async function runRecall(options, deps) {
     results: {
       pluginVersion: pluginVersion(),
       mode: options.mode ?? "auto",
+      ...options.samples === void 0 ? {} : { samples: options.samples },
       runner: options.runner,
       fixtures: fixtureResults,
       summary: summariseResults(fixtureResults, runs)
@@ -33655,8 +33854,8 @@ function describe(result) {
   return `miss (${where}), lost at ${result.lostAt}`;
 }
 async function recallCommand(argv, runInProcess2) {
-  const known = /* @__PURE__ */ new Set(["--fixtures", "--class", "--runner", "--mode", "--out", "--only", "--keep", "--runs"]);
-  const valued = /* @__PURE__ */ new Set(["--fixtures", "--class", "--runner", "--mode", "--out", "--only", "--runs"]);
+  const known = /* @__PURE__ */ new Set(["--fixtures", "--class", "--runner", "--mode", "--out", "--only", "--keep", "--runs", "--samples"]);
+  const valued = /* @__PURE__ */ new Set(["--fixtures", "--class", "--runner", "--mode", "--out", "--only", "--runs", "--samples"]);
   for (const [index, arg] of argv.entries()) {
     if (arg.startsWith("--") ? !known.has(arg) : !valued.has(argv[index - 1] ?? "")) {
       console.error(`Unexpected argument ${arg}.`);
@@ -33700,6 +33899,11 @@ async function recallCommand(argv, runInProcess2) {
     console.error(`--runs takes a positive whole number up to ${MAX_RUNS}; ${runsText} is not one.`);
     return 2;
   }
+  const samplesText = flag2(argv, "--samples");
+  if (samplesText !== null && !/^[1-5]$/.test(samplesText)) {
+    console.error(`--samples takes a whole number from 1 to 5; ${samplesText} is not one.`);
+    return 2;
+  }
   const out = resolve12(flag2(argv, "--out") ?? "results.json");
   let linked = false;
   try {
@@ -33724,7 +33928,7 @@ async function recallCommand(argv, runInProcess2) {
   try {
     mkdirSync13(dirname19(out), { recursive: true });
     run = await runRecall(
-      { fixtures, classes, runner, mode, only: flag2(argv, "--only"), keep: argv.includes("--keep"), runs: Number(runsText) },
+      { fixtures, classes, runner, mode, only: flag2(argv, "--only"), keep: argv.includes("--keep"), runs: Number(runsText), ...samplesText === null ? {} : { samples: Number(samplesText) } },
       {
         commandWith: (fetchImpl) => (args, stdin) => runInProcess2(args, { stdin, fetchImpl }),
         onResult: (result) => console.log(`${result.name.padEnd(48)} ${describe(result)}`)
@@ -33755,7 +33959,7 @@ async function recallCommand(argv, runInProcess2) {
 
 // plugins/review-voice/src/cli/import-benchmark.ts
 import { execFileSync as execFileSync14 } from "node:child_process";
-import { createHash as createHash7, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash8, randomBytes as randomBytes2 } from "node:crypto";
 import { constants as constants4, copyFileSync as copyFileSync3, existsSync as existsSync22, lstatSync as lstatSync7, mkdirSync as mkdirSync15, readdirSync as readdirSync7, readFileSync as readFileSync31, renameSync as renameSync5, rmdirSync, rmSync as rmSync14, statSync as statSync10 } from "node:fs";
 import { dirname as dirname20, join as join33, resolve as resolve13 } from "node:path";
 
@@ -34162,7 +34366,7 @@ function importBenchmarkCommand(argv) {
     ({ counts } = importBenchmark({
       items,
       setVersion,
-      setSha256: createHash7("sha256").update(bytes).digest("hex"),
+      setSha256: createHash8("sha256").update(bytes).digest("hex"),
       setLicence,
       licences,
       diffs,
@@ -34253,7 +34457,7 @@ function worktreeCommand(argv) {
 }
 
 // plugins/review-voice/src/cli/config.ts
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import { existsSync as existsSync23, lstatSync as lstatSync9, mkdirSync as mkdirSync16, readFileSync as readFileSync32, realpathSync as realpathSync5, rmSync as rmSync16, statSync as statSync12, writeFileSync as writeFileSync17 } from "node:fs";
 import { dirname as dirname21, isAbsolute as isAbsolute10, join as join35, resolve as resolve15 } from "node:path";
 async function configCommand(argv) {
@@ -34303,7 +34507,7 @@ async function configCommand(argv) {
   return 0;
 }
 var TRUSTED_CONFIG = "trusted-config.json";
-var sha256Of = (path) => createHash8("sha256").update(readFileSync32(path)).digest("hex");
+var sha256Of = (path) => createHash9("sha256").update(readFileSync32(path)).digest("hex");
 function realDirectory(path) {
   try {
     return realpathSync5(path);
@@ -36072,8 +36276,10 @@ async function planCommand(argv) {
   const modeFlag = flag2(argv, "--mode");
   const requested = MODES.find((mode) => mode === modeFlag);
   const authorshipPath = flag2(argv, "--authorship");
-  if (filesPath === null || diffPath === null || argv.includes("--mode") && requested === void 0 || argv.includes("--authorship") && authorshipPath === null) {
-    console.error("Usage: plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--authorship <authorship.json>]");
+  const samplesFlag = flag2(argv, "--samples");
+  const samplesBad = argv.includes("--samples") && !/^[1-5]$/.test(samplesFlag ?? "");
+  if (filesPath === null || diffPath === null || argv.includes("--mode") && requested === void 0 || argv.includes("--authorship") && authorshipPath === null || samplesBad) {
+    console.error("Usage: plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--samples 1-5] [--authorship <authorship.json>]");
     return 2;
   }
   let authorship;
@@ -36097,21 +36303,36 @@ async function planCommand(argv) {
   const labels = manifestLabels(manifest);
   const auto = requested === void 0 && (config2?.costMode.mode ?? "auto") === "auto";
   const byLabel = auto ? config2?.modeByLabel.find((rule) => hasLabel(labels, rule.label)) : void 0;
+  const removedControls = structureEntries(manifest["structure"], "removedControls");
+  let sampledByRisk = null;
+  if (config2?.sampleAbove != null) {
+    const assessed = assessComplexity(diffText, changed, config2.humanReview, generated);
+    const { score: score2 } = riskScore(
+      { lines: change.productionLinesChanged, decision_points: assessed.decisionPoints, sensitive_paths: assessed.sensitivePaths.length, removed_controls: removedControls },
+      config2.queue.rank?.weights ?? DEFAULT_RISK_WEIGHTS,
+      assessed.limits.maxDecisionPoints
+    );
+    if (score2 >= config2.sampleAbove) sampledByRisk = { score: score2, sample_above: config2.sampleAbove };
+  }
+  const configuredSamples = config2?.samples;
+  const samples = samplesFlag !== null ? Number(samplesFlag) : sampledByRisk !== null ? Math.max(configuredSamples ?? 1, 2) : configuredSamples;
   const plan = resolvePlanByLabel(
     {
       requested: requested ?? config2?.costMode.mode ?? "auto",
       models: config2?.costMode.models ?? {},
       ...change,
       complexity,
-      removedControls: structureEntries(manifest["structure"], "removedControls"),
+      removedControls,
       secondPassConfigured: config2?.verification.enabled ?? false,
       reproductionConfigured: config2 !== null && config2.reproduction.enabled && config2.reproduction.runners.length > 0,
       runners: config2?.runners,
-      authorship
+      authorship,
+      samples,
+      sampleByRisk: sampledByRisk !== null
     },
     byLabel
   );
-  console.log(JSON.stringify(plan, null, 2));
+  console.log(JSON.stringify(sampledByRisk === null ? plan : { ...plan, sampledByRisk }, null, 2));
   return 0;
 }
 async function lanesCommand(argv) {
@@ -36302,11 +36523,11 @@ function ineligibleReason(input) {
 }
 
 // plugins/review-voice/src/corpus/dedup.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 function contentKey(parts) {
   const normalised2 = parts.body.replace(/\s+/g, " ").trim().toLowerCase();
   const SEPARATOR = String.fromCharCode(31);
-  return createHash9("sha256").update(
+  return createHash10("sha256").update(
     [
       parts.repository.toLowerCase(),
       parts.reviewerLogin.toLowerCase(),
@@ -37390,9 +37611,9 @@ function checkVerificationCommand(argv) {
       if (texts === void 0) continue;
       const corrected = applyCorrections(texts, entry["corrections"] ?? []);
       for (const wrong of corrected.unmatched) {
-        const near = nearestSentence(corrected.texts, wrong);
+        const near2 = nearestSentence(corrected.texts, wrong);
         unmatched.push(
-          `${String(id)}: the correction's wrong ${JSON.stringify(wrong)} is not in the candidate's claim, failure mode or evidence` + (near === null ? "." : `; the nearest sentence is ${JSON.stringify(near)}.`)
+          `${String(id)}: the correction's wrong ${JSON.stringify(wrong)} is not in the candidate's claim, failure mode or evidence` + (near2 === null ? "." : `; the nearest sentence is ${JSON.stringify(near2)}.`)
         );
       }
     }
@@ -40960,7 +41181,8 @@ async function reviewCommand(argv) {
       recheckThread: !argv.includes("--no-recheck-thread"),
       expectHead: flag2(argv, "--expect-head"),
       config: flag2(argv, "--config"),
-      origin: reviewOrigin
+      origin: reviewOrigin,
+      fresh: argv.includes("--fresh")
     },
     {
       command: (args, stdin) => runInProcess(args, { stdin }),
