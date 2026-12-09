@@ -11,6 +11,12 @@ identity:
   # reviewers:
   #   - your-github-login
   #   - teammate-login
+  # Optional. Logins whose posted Review Voice reviews, and their outcomes,
+  # `sync --team` records in this store, so precedent and precision are the
+  # team's (docs/adr/0048). Not a list of logins: ignored with a warning.
+  # team_reviewers:
+  #   - your-github-login
+  #   - teammate-login
 
 repositories:
   # Review Voice never scans every
@@ -408,6 +414,9 @@ queue:
   teams: []                          # example: [your-org/your-team]
   max_per_pass: 20                   # REVIEW entries per pass; the rest are not reached
   follow_up_days: 30                 # how far back a recorded run counts for a follow-up
+  # A teammate's review-voice check run claims a head (docs/adr/0048); one still
+  # in progress after this many minutes is ignored. queue --include-claimed lists claimed ones.
+  claim_ttl_minutes: 60
   skip:
     authors: []                      # never review these logins
     author_patterns: ['\[bot\]$', '-bot$', '^renovate', '^dependabot']  # Bot accounts are skipped by type too
@@ -415,7 +424,22 @@ queue:
     assigned_to: []                  # skip pull requests assigned to any of these logins
     # Skip a team request one of these logins already approved at the current head.
     approved_at_head_by: { logins: [], sources: [team] }
+    # The same for any review state, and for members of a team (the author and
+    # you do not count). Off unless this block is present; approved_at_head_by
+    # is this rule with states: [APPROVED].
+    # reviewed_at_head_by:           # example
+    #   logins: []
+    #   teams: [your-org/your-team]
+    #   states: [APPROVED, CHANGES_REQUESTED, COMMENTED]  # default: all three
+    #   sources: [team, requested]                        # default: [team]
     drafts: true
+  # Wait for another reviewer, such as a review bot, to review the current head
+  # first. Until one of logins submits a review at the head, a pull request is
+  # listed as WAITING; max_wait_minutes after the head commit it is listed for
+  # review with the note waited-out. Off unless this block is present.
+  # wait_for_reviews_from:           # example
+  #   logins: ['some-review-bot[bot]']
+  #   max_wait_minutes: 90           # default
   # Skip team-only requests that do not concern the team (docs/adr/0038).
   # Off unless this block is present; personal requests are never filtered.
   # relevance:                       # example

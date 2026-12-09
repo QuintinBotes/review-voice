@@ -265,7 +265,7 @@ async function runPass(options: PassOptions, json: boolean): Promise<boolean> {
     const surfaced: string[] = [];
     const counts = new Map<string, number>();
     for (const entry of queue.entries) {
-      const summary = `${entry.repository}#${entry.pull}: ${entry.action.kind}`;
+      const summary = `${entry.repository}#${entry.pull}: ${entry.action.kind}${entry.action.kind === 'review' && entry.action.note !== undefined ? ` ${entry.action.note}` : ''}`;
       // A surfaced pull request is report-only (docs/adr/0038): printed in
       // the pass output and never reviewed, posted or recorded as handled,
       // so it writes no row and a later pass may surface it again while it
@@ -275,6 +275,19 @@ async function runPass(options: PassOptions, json: boolean): Promise<boolean> {
         lines.push(text);
         surfaced.push(text);
         counts.set('surfaced', (counts.get('surfaced') ?? 0) + 1);
+        continue;
+      }
+      // A waiting pull request writes no row either, so the next pass reads it
+      // again and reviews it once the awaited review is in or the wait ran out (#593).
+      if (entry.action.kind === 'wait') {
+        lines.push(terminalSafeDeep(`${summary} (for ${entry.action.logins.join(', ')})`));
+        counts.set('waiting', (counts.get('waiting') ?? 0) + 1);
+        continue;
+      }
+      // A claimed head writes no row: a teammate's claim may lapse or be cancelled, and the next pass reads it again (docs/adr/0048).
+      if (entry.action.kind === 'claimed') {
+        lines.push(terminalSafeDeep(`${summary} (claimed-by ${entry.action.login})`));
+        counts.set('claimed', (counts.get('claimed') ?? 0) + 1);
         continue;
       }
       // A detail quotes the review child's stderr or a check run's name, either of which the pull request can choose.
@@ -345,6 +358,10 @@ async function handle(options: PassOptions, client: GitHubClient, db: Database, 
         // Unreachable: runPass prints a surface entry and handles nothing
         // else for it. Kept so no other caller can record one as handled.
         return { row: null, detail: 'report-only' };
+      case 'wait':
+      case 'claimed':
+        // Unreachable for the same reason: a waiting or claimed head is never recorded as handled.
+        return { row: null, detail: entry.action.kind === 'wait' ? 'waiting' : 'claimed' };
       case 'skip':
         return {
           row: {

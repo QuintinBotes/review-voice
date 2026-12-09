@@ -250,11 +250,12 @@ test('with writes.request_reviewers_enabled on, the post makes one requested_rev
   const writes = calls.filter((call) => call.method === 'POST' && call.path !== '/graphql');
   assert.deepEqual(
     writes.map((call) => call.path),
-    [`/repos/${REPO}/pulls/${PR}/reviews`, `/repos/${REPO}/pulls/${PR}/requested_reviewers`],
+    // The claim's check run comes first, as review --pr --post makes it before the first stage (#594).
+    [`/repos/${REPO}/check-runs`, `/repos/${REPO}/pulls/${PR}/reviews`, `/repos/${REPO}/pulls/${PR}/requested_reviewers`],
   );
   // Another organisation's team is left out, as a slug alone would name acme's team of that name, and so is the
   // author, whom GitHub refuses the whole request for.
-  assert.deepEqual(writes[1].body, { reviewers: ['dba-lead'], team_reviewers: ['data'] });
+  assert.deepEqual(writes[2].body, { reviewers: ['dba-lead'], team_reviewers: ['data'] });
   assert.deepEqual(
     audit.map((row) => [row.action, JSON.parse(row.metadata_json)]),
     [['review_post_reviewers_requested', { reviewers: ['dba-lead'], team_reviewers: ['data'], rule: 'review.human_review.route_fallback (codeowners)', leftOut: ['other/ops', 'an-author'] }]],

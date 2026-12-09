@@ -58,7 +58,7 @@ valuable bug report, not an embarrassment.
 Prompt injection is an open research problem. These defences reduce risk
 substantially; they do not eliminate it.
 
-### Four writes, behind guards
+### Five writes, behind guards
 
 The GitHub client that reads review history sends REST requests only as GET.
 Its one POST is a GraphQL read of review-thread state: only a document that is
@@ -88,7 +88,16 @@ naming one to fifteen logins or team slugs, and audit rows. The owners come
 from `review.human_review.route` or CODEOWNERS at the base commit, never from a
 model, and a team of another organisation is left out rather than asked by its
 slug ([ADR 0012](docs/adr/0012-complex-changes-need-human-approval.md)).
-It never merges, dismisses reviews, resolves threads or sets a status.
+The fifth is the claim: `RV review --pr --post`, with the same switch on,
+creates one check run named `review-voice` at the head, in progress and titled with the
+reviewer's login, before the first stage, and completes that same run when the
+review ends, so a teammate's queue skips the head. The writer checks the name,
+the full head, the status, the conclusion (`neutral` or `cancelled`) and every
+field, and updates only a run by its id
+([ADR 0048](docs/adr/0048-claims-through-the-check-run-and-pooled-outcomes.md)).
+GitHub creates check runs only for a GitHub App's token with `checks: write`;
+with any other token the claim is refused and the review goes on. It never
+merges, dismisses reviews, resolves threads or sets a commit status.
 
 ### Static analysis commands are opt-in
 

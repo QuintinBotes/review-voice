@@ -23,12 +23,15 @@ import { allowlistEntryProblem } from '../github/client.ts';
 import {
   DEFAULT_DISCOVER_MAX_PULLS,
   DEFAULT_DISCOVER_UPDATED_WITHIN_HOURS,
+  DEFAULT_MAX_WAIT_MINUTES,
   DEFAULT_MIN_OWNED_SHARE,
   defaultQueueConfig,
   defaultRelevanceConfig,
   QUEUE_SOURCES,
+  REVIEW_STATES,
   type QueueConfig,
   type QueueSource,
+  type ReviewState,
 } from '../queue/config.ts';
 import { defaultWatchConfig, MAX_REVIEW_TIMEOUT_MS, parseDuration, type WatchConfig } from '../watch/config.ts';
 import { DEFAULT_RETENTION, type RetentionConfig } from '../store/retention.ts';
@@ -71,6 +74,11 @@ export interface LoadedConfig {
    * `[ownerReviewer]` and behaves as before.
    */
   reviewers: string[];
+  /**
+   * `identity.team_reviewers`: the logins whose posted Review Voice reviews
+   * `sync --team` records here with their outcomes (docs/adr/0048). Empty is off.
+   */
+  teamReviewers: string[];
   /** Necessary for posting but nowhere near sufficient; see publish/gate.ts. */
   postingEnabled: boolean;
   /**
@@ -206,7 +214,7 @@ function positiveInt(value: unknown): number | undefined {
  */
 export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   '': ['identity', 'repositories', 'review', 'ci', 'verdict', 'static_evidence', 'reproduction', 'runners', 'verification', 'queue', 'watch', 'retention', 'outcomes', 'evaluate', 'lenses', 'writes'],
-  identity: ['owner_reviewer', 'reviewers'],
+  identity: ['owner_reviewer', 'reviewers', 'team_reviewers'],
   repositories: ['include'],
   review: [
     'human_review', 'structure', 'mode', 'models', 'confidence_threshold', 'minor_confidence_threshold', 'final_score_threshold',
@@ -242,9 +250,11 @@ export const CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
   'runners.gemini': ['command', 'timeout_seconds', 'label', 'env_passthrough'],
   'runners.use': ['challenge', 'agent_authored_challenge'],
   verification: ['enabled', 'command', 'runner', 'family', 'name', 'timeout_seconds', 'drop_threshold', 'env_passthrough'],
-  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'skip', 'relevance'],
-  'queue.skip': ['authors', 'assigned_to', 'author_patterns', 'allow_bots_when_requested', 'drafts', 'approved_at_head_by'],
+  queue: ['sources', 'teams', 'max_per_pass', 'follow_up_days', 'claim_ttl_minutes', 'skip', 'relevance', 'wait_for_reviews_from'],
+  'queue.wait_for_reviews_from': ['logins', 'max_wait_minutes'],
+  'queue.skip': ['authors', 'assigned_to', 'author_patterns', 'allow_bots_when_requested', 'drafts', 'approved_at_head_by', 'reviewed_at_head_by'],
   'queue.skip.approved_at_head_by': ['logins', 'sources'],
+  'queue.skip.reviewed_at_head_by': ['logins', 'teams', 'states', 'sources'],
   'queue.relevance': ['teams', 'min_owned_share', 'ignore_owned_paths', 'paths', 'added_line_patterns', 'authors', 'keywords', 'discover'],
   'queue.relevance.discover': ['updated_within_hours', 'max_pulls'],
   watch: ['workspace', 'interval', 'post', 'lock_port', 'run_repository_commands', 'review_timeout', 'max_attempts_per_head'],
@@ -955,8 +965,25 @@ function readQueue(block: Record<string, unknown> | null, result: LoadedConfig):
   }
   queue.maxPerPass = wholeAboveZero('max_per_pass') ?? queue.maxPerPass;
   queue.followUpDays = wholeAboveZero('follow_up_days') ?? queue.followUpDays;
+  const claimTtl = wholeAboveZero('claim_ttl_minutes');
+  if (claimTtl !== undefined) queue.claimTtlMinutes = claimTtl;
 
   readQueueRelevance(block['relevance'], queue, result);
+
+  if (block['wait_for_reviews_from'] !== undefined) {
+    const wait = section(block['wait_for_reviews_from'], 'queue.wait_for_reviews_from', result.warnings);
+    const waitLogins = wait === null ? [] : (logins(wait['logins'], 'wait_for_reviews_from.logins') ?? []);
+    const minutes = wait?.['max_wait_minutes'];
+    const valid = typeof minutes === 'number' && Number.isInteger(minutes) && minutes > 0;
+    if (waitLogins.length === 0) {
+      result.warnings.push('queue.wait_for_reviews_from must be a mapping with at least one login; ignoring it.');
+    } else {
+      if (minutes !== undefined && !valid) {
+        result.warnings.push(`queue.wait_for_reviews_from.max_wait_minutes must be a whole number above zero; using ${DEFAULT_MAX_WAIT_MINUTES}.`);
+      }
+      queue.waitForReviewsFrom = { logins: waitLogins, maxWaitMinutes: valid ? minutes : DEFAULT_MAX_WAIT_MINUTES };
+    }
+  }
 
   if (block['skip'] === undefined) return;
   const skip = section(block['skip'], 'queue.skip', result.warnings);
@@ -990,6 +1017,34 @@ function readQueue(block: Record<string, unknown> | null, result: LoadedConfig):
       queue.skip.approvedAtHeadBy = {
         logins: logins(approved['logins'], 'skip.approved_at_head_by.logins') ?? [],
         sources: sourceList(approved['sources'], 'skip.approved_at_head_by.sources') ?? queue.skip.approvedAtHeadBy.sources,
+      };
+    }
+  }
+
+  if (skip['reviewed_at_head_by'] !== undefined) {
+    const reviewed = section(skip['reviewed_at_head_by'], 'queue.skip.reviewed_at_head_by', result.warnings);
+    if (reviewed === null) {
+      result.warnings.push('queue.skip.reviewed_at_head_by must be a mapping; ignoring it.');
+    } else {
+      const teamList: string[] = [];
+      for (const entry of list(reviewed['teams'], 'skip.reviewed_at_head_by.teams') ?? []) {
+        if (typeof entry === 'string' && TEAM.test(entry)) teamList.push(entry);
+        else result.warnings.push(`queue.skip.reviewed_at_head_by.teams: ${JSON.stringify(entry)} is not org/team-slug; skipping it.`);
+      }
+      let states: ReviewState[] | undefined;
+      const stateList = list(reviewed['states'], 'skip.reviewed_at_head_by.states');
+      if (stateList !== undefined) {
+        states = [];
+        for (const entry of stateList) {
+          if (typeof entry === 'string' && (REVIEW_STATES as readonly string[]).includes(entry)) states.push(entry as ReviewState);
+          else result.warnings.push(`queue.skip.reviewed_at_head_by.states: ${JSON.stringify(entry)} is not one of ${REVIEW_STATES.join(', ')}; skipping it.`);
+        }
+      }
+      queue.skip.reviewedAtHeadBy = {
+        logins: logins(reviewed['logins'], 'skip.reviewed_at_head_by.logins') ?? [],
+        teams: teamList,
+        states: states ?? [...REVIEW_STATES],
+        sources: sourceList(reviewed['sources'], 'skip.reviewed_at_head_by.sources') ?? ['team'],
       };
     }
   }
@@ -1407,6 +1462,17 @@ function readReviewers(identity: Record<string, unknown> | null, result: LoadedC
   result.reviewers = listed;
 }
 
+/** `identity.team_reviewers` (docs/adr/0048): a list of logins, or a warning and none. */
+function readTeamReviewers(identity: Record<string, unknown> | null, result: LoadedConfig): void {
+  const raw = identity?.['team_reviewers'];
+  if (raw === undefined) return;
+  if (!Array.isArray(raw) || !raw.every((entry) => typeof entry === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(entry))) {
+    result.warnings.push('identity.team_reviewers must be a list of GitHub logins; ignoring it.');
+    return;
+  }
+  result.teamReviewers = [...new Set(raw as string[])];
+}
+
 /**
  * `REVIEW_VOICE_CONFIG`, when it is an absolute path, else the repository's
  * own. `watch` sets it for the review it starts in a clone, so the clone's
@@ -1439,6 +1505,7 @@ export function readConfigDocument(value: unknown, repositoryRoot: string, resul
     result.ownerReviewer = identity['owner_reviewer'];
   }
   readReviewers(identity, result);
+  readTeamReviewers(identity, result);
   const repositories = section(doc['repositories'], 'repositories', result.warnings);
   for (const entry of asStringArray(repositories?.['include'])) {
     const problem = allowlistEntryProblem(entry);
@@ -1680,6 +1747,7 @@ export function loadConfig(repositoryRoot: string, baselinePath?: string, path?:
   const result: LoadedConfig = {
     ownerReviewer: null,
     reviewers: [],
+    teamReviewers: [],
     postingEnabled: false,
     ciGateChecks: [],
     ciRules: {},

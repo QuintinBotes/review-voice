@@ -68,23 +68,49 @@ const REVIEWER_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
 /** GitHub's longest label name. */
 const LABEL_MAX_LENGTH = 50;
 
+/**
+ * The fifth: this tool's own `review-voice` check run, created in
+ * progress at a head to claim it and completed once the review ends
+ * (docs/adr/0048). Nothing may follow the run's id.
+ */
+const CHECK_RUNS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/check-runs$/;
+const CHECK_RUN_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/check-runs\/([1-9][0-9]*)$/;
+
+/** The claim check run's name; `queue` reads only runs of this name. */
+export const CLAIM_CHECK_NAME = 'review-voice';
+
+/** How a claim ends: `neutral` once a review was recorded, `cancelled` when it stopped before one, which is no claim. */
+export type ClaimConclusion = 'neutral' | 'cancelled';
+
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+
+/** The claim's title, which carries the reviewer's login. */
+export const claimTitle = (login: string): string => `claimed by ${login}`;
+
+/** The login a claim title names, or null for any other title. */
+export function claimLogin(title: string): string | null {
+  const login = /^claimed by (\S+)$/.exec(title)?.[1];
+  return login !== undefined && LOGIN.test(login) ? login : null;
+}
+
 /** The longest reply body; the renderer holds the same bound. */
 export const REPLY_MAX_LENGTH = 600;
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /**
- * The only thing in Review Voice that writes to GitHub (docs/adr/0010, 0035).
+ * The only thing in Review Voice that writes to GitHub (docs/adr/0010, 0012, 0035, 0046, 0048).
  *
  * Kept apart from `GitHubClient` on purpose. That client still refuses every
  * non-GET request, and its test still says so; widening it would have turned
  * one permitted write into a general capability that every reader holds. This
- * class can make exactly four requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`,
+ * class can make exactly six requests, `POST /repos/{owner}/{repo}/pulls/{n}/reviews`,
  * `POST /repos/{owner}/{repo}/pulls/{n}/comments/{id}/replies`, only under
- * `writes.labels_enabled`, `POST /repos/{owner}/{repo}/issues/{n}/labels`, and
+ * `writes.labels_enabled`, `POST /repos/{owner}/{repo}/issues/{n}/labels`,
  * only under `writes.request_reviewers_enabled`,
- * `POST /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`, and checks that
- * in code before anything reaches the network.
+ * `POST /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`, and the claim's
+ * `POST /repos/{owner}/{repo}/check-runs` and `PATCH .../check-runs/{id}`, and
+ * checks that in code before anything reaches the network.
  *
  * It never retries. A review or a reply is not idempotent, so a retry after a timeout
  * is how one review becomes two; the caller's audit log is what decides
@@ -159,28 +185,54 @@ export class ReviewWriter {
     await this.request('POST', `/repos/${repository}/pulls/${pullNumber}/requested_reviewers`, body);
   }
 
+  /** Claims `head` with an in-progress `review-voice` check run titled with `login`; returns the run's id. */
+  async startClaim(repository: string, head: string, login: string, summary: string): Promise<number | null> {
+    const data = await this.request('POST', `/repos/${repository}/check-runs`, {
+      name: CLAIM_CHECK_NAME,
+      head_sha: head,
+      status: 'in_progress',
+      output: { title: claimTitle(login), summary },
+    });
+    const id = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+    return typeof id['id'] === 'number' ? id['id'] : null;
+  }
+
+  /** Completes this tool's own claim check run `id`, keeping the login in its title. */
+  async endClaim(repository: string, id: number, login: string, conclusion: ClaimConclusion, summary: string): Promise<void> {
+    await this.request('PATCH', `/repos/${repository}/check-runs/${id}`, {
+      status: 'completed',
+      conclusion,
+      output: { title: claimTitle(login), summary },
+    });
+  }
+
   /**
-   * Every request goes through here, and here admits one method and four paths.
+   * Every request goes through here, and here admits two methods and six paths.
    * Public so the refusal can be tested directly rather than inferred.
    */
   async request(method: string, path: string, body: unknown): Promise<unknown> {
-    if (method !== 'POST') {
-      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment, opted-in labels and opted-in reviewer requests; refused a ${method} to ${path}.`);
+    const writes = 'Review Voice writes a review, a reply to its own comment, opted-in labels, opted-in reviewer requests and its own claim check run';
+    if (method !== 'POST' && method !== 'PATCH') {
+      throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
     }
-    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path) ?? REVIEWERS_PATH.exec(path);
+    const match =
+      method === 'PATCH'
+        ? CHECK_RUN_PATH.exec(path)
+        : (REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path) ?? REVIEWERS_PATH.exec(path) ?? CHECK_RUNS_PATH.exec(path));
     if (match === null) {
-      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment, opted-in labels and opted-in reviewer requests; refused a POST to ${path}.`);
+      throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
     }
     if (REPLY_PATH.test(path)) assertReplyBody(body);
     if (LABELS_PATH.test(path)) assertLabelsBody(body);
     if (REVIEWERS_PATH.test(path)) assertReviewersBody(body);
+    if (method === 'PATCH' || CHECK_RUNS_PATH.test(path)) assertClaimBody(method, body);
     const repository = `${match[1]}/${match[2]}`;
     if (!this.allowlist.has(repository.toLowerCase())) {
       throw new NotAllowlisted(`${repository} is not a repository this writer may post to.`);
     }
 
     const response = await this.doFetch(`${this.baseUrl}${path}`, {
-      method: 'POST',
+      ...(method === 'PATCH' ? { method: 'PATCH' } : { method: 'POST' }),
       redirect: 'manual',
       headers: {
         accept: 'application/vnd.github+json',
@@ -287,6 +339,33 @@ function assertReviewersBody(body: unknown): void {
   ) {
     throw new WriteViolation('Refused a reviewers request that is not { reviewers, team_reviewers } with one to fifteen logins or team slugs.');
   }
+}
+
+/**
+ * A claim is exactly the fields `startClaim` and `endClaim` send: the fixed
+ * name, a full head and in-progress status to create it; completed with a
+ * known conclusion to end it; and a title that names a login either way.
+ */
+function assertClaimBody(method: string, payload: unknown): void {
+  const record = (typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload : {}) as Record<string, unknown>;
+  const output = (typeof record['output'] === 'object' && record['output'] !== null ? record['output'] : {}) as Record<string, unknown>;
+  const outputOk =
+    Object.keys(output).sort().join(',') === 'summary,title' &&
+    typeof output['title'] === 'string' &&
+    claimLogin(output['title']) !== null &&
+    typeof output['summary'] === 'string' &&
+    output['summary'].length <= 1000;
+  const ok =
+    method === 'POST'
+      ? Object.keys(record).sort().join(',') === 'head_sha,name,output,status' &&
+        record['name'] === CLAIM_CHECK_NAME &&
+        typeof record['head_sha'] === 'string' &&
+        SHA.test(record['head_sha']) &&
+        record['status'] === 'in_progress'
+      : Object.keys(record).sort().join(',') === 'conclusion,output,status' &&
+        record['status'] === 'completed' &&
+        (record['conclusion'] === 'neutral' || record['conclusion'] === 'cancelled');
+  if (!ok || !outputOk) throw new WriteViolation(`Refused a claim check run that is not exactly what a claim sends.`);
 }
 
 /** A reply is `{ body }` and nothing else: no event, no anchor, no edit of what it answers. */

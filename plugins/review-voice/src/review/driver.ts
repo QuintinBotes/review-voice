@@ -166,6 +166,8 @@ class Stop extends Error {
 interface Run {
   options: ReviewOptions;
   deps: ReviewDeps;
+  /** This review's `review-voice` claim check run, once `claim` created one (docs/adr/0048). */
+  claim?: { id: number; login: string };
   started: number;
   dir: string;
   head: string;
@@ -1685,6 +1687,7 @@ export async function runReview(options: ReviewOptions, deps: ReviewDeps): Promi
     run.dir = resolve(options.out === null ? runDirectory(options, run.head) : options.out);
     mkdirSync(run.dir, { recursive: true });
     await resolveConfig(run);
+    if (options.post && options.pullNumber !== null) await startClaim(run);
     for (const stage of STAGES) {
       if (run.done) break;
       run.stage = stage.name;
@@ -1708,6 +1711,7 @@ export async function runReview(options: ReviewOptions, deps: ReviewDeps): Promi
       auditFailure(run, failure);
     }
   } finally {
+    await endClaim(run);
     cleanUp();
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
@@ -1742,6 +1746,35 @@ export async function runReview(options: ReviewOptions, deps: ReviewDeps): Promi
   });
   // A path on this machine that a caller reads the run's files from, so it is the one the files are at.
   return { ...report, runDir };
+}
+
+/**
+ * Claims the head for teammates' queues with an in-progress `review-voice`
+ * check run (docs/adr/0048). Best effort: a claim GitHub refuses is a note, and
+ * the review goes on; posting off or an unreadable login skips it quietly.
+ */
+async function startClaim(run: Run): Promise<void> {
+  const result = await cli(run, ['claim', '--repository', run.options.repository, '--pr', String(run.options.pullNumber), '--head', run.head]);
+  const output = parsed(result.stdout);
+  if (output['status'] === 'claimed' && typeof output['id'] === 'number' && typeof output['login'] === 'string') {
+    run.claim = { id: output['id'], login: output['login'] };
+  } else if (result.code !== 0) {
+    run.notes.push(`claim not recorded: ${firstLines(result.stderr)}`);
+  }
+}
+
+/** Completes the claim: `neutral` once a run was recorded, `cancelled` (no claim) when the review stopped before one. */
+async function endClaim(run: Run): Promise<void> {
+  if (run.claim === undefined) return;
+  const { id, login } = run.claim;
+  const conclusion = run.runId === null ? 'cancelled' : 'neutral';
+  try {
+    const argv = ['claim', '--repository', run.options.repository, '--pr', String(run.options.pullNumber), '--end', String(id), '--login', login, '--conclusion', conclusion];
+    const result = await cli(run, argv);
+    if (result.code !== 0) run.notes.push(`claim not completed: ${firstLines(result.stderr)}`);
+  } catch (error) {
+    run.notes.push(`claim not completed: ${firstLines(error instanceof Error ? error.message : String(error))}`);
+  }
 }
 
 /** The "Review unavailable" block: the mode, the risk and the checks the run did establish. */

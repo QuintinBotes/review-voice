@@ -53,3 +53,11 @@ GitHub, before the ordinary outcome check.**
   login the Action posts as.
 - Recovered runs teach retrieval through their outcomes (0039) but carry no
   category, so a precedent derived from one matches on path and text only.
+
+## Amendment 2026-12-09 - teammates' reviews (#594, [0048](0048-claims-through-the-check-run-and-pooled-outcomes.md))
+
+`sync --team` runs this recovery with the logins in `identity.team_reviewers`
+instead of `outcomes.recover_from`, then checks every run's outcome, so each
+teammate's store holds the team's reviews and outcomes. Recognition, what is
+written, and the rule that a review named by a sent row is skipped are
+unchanged.

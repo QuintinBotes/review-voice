@@ -293,7 +293,8 @@ test('with writes.labels_enabled true the confirmed post adds the suggested labe
   const { report, calls, actions } = await postedReview(t, true);
   assert.equal(report.posted, true, `${report.error} ${JSON.stringify(report.notes)}`);
   const writes = calls.filter((call) => call.method === 'POST' && call.path !== '/graphql').map((call) => call.path);
-  assert.deepEqual(writes, [`/repos/${REPO}/pulls/${PR}/reviews`, `/repos/${REPO}/issues/${PR}/labels`]);
+  // The claim's check run comes first, as review --pr --post makes it before the first stage (#594).
+  assert.deepEqual(writes, [`/repos/${REPO}/check-runs`, `/repos/${REPO}/pulls/${PR}/reviews`, `/repos/${REPO}/issues/${PR}/labels`]);
   assert.deepEqual(calls.find((call) => call.path.endsWith('/labels')).body, { labels: ['area:database'] });
   assert.deepEqual(actions.map((row) => [row.action, JSON.parse(row.metadata_json).labels]), [['review_post_labels_added', ['area:database']]]);
 });

@@ -14579,8 +14579,8 @@ function attribute2(finding, hints, taken) {
 }
 var laneOf = (hint) => typeof hint?.lane === "string" && hint.lane.length > 0 ? hint.lane : "diff";
 var blockerClassOf = (hint) => {
-  const claimed = hint?.blocker_class ?? hint?.blockerClass;
-  return typeof claimed === "string" && claimed.length > 0 ? claimed : void 0;
+  const claimed2 = hint?.blocker_class ?? hint?.blockerClass;
+  return typeof claimed2 === "string" && claimed2.length > 0 ? claimed2 : void 0;
 };
 function storedCandidate(hint) {
   const blocker = hint.blocker_class ?? hint.blockerClass;
@@ -15954,6 +15954,9 @@ function describeEscalation(value) {
 
 // plugins/review-voice/src/queue/config.ts
 var QUEUE_SOURCES = ["requested", "assigned", "team", "follow-up", "dismissed"];
+var REVIEW_STATES = ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"];
+var DEFAULT_MAX_WAIT_MINUTES = 90;
+var DEFAULT_CLAIM_TTL_MINUTES = 60;
 var DEFAULT_MIN_OWNED_SHARE = 0.2;
 var DEFAULT_DISCOVER_UPDATED_WITHIN_HOURS = 24;
 var DEFAULT_DISCOVER_MAX_PULLS = 50;
@@ -18418,7 +18421,7 @@ function positiveInt(value) {
 }
 var CONFIG_KEYS = {
   "": ["identity", "repositories", "review", "ci", "verdict", "static_evidence", "reproduction", "runners", "verification", "queue", "watch", "retention", "outcomes", "evaluate", "lenses", "writes"],
-  identity: ["owner_reviewer", "reviewers"],
+  identity: ["owner_reviewer", "reviewers", "team_reviewers"],
   repositories: ["include"],
   review: [
     "human_review",
@@ -18489,9 +18492,11 @@ var CONFIG_KEYS = {
   "runners.gemini": ["command", "timeout_seconds", "label", "env_passthrough"],
   "runners.use": ["challenge", "agent_authored_challenge"],
   verification: ["enabled", "command", "runner", "family", "name", "timeout_seconds", "drop_threshold", "env_passthrough"],
-  queue: ["sources", "teams", "max_per_pass", "follow_up_days", "skip", "relevance"],
-  "queue.skip": ["authors", "assigned_to", "author_patterns", "allow_bots_when_requested", "drafts", "approved_at_head_by"],
+  queue: ["sources", "teams", "max_per_pass", "follow_up_days", "claim_ttl_minutes", "skip", "relevance", "wait_for_reviews_from"],
+  "queue.wait_for_reviews_from": ["logins", "max_wait_minutes"],
+  "queue.skip": ["authors", "assigned_to", "author_patterns", "allow_bots_when_requested", "drafts", "approved_at_head_by", "reviewed_at_head_by"],
   "queue.skip.approved_at_head_by": ["logins", "sources"],
+  "queue.skip.reviewed_at_head_by": ["logins", "teams", "states", "sources"],
   "queue.relevance": ["teams", "min_owned_share", "ignore_owned_paths", "paths", "added_line_patterns", "authors", "keywords", "discover"],
   "queue.relevance.discover": ["updated_within_hours", "max_pulls"],
   watch: ["workspace", "interval", "post", "lock_port", "run_repository_commands", "review_timeout", "max_attempts_per_head"],
@@ -19109,7 +19114,23 @@ function readQueue(block, result) {
   }
   queue.maxPerPass = wholeAboveZero("max_per_pass") ?? queue.maxPerPass;
   queue.followUpDays = wholeAboveZero("follow_up_days") ?? queue.followUpDays;
+  const claimTtl = wholeAboveZero("claim_ttl_minutes");
+  if (claimTtl !== void 0) queue.claimTtlMinutes = claimTtl;
   readQueueRelevance(block["relevance"], queue, result);
+  if (block["wait_for_reviews_from"] !== void 0) {
+    const wait = section(block["wait_for_reviews_from"], "queue.wait_for_reviews_from", result.warnings);
+    const waitLogins = wait === null ? [] : logins(wait["logins"], "wait_for_reviews_from.logins") ?? [];
+    const minutes = wait?.["max_wait_minutes"];
+    const valid = typeof minutes === "number" && Number.isInteger(minutes) && minutes > 0;
+    if (waitLogins.length === 0) {
+      result.warnings.push("queue.wait_for_reviews_from must be a mapping with at least one login; ignoring it.");
+    } else {
+      if (minutes !== void 0 && !valid) {
+        result.warnings.push(`queue.wait_for_reviews_from.max_wait_minutes must be a whole number above zero; using ${DEFAULT_MAX_WAIT_MINUTES}.`);
+      }
+      queue.waitForReviewsFrom = { logins: waitLogins, maxWaitMinutes: valid ? minutes : DEFAULT_MAX_WAIT_MINUTES };
+    }
+  }
   if (block["skip"] === void 0) return;
   const skip2 = section(block["skip"], "queue.skip", result.warnings);
   if (skip2 === null) {
@@ -19141,6 +19162,33 @@ function readQueue(block, result) {
       queue.skip.approvedAtHeadBy = {
         logins: logins(approved["logins"], "skip.approved_at_head_by.logins") ?? [],
         sources: sourceList(approved["sources"], "skip.approved_at_head_by.sources") ?? queue.skip.approvedAtHeadBy.sources
+      };
+    }
+  }
+  if (skip2["reviewed_at_head_by"] !== void 0) {
+    const reviewed = section(skip2["reviewed_at_head_by"], "queue.skip.reviewed_at_head_by", result.warnings);
+    if (reviewed === null) {
+      result.warnings.push("queue.skip.reviewed_at_head_by must be a mapping; ignoring it.");
+    } else {
+      const teamList = [];
+      for (const entry of list3(reviewed["teams"], "skip.reviewed_at_head_by.teams") ?? []) {
+        if (typeof entry === "string" && TEAM.test(entry)) teamList.push(entry);
+        else result.warnings.push(`queue.skip.reviewed_at_head_by.teams: ${JSON.stringify(entry)} is not org/team-slug; skipping it.`);
+      }
+      let states;
+      const stateList = list3(reviewed["states"], "skip.reviewed_at_head_by.states");
+      if (stateList !== void 0) {
+        states = [];
+        for (const entry of stateList) {
+          if (typeof entry === "string" && REVIEW_STATES.includes(entry)) states.push(entry);
+          else result.warnings.push(`queue.skip.reviewed_at_head_by.states: ${JSON.stringify(entry)} is not one of ${REVIEW_STATES.join(", ")}; skipping it.`);
+        }
+      }
+      queue.skip.reviewedAtHeadBy = {
+        logins: logins(reviewed["logins"], "skip.reviewed_at_head_by.logins") ?? [],
+        teams: teamList,
+        states: states ?? [...REVIEW_STATES],
+        sources: sourceList(reviewed["sources"], "skip.reviewed_at_head_by.sources") ?? ["team"]
       };
     }
   }
@@ -19478,6 +19526,15 @@ function readReviewers(identity2, result) {
   }
   result.reviewers = listed;
 }
+function readTeamReviewers(identity2, result) {
+  const raw = identity2?.["team_reviewers"];
+  if (raw === void 0) return;
+  if (!Array.isArray(raw) || !raw.every((entry) => typeof entry === "string" && /^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(entry))) {
+    result.warnings.push("identity.team_reviewers must be a list of GitHub logins; ignoring it.");
+    return;
+  }
+  result.teamReviewers = [...new Set(raw)];
+}
 function configFileSource(repositoryRoot2, warnings = []) {
   const override = process.env["REVIEW_VOICE_CONFIG"];
   if (override !== void 0 && override.length > 0) {
@@ -19494,6 +19551,7 @@ function readConfigDocument(value, repositoryRoot2, result, honourRunners) {
     result.ownerReviewer = identity2["owner_reviewer"];
   }
   readReviewers(identity2, result);
+  readTeamReviewers(identity2, result);
   const repositories = section(doc["repositories"], "repositories", result.warnings);
   for (const entry of asStringArray(repositories?.["include"])) {
     const problem = allowlistEntryProblem(entry);
@@ -19689,6 +19747,7 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
   const result = {
     ownerReviewer: null,
     reviewers: [],
+    teamReviewers: [],
     postingEnabled: false,
     ciGateChecks: [],
     ciRules: {},
@@ -19761,6 +19820,211 @@ function loadConfig(repositoryRoot2, baselinePath, path, db, source) {
     }
   }
   return result;
+}
+
+// plugins/review-voice/src/github/writer.ts
+var WriteViolation = class extends Error {
+};
+var REVIEW_EVENTS = ["APPROVE", "COMMENT", "REQUEST_CHANGES"];
+var REVIEW_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/reviews$/;
+var REPLY_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/comments\/([1-9][0-9]*)\/replies$/;
+var LABELS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/issues\/([1-9][0-9]*)\/labels$/;
+var REVIEWERS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/requested_reviewers$/;
+var REVIEWER_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
+var LABEL_MAX_LENGTH = 50;
+var CHECK_RUNS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/check-runs$/;
+var CHECK_RUN_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/check-runs\/([1-9][0-9]*)$/;
+var CLAIM_CHECK_NAME = "review-voice";
+var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+var claimTitle = (login) => `claimed by ${login}`;
+function claimLogin(title) {
+  const login = /^claimed by (\S+)$/.exec(title)?.[1];
+  return login !== void 0 && LOGIN.test(login) ? login : null;
+}
+var REPLY_MAX_LENGTH = 600;
+var SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+var ReviewWriter = class {
+  allowlist;
+  baseUrl;
+  doFetch;
+  token;
+  constructor(options) {
+    this.allowlist = new Set(options.allowlist.map((name) => name.toLowerCase()));
+    this.baseUrl = options.baseUrl ?? apiBaseUrl();
+    this.doFetch = options.fetchImpl ?? fetch;
+    this.token = options.token ?? null;
+  }
+  /** Submits a review with its event in one request. Never a pending review. */
+  async submitReview(repository, pullNumber, payload) {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused a review on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    assertPayload(payload);
+    const data = await this.request("POST", `/repos/${repository}/pulls/${pullNumber}/reviews`, payload);
+    const record3 = typeof data === "object" && data !== null ? data : {};
+    return {
+      id: typeof record3["id"] === "number" ? record3["id"] : null,
+      htmlUrl: typeof record3["html_url"] === "string" ? record3["html_url"] : null,
+      state: typeof record3["state"] === "string" ? record3["state"] : null
+    };
+  }
+  /** Replies under one of this tool's own inline comments, with exactly `{ body }`. */
+  async replyToComment(repository, pullNumber, commentId, body) {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused a reply on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    if (!Number.isInteger(commentId) || commentId < 1) {
+      throw new WriteViolation(`Refused a reply to comment ${String(commentId)}: not a comment id.`);
+    }
+    const data = await this.request("POST", `/repos/${repository}/pulls/${pullNumber}/comments/${commentId}/replies`, { body });
+    const record3 = typeof data === "object" && data !== null ? data : {};
+    return {
+      id: typeof record3["id"] === "number" ? record3["id"] : null,
+      htmlUrl: typeof record3["html_url"] === "string" ? record3["html_url"] : null
+    };
+  }
+  /** Adds labels to a pull request, with exactly `{ labels }`; GitHub keeps the labels it already has. */
+  async addLabels(repository, pullNumber, labels) {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused labels on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    await this.request("POST", `/repos/${repository}/issues/${pullNumber}/labels`, { labels });
+  }
+  /** Requests reviewers on a pull request, with exactly `{ reviewers?, team_reviewers? }`. */
+  async requestReviewers(repository, pullNumber, body) {
+    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
+      throw new WriteViolation(`Refused reviewers on pull request ${String(pullNumber)}: not a pull request number.`);
+    }
+    await this.request("POST", `/repos/${repository}/pulls/${pullNumber}/requested_reviewers`, body);
+  }
+  /** Claims `head` with an in-progress `review-voice` check run titled with `login`; returns the run's id. */
+  async startClaim(repository, head, login, summary2) {
+    const data = await this.request("POST", `/repos/${repository}/check-runs`, {
+      name: CLAIM_CHECK_NAME,
+      head_sha: head,
+      status: "in_progress",
+      output: { title: claimTitle(login), summary: summary2 }
+    });
+    const id = typeof data === "object" && data !== null ? data : {};
+    return typeof id["id"] === "number" ? id["id"] : null;
+  }
+  /** Completes this tool's own claim check run `id`, keeping the login in its title. */
+  async endClaim(repository, id, login, conclusion, summary2) {
+    await this.request("PATCH", `/repos/${repository}/check-runs/${id}`, {
+      status: "completed",
+      conclusion,
+      output: { title: claimTitle(login), summary: summary2 }
+    });
+  }
+  /**
+   * Every request goes through here, and here admits two methods and six paths.
+   * Public so the refusal can be tested directly rather than inferred.
+   */
+  async request(method, path, body) {
+    const writes = "Review Voice writes a review, a reply to its own comment, opted-in labels, opted-in reviewer requests and its own claim check run";
+    if (method !== "POST" && method !== "PATCH") {
+      throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
+    }
+    const match = method === "PATCH" ? CHECK_RUN_PATH.exec(path) : REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path) ?? REVIEWERS_PATH.exec(path) ?? CHECK_RUNS_PATH.exec(path);
+    if (match === null) {
+      throw new WriteViolation(`${writes}; refused a ${method} to ${path}.`);
+    }
+    if (REPLY_PATH.test(path)) assertReplyBody(body);
+    if (LABELS_PATH.test(path)) assertLabelsBody(body);
+    if (REVIEWERS_PATH.test(path)) assertReviewersBody(body);
+    if (method === "PATCH" || CHECK_RUNS_PATH.test(path)) assertClaimBody(method, body);
+    const repository = `${match[1]}/${match[2]}`;
+    if (!this.allowlist.has(repository.toLowerCase())) {
+      throw new NotAllowlisted(`${repository} is not a repository this writer may post to.`);
+    }
+    const response = await this.doFetch(`${this.baseUrl}${path}`, {
+      ...method === "PATCH" ? { method: "PATCH" } : { method: "POST" },
+      redirect: "manual",
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${this.token ??= githubToken()}`,
+        "content-type": "application/json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "review-voice"
+      },
+      body: JSON.stringify(body)
+    });
+    if (!response.ok) {
+      throw new GitHubError(
+        `GitHub returned ${response.status} for ${path}: ${(await response.text()).slice(0, 300)}`,
+        response.status
+      );
+    }
+    try {
+      return await response.json();
+    } catch {
+      return null;
+    }
+  }
+};
+function assertPayload(payload) {
+  if (!REVIEW_EVENTS.includes(payload.event)) {
+    throw new WriteViolation(`Refused a review with event ${String(payload.event)}; it must be one of ${REVIEW_EVENTS.join(", ")}.`);
+  }
+  if (typeof payload.commit_id !== "string" || !SHA.test(payload.commit_id)) {
+    throw new WriteViolation("Refused a review without the full commit it was written against.");
+  }
+  if (typeof payload.body !== "string") {
+    throw new WriteViolation("Refused a review without a body.");
+  }
+  if (!Array.isArray(payload.comments)) {
+    throw new WriteViolation("Refused a review whose comments are not a list.");
+  }
+  for (const comment of payload.comments) {
+    if (typeof comment.path !== "string" || comment.path.length === 0 || !Number.isInteger(comment.line) || comment.line < 1 || comment.side !== "RIGHT" || typeof comment.body !== "string" || comment.body.length === 0) {
+      throw new WriteViolation("Refused a review with a comment that is not anchored to a line.");
+    }
+    if ((comment.start_line !== void 0 || comment.start_side !== void 0) && (!Number.isInteger(comment.start_line) || comment.start_line < 1 || comment.start_line > comment.line || comment.start_side !== "RIGHT")) {
+      throw new WriteViolation("Refused a review with a comment whose range does not end at its line on the new side.");
+    }
+  }
+  const keys = Object.keys(payload).sort().join(",");
+  if (keys !== "body,comments,commit_id,event") {
+    throw new WriteViolation(`Refused a review with unexpected fields: ${keys}.`);
+  }
+}
+function assertLabelsBody(body) {
+  const labels = typeof body === "object" && body !== null ? body.labels : void 0;
+  if (Object.keys(body ?? {}).join(",") !== "labels" || !Array.isArray(labels) || labels.length === 0 || labels.length > 10 || !labels.every((label3) => typeof label3 === "string" && label3.trim() !== "" && label3.length <= LABEL_MAX_LENGTH)) {
+    throw new WriteViolation("Refused a label write that is not { labels } with one to ten label names.");
+  }
+}
+function assertReviewersBody(body) {
+  const record3 = typeof body === "object" && body !== null && !Array.isArray(body) ? body : null;
+  const keys = Object.keys(record3 ?? {});
+  const lists = keys.map((key2) => record3?.[key2]);
+  const names = lists.flatMap((list3) => Array.isArray(list3) ? list3 : []);
+  if (keys.length === 0 || !keys.every((key2) => key2 === "reviewers" || key2 === "team_reviewers") || !lists.every((list3) => Array.isArray(list3) && list3.length > 0) || names.length > 15 || !names.every((name) => typeof name === "string" && REVIEWER_NAME.test(name))) {
+    throw new WriteViolation("Refused a reviewers request that is not { reviewers, team_reviewers } with one to fifteen logins or team slugs.");
+  }
+}
+function assertClaimBody(method, payload) {
+  const record3 = typeof payload === "object" && payload !== null && !Array.isArray(payload) ? payload : {};
+  const output = typeof record3["output"] === "object" && record3["output"] !== null ? record3["output"] : {};
+  const outputOk = Object.keys(output).sort().join(",") === "summary,title" && typeof output["title"] === "string" && claimLogin(output["title"]) !== null && typeof output["summary"] === "string" && output["summary"].length <= 1e3;
+  const ok = method === "POST" ? Object.keys(record3).sort().join(",") === "head_sha,name,output,status" && record3["name"] === CLAIM_CHECK_NAME && typeof record3["head_sha"] === "string" && SHA.test(record3["head_sha"]) && record3["status"] === "in_progress" : Object.keys(record3).sort().join(",") === "conclusion,output,status" && record3["status"] === "completed" && (record3["conclusion"] === "neutral" || record3["conclusion"] === "cancelled");
+  if (!ok || !outputOk) throw new WriteViolation(`Refused a claim check run that is not exactly what a claim sends.`);
+}
+function assertReplyBody(payload) {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    throw new WriteViolation("Refused a reply whose payload is not an object.");
+  }
+  const body = payload["body"];
+  if (typeof body !== "string" || body.trim().length === 0) {
+    throw new WriteViolation("Refused a reply without a body.");
+  }
+  if (body.length > REPLY_MAX_LENGTH) {
+    throw new WriteViolation(`Refused a reply over ${REPLY_MAX_LENGTH} characters.`);
+  }
+  const keys = Object.keys(payload).join(",");
+  if (keys !== "body") {
+    throw new WriteViolation(`Refused a reply with unexpected fields: ${keys}.`);
+  }
 }
 
 // plugins/review-voice/src/store/watch.ts
@@ -19893,7 +20157,21 @@ var lower2 = (value) => value.toLowerCase();
 function reviewsOf(client, repository, pull) {
   return client.paginate(`/repos/${repository}/pulls/${pull}/reviews?per_page=100`, MAX_REVIEWS);
 }
-async function buildQueue(deps) {
+function candidateReviews(client, candidate) {
+  candidate.reviews ??= reviewsOf(client, candidate.repository, candidate.pull);
+  return candidate.reviews;
+}
+function teamMembers(deps, team) {
+  let members = deps.teamMembers.get(lower2(team));
+  if (members === void 0) {
+    const [org, slug] = team.split("/");
+    members = deps.client.paginate(`/orgs/${org}/teams/${slug}/members?per_page=100`, MAX_REVIEWS).then((users) => new Set(users.map((user) => lower2(user.login ?? "")).filter((login) => login !== "")));
+    deps.teamMembers.set(lower2(team), members);
+  }
+  return members;
+}
+async function buildQueue(queueDeps) {
+  const deps = { ...queueDeps, teamMembers: /* @__PURE__ */ new Map() };
   const { client, db, config: config2, me } = deps;
   const candidates = /* @__PURE__ */ new Map();
   let outsideAllowlist = 0;
@@ -19982,6 +20260,7 @@ async function classify2(deps, candidate) {
   const sent = lastSentAtHead(db, candidate.repository, candidate.pull, head, deps.maxAttemptsPerHead);
   if (sent !== null && !sent.cappedByCi) return null;
   const author = pull.user?.login ?? "";
+  let ownedShare;
   const entry = (action) => ({
     repository: candidate.repository,
     pull: candidate.pull,
@@ -19989,7 +20268,8 @@ async function classify2(deps, candidate) {
     author,
     sources,
     action,
-    createdAt: pull.created_at ?? ""
+    createdAt: pull.created_at ?? "",
+    ...ownedShare === void 0 ? {} : { ownedShare }
   });
   const rule = await skipRule(deps, candidate, pull, head, sources);
   if (rule !== null) return entry({ kind: "skip", rule });
@@ -20003,9 +20283,47 @@ async function classify2(deps, candidate) {
       pull: candidate.pull,
       pullRequest: relevancePullOf(pull)
     });
+    ownedShare = relevance.ownedShare;
     if (!relevance.relevant) return entry({ kind: "skip", rule: "relevance", reasons: relevance.reasons });
   }
-  return entry({ kind: "review" });
+  const wait = deps.config.waitForReviewsFrom;
+  if (wait !== void 0 && wait.logins.length > 0) {
+    const wanted = wait.logins.map(lower2);
+    const reviewed = (await candidateReviews(client, candidate)).some(
+      (review2) => wanted.includes(lower2(review2.user?.login ?? "")) && review2.state !== "PENDING" && lower2(review2.commit_id ?? "") === lower2(head)
+    );
+    if (!reviewed) {
+      const commit = await client.get(`/repos/${candidate.repository}/commits/${head}`).then(({ data }) => data, () => null);
+      const waited = deps.now.getTime() - Date.parse(commit?.commit?.committer?.date ?? "");
+      if (waited >= -5 * 6e4 && waited < wait.maxWaitMinutes * 6e4) return entry({ kind: "wait", logins: wait.logins });
+      return claimed(deps, candidate.repository, head, entry, ["waited-out"]);
+    }
+  }
+  return claimed(deps, candidate.repository, head, entry, []);
+}
+async function claimed(deps, repository, head, entry, notes) {
+  const review2 = () => entry(notes.length === 0 ? { kind: "review" } : { kind: "review", note: notes.join("; ") });
+  let runs;
+  try {
+    const { data } = await deps.client.get(
+      `/repos/${repository}/commits/${head}/check-runs?check_name=${CLAIM_CHECK_NAME}&filter=all&per_page=100`
+    );
+    runs = data.check_runs ?? [];
+  } catch {
+    notes.push("claims not read");
+    return review2();
+  }
+  const ttl = (deps.config.claimTtlMinutes ?? DEFAULT_CLAIM_TTL_MINUTES) * 6e4;
+  for (const run of runs) {
+    const login = run.name === CLAIM_CHECK_NAME ? claimLogin(run.output?.title ?? "") : null;
+    if (login === null || lower2(login) === lower2(deps.me)) continue;
+    const live2 = run.status === "completed" ? run.conclusion !== "cancelled" : deps.now.getTime() - Date.parse(run.started_at ?? "") < ttl;
+    if (!live2) continue;
+    if (!deps.config.includeClaimed) return entry({ kind: "claimed", login });
+    notes.push(`claimed-by ${login}`);
+    return review2();
+  }
+  return review2();
 }
 function relevancePullOf(pull) {
   return {
@@ -20073,19 +20391,30 @@ async function skipRule(deps, candidate, pull, head, sources) {
   if (botLike && !(skip2.allowBotsWhenRequested && sources.includes("requested"))) return "author_patterns";
   const assignees = (pull.assignees ?? []).map((assignee) => lower2(assignee.login ?? ""));
   if (skip2.assignedTo.some((login) => assignees.includes(lower2(login)))) return "assigned_to";
-  const approvers = skip2.approvedAtHeadBy.logins.map(lower2);
-  if (approvers.length > 0 && sources.some((source) => skip2.approvedAtHeadBy.sources.includes(source))) {
-    const standing = /* @__PURE__ */ new Map();
-    for (const review2 of await reviewsOf(client, candidate.repository, candidate.pull)) {
-      const login = lower2(review2.user?.login ?? "");
-      if (approvers.includes(login) && review2.state !== "PENDING" && review2.state !== "COMMENTED") standing.set(login, review2);
+  const rules = [
+    ["approved_at_head_by", { ...skip2.approvedAtHeadBy, teams: [], states: ["APPROVED"] }]
+  ];
+  if (skip2.reviewedAtHeadBy !== void 0) rules.push(["reviewed_at_head_by", skip2.reviewedAtHeadBy]);
+  for (const [name, rule] of rules) {
+    if (rule.logins.length + rule.teams.length === 0 || !sources.some((source) => rule.sources.includes(source))) continue;
+    const reviewers = new Set(rule.logins.map(lower2));
+    for (const team of rule.teams) {
+      for (const login of await teamMembers(deps, team)) if (login !== author && login !== lower2(me)) reviewers.add(login);
     }
-    const approved = [...standing.values()].some(
-      (review2) => review2.state === "APPROVED" && lower2(review2.commit_id ?? "") === lower2(head)
-    );
-    if (approved) return "approved_at_head_by";
+    if (reviewedAtHead(await candidateReviews(client, candidate), reviewers, rule.states, head)) return name;
   }
   return null;
+}
+function reviewedAtHead(reviews, reviewers, states, head) {
+  const atHead = (review2) => lower2(review2.commit_id ?? "") === lower2(head);
+  const standing = /* @__PURE__ */ new Map();
+  for (const review2 of reviews) {
+    const login = lower2(review2.user?.login ?? "");
+    if (!reviewers.has(login) || review2.state === "PENDING") continue;
+    if (review2.state !== "COMMENTED") standing.set(login, review2);
+    else if (states.includes("COMMENTED") && atHead(review2)) return true;
+  }
+  return [...standing.values()].some((review2) => states.includes(review2.state ?? "") && atHead(review2));
 }
 
 // plugins/review-voice/src/queue/command.ts
@@ -20094,16 +20423,42 @@ var LABEL = {
   "verdict-only": "VERDICT-ONLY",
   "recheck-ci": "RECHECK-CI",
   skip: "SKIP",
-  surface: "SURFACE"
+  surface: "SURFACE",
+  wait: "WAITING",
+  claimed: "CLAIMED"
 };
 function line2(entry) {
-  const rule = entry.action.kind === "skip" ? ` (${entry.action.rule}${entry.action.reasons === void 0 ? "" : `: ${entry.action.reasons.join("; ")}`})` : entry.action.kind === "surface" ? ` (${entry.action.signals.map((signal2) => signal2.detail).join("; ")})` : "";
+  const rule = entry.action.kind === "skip" ? ` (${entry.action.rule}${entry.action.reasons === void 0 ? "" : `: ${entry.action.reasons.join("; ")}`})` : entry.action.kind === "surface" ? ` (${entry.action.signals.map((signal2) => signal2.detail).join("; ")})` : entry.action.kind === "wait" ? ` (for ${entry.action.logins.join(", ")})` : entry.action.kind === "claimed" ? ` (claimed-by ${entry.action.login})` : entry.action.kind === "review" && entry.action.note !== void 0 ? ` (${entry.action.note})` : "";
   return `${LABEL[entry.action.kind]} ${entry.repository}#${entry.pull} ${entry.head.slice(0, 7)} @${entry.author} [${entry.sources.join(", ")}]${rule}`;
 }
 function renderQueue(result) {
   return [
     ...result.entries.map(line2),
     `${result.entries.length} listed, ${result.notReached.length} not reached, ${result.outsideAllowlist} outside the allowlist, truncated: ${result.truncated ? "yes" : "no"}`
+  ].join("\n");
+}
+function ownershipSpread(result) {
+  const spread = /* @__PURE__ */ new Map();
+  for (const entry of [...result.entries, ...result.notReached]) {
+    if (!entry.sources.includes("team")) continue;
+    const key2 = entry.repository.toLowerCase();
+    const row2 = spread.get(key2) ?? { repository: entry.repository, teamRequested: 0, mostlyUnowned: 0, unknown: 0, notMeasured: 0 };
+    spread.set(key2, row2);
+    row2.teamRequested += 1;
+    if (entry.ownedShare === void 0) row2.notMeasured += 1;
+    else if (entry.ownedShare === null) row2.unknown += 1;
+    else if (entry.ownedShare < 0.5) row2.mostlyUnowned += 1;
+  }
+  return [...spread.values()].sort((a, b) => a.repository.localeCompare(b.repository));
+}
+function renderOwnershipSpread(spread, relevanceOn) {
+  if (!relevanceOn) return "Ownership spread: queue.relevance is not configured, so no owned share was measured.";
+  return [
+    "Ownership spread (team-requested pull requests; mostly unowned means an owned share below 0.50):",
+    ...spread.map(
+      (row2) => `${row2.repository}: ${row2.mostlyUnowned} of ${row2.teamRequested} mostly unowned, ${row2.unknown} share unknown, ${row2.notMeasured} not measured`
+    ),
+    ...spread.length === 0 ? ["no team-requested pull requests in this pass"] : []
   ].join("\n");
 }
 function renderSettled(heads) {
@@ -20160,7 +20515,8 @@ async function queueCommand(argv, deps) {
     // Teams turn the team search on whether or not `team` is listed; an
     // explicit --source list is taken as it is.
     sources: sources.length > 0 ? [...new Set(sources)] : [.../* @__PURE__ */ new Set([...config2.queue.sources, ...config2.queue.teams.length > 0 ? ["team"] : []])],
-    maxPerPass: max ?? config2.queue.maxPerPass
+    maxPerPass: max ?? config2.queue.maxPerPass,
+    includeClaimed: argv.includes("--include-claimed")
   };
   if (sources.includes("team") && queue.teams.length === 0) {
     deps.err("--source team needs queue.teams in the config.");
@@ -20175,7 +20531,9 @@ async function queueCommand(argv, deps) {
   const db = deps.openDb();
   try {
     const result = await buildQueue({ client, db, config: queue, me: viewer.login, now: deps.now, maxAttemptsPerHead, allowlist: config2.allowlist });
-    deps.out(argv.includes("--json") ? JSON.stringify(result, null, 2) : renderQueue(result));
+    const report = argv.includes("--report") ? ownershipSpread(result) : void 0;
+    if (argv.includes("--json")) deps.out(JSON.stringify(report === void 0 ? result : { ...result, ownership: report }, null, 2));
+    else deps.out([renderQueue(result), ...report === void 0 ? [] : [renderOwnershipSpread(report, queue.relevance !== void 0)]].join("\n"));
     return 0;
   } finally {
     db.close();
@@ -20257,174 +20615,6 @@ async function tokenLogin(client) {
   } catch (error) {
     if (error instanceof GitHubError && error.status === 403 && process.env["GITHUB_ACTIONS"] === "true") return "github-actions[bot]";
     throw error;
-  }
-}
-
-// plugins/review-voice/src/github/writer.ts
-var WriteViolation = class extends Error {
-};
-var REVIEW_EVENTS = ["APPROVE", "COMMENT", "REQUEST_CHANGES"];
-var REVIEW_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/reviews$/;
-var REPLY_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/comments\/([1-9][0-9]*)\/replies$/;
-var LABELS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/issues\/([1-9][0-9]*)\/labels$/;
-var REVIEWERS_PATH = /^\/repos\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)\/pulls\/([1-9][0-9]*)\/requested_reviewers$/;
-var REVIEWER_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
-var LABEL_MAX_LENGTH = 50;
-var REPLY_MAX_LENGTH = 600;
-var SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-var ReviewWriter = class {
-  allowlist;
-  baseUrl;
-  doFetch;
-  token;
-  constructor(options) {
-    this.allowlist = new Set(options.allowlist.map((name) => name.toLowerCase()));
-    this.baseUrl = options.baseUrl ?? apiBaseUrl();
-    this.doFetch = options.fetchImpl ?? fetch;
-    this.token = options.token ?? null;
-  }
-  /** Submits a review with its event in one request. Never a pending review. */
-  async submitReview(repository, pullNumber, payload) {
-    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
-      throw new WriteViolation(`Refused a review on pull request ${String(pullNumber)}: not a pull request number.`);
-    }
-    assertPayload(payload);
-    const data = await this.request("POST", `/repos/${repository}/pulls/${pullNumber}/reviews`, payload);
-    const record3 = typeof data === "object" && data !== null ? data : {};
-    return {
-      id: typeof record3["id"] === "number" ? record3["id"] : null,
-      htmlUrl: typeof record3["html_url"] === "string" ? record3["html_url"] : null,
-      state: typeof record3["state"] === "string" ? record3["state"] : null
-    };
-  }
-  /** Replies under one of this tool's own inline comments, with exactly `{ body }`. */
-  async replyToComment(repository, pullNumber, commentId, body) {
-    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
-      throw new WriteViolation(`Refused a reply on pull request ${String(pullNumber)}: not a pull request number.`);
-    }
-    if (!Number.isInteger(commentId) || commentId < 1) {
-      throw new WriteViolation(`Refused a reply to comment ${String(commentId)}: not a comment id.`);
-    }
-    const data = await this.request("POST", `/repos/${repository}/pulls/${pullNumber}/comments/${commentId}/replies`, { body });
-    const record3 = typeof data === "object" && data !== null ? data : {};
-    return {
-      id: typeof record3["id"] === "number" ? record3["id"] : null,
-      htmlUrl: typeof record3["html_url"] === "string" ? record3["html_url"] : null
-    };
-  }
-  /** Adds labels to a pull request, with exactly `{ labels }`; GitHub keeps the labels it already has. */
-  async addLabels(repository, pullNumber, labels) {
-    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
-      throw new WriteViolation(`Refused labels on pull request ${String(pullNumber)}: not a pull request number.`);
-    }
-    await this.request("POST", `/repos/${repository}/issues/${pullNumber}/labels`, { labels });
-  }
-  /** Requests reviewers on a pull request, with exactly `{ reviewers?, team_reviewers? }`. */
-  async requestReviewers(repository, pullNumber, body) {
-    if (!Number.isInteger(pullNumber) || pullNumber < 1) {
-      throw new WriteViolation(`Refused reviewers on pull request ${String(pullNumber)}: not a pull request number.`);
-    }
-    await this.request("POST", `/repos/${repository}/pulls/${pullNumber}/requested_reviewers`, body);
-  }
-  /**
-   * Every request goes through here, and here admits one method and four paths.
-   * Public so the refusal can be tested directly rather than inferred.
-   */
-  async request(method, path, body) {
-    if (method !== "POST") {
-      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment, opted-in labels and opted-in reviewer requests; refused a ${method} to ${path}.`);
-    }
-    const match = REVIEW_PATH.exec(path) ?? REPLY_PATH.exec(path) ?? LABELS_PATH.exec(path) ?? REVIEWERS_PATH.exec(path);
-    if (match === null) {
-      throw new WriteViolation(`Review Voice writes a review, a reply to its own comment, opted-in labels and opted-in reviewer requests; refused a POST to ${path}.`);
-    }
-    if (REPLY_PATH.test(path)) assertReplyBody(body);
-    if (LABELS_PATH.test(path)) assertLabelsBody(body);
-    if (REVIEWERS_PATH.test(path)) assertReviewersBody(body);
-    const repository = `${match[1]}/${match[2]}`;
-    if (!this.allowlist.has(repository.toLowerCase())) {
-      throw new NotAllowlisted(`${repository} is not a repository this writer may post to.`);
-    }
-    const response = await this.doFetch(`${this.baseUrl}${path}`, {
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${this.token ??= githubToken()}`,
-        "content-type": "application/json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "review-voice"
-      },
-      body: JSON.stringify(body)
-    });
-    if (!response.ok) {
-      throw new GitHubError(
-        `GitHub returned ${response.status} for ${path}: ${(await response.text()).slice(0, 300)}`,
-        response.status
-      );
-    }
-    try {
-      return await response.json();
-    } catch {
-      return null;
-    }
-  }
-};
-function assertPayload(payload) {
-  if (!REVIEW_EVENTS.includes(payload.event)) {
-    throw new WriteViolation(`Refused a review with event ${String(payload.event)}; it must be one of ${REVIEW_EVENTS.join(", ")}.`);
-  }
-  if (typeof payload.commit_id !== "string" || !SHA.test(payload.commit_id)) {
-    throw new WriteViolation("Refused a review without the full commit it was written against.");
-  }
-  if (typeof payload.body !== "string") {
-    throw new WriteViolation("Refused a review without a body.");
-  }
-  if (!Array.isArray(payload.comments)) {
-    throw new WriteViolation("Refused a review whose comments are not a list.");
-  }
-  for (const comment of payload.comments) {
-    if (typeof comment.path !== "string" || comment.path.length === 0 || !Number.isInteger(comment.line) || comment.line < 1 || comment.side !== "RIGHT" || typeof comment.body !== "string" || comment.body.length === 0) {
-      throw new WriteViolation("Refused a review with a comment that is not anchored to a line.");
-    }
-    if ((comment.start_line !== void 0 || comment.start_side !== void 0) && (!Number.isInteger(comment.start_line) || comment.start_line < 1 || comment.start_line > comment.line || comment.start_side !== "RIGHT")) {
-      throw new WriteViolation("Refused a review with a comment whose range does not end at its line on the new side.");
-    }
-  }
-  const keys = Object.keys(payload).sort().join(",");
-  if (keys !== "body,comments,commit_id,event") {
-    throw new WriteViolation(`Refused a review with unexpected fields: ${keys}.`);
-  }
-}
-function assertLabelsBody(body) {
-  const labels = typeof body === "object" && body !== null ? body.labels : void 0;
-  if (Object.keys(body ?? {}).join(",") !== "labels" || !Array.isArray(labels) || labels.length === 0 || labels.length > 10 || !labels.every((label3) => typeof label3 === "string" && label3.trim() !== "" && label3.length <= LABEL_MAX_LENGTH)) {
-    throw new WriteViolation("Refused a label write that is not { labels } with one to ten label names.");
-  }
-}
-function assertReviewersBody(body) {
-  const record3 = typeof body === "object" && body !== null && !Array.isArray(body) ? body : null;
-  const keys = Object.keys(record3 ?? {});
-  const lists = keys.map((key2) => record3?.[key2]);
-  const names = lists.flatMap((list3) => Array.isArray(list3) ? list3 : []);
-  if (keys.length === 0 || !keys.every((key2) => key2 === "reviewers" || key2 === "team_reviewers") || !lists.every((list3) => Array.isArray(list3) && list3.length > 0) || names.length > 15 || !names.every((name) => typeof name === "string" && REVIEWER_NAME.test(name))) {
-    throw new WriteViolation("Refused a reviewers request that is not { reviewers, team_reviewers } with one to fifteen logins or team slugs.");
-  }
-}
-function assertReplyBody(payload) {
-  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-    throw new WriteViolation("Refused a reply whose payload is not an object.");
-  }
-  const body = payload["body"];
-  if (typeof body !== "string" || body.trim().length === 0) {
-    throw new WriteViolation("Refused a reply without a body.");
-  }
-  if (body.length > REPLY_MAX_LENGTH) {
-    throw new WriteViolation(`Refused a reply over ${REPLY_MAX_LENGTH} characters.`);
-  }
-  const keys = Object.keys(payload).join(",");
-  if (keys !== "body") {
-    throw new WriteViolation(`Refused a reply with unexpected fields: ${keys}.`);
   }
 }
 
@@ -21378,7 +21568,7 @@ async function postReview(options) {
       };
     }
   }
-  const claimed = claimKey(options.db, key2, subject, {
+  const claimed2 = claimKey(options.db, key2, subject, {
     head: payload.commit_id,
     event: payload.event,
     comments: payload.comments.length,
@@ -21386,8 +21576,8 @@ async function postReview(options) {
     // Whether the posted comments carried the evidence block, so outcomes can be split by it.
     evidenceBlocks: verdict2.evidenceBlocks
   });
-  if (typeof claimed !== "string") return refuse(2, [claimed.blocked], verdict2, key2);
-  const attempt = claimed;
+  if (typeof claimed2 !== "string") return refuse(2, [claimed2.blocked], verdict2, key2);
+  const attempt = claimed2;
   try {
     const writer = options.writerFor([run.repository]);
     const review2 = await writer.submitReview(options.repository, options.pullNumber, payload);
@@ -21816,12 +22006,22 @@ async function runPass(options, json2) {
     const surfaced = [];
     const counts = /* @__PURE__ */ new Map();
     for (const entry of queue.entries) {
-      const summary2 = `${entry.repository}#${entry.pull}: ${entry.action.kind}`;
+      const summary2 = `${entry.repository}#${entry.pull}: ${entry.action.kind}${entry.action.kind === "review" && entry.action.note !== void 0 ? ` ${entry.action.note}` : ""}`;
       if (entry.action.kind === "surface") {
         const text5 = terminalSafeDeep(`${summary2} (${entry.action.signals.map((signal2) => signal2.detail).join("; ")})`);
         lines2.push(text5);
         surfaced.push(text5);
         counts.set("surfaced", (counts.get("surfaced") ?? 0) + 1);
+        continue;
+      }
+      if (entry.action.kind === "wait") {
+        lines2.push(terminalSafeDeep(`${summary2} (for ${entry.action.logins.join(", ")})`));
+        counts.set("waiting", (counts.get("waiting") ?? 0) + 1);
+        continue;
+      }
+      if (entry.action.kind === "claimed") {
+        lines2.push(terminalSafeDeep(`${summary2} (claimed-by ${entry.action.login})`));
+        counts.set("claimed", (counts.get("claimed") ?? 0) + 1);
         continue;
       }
       const outcome = terminalSafeDeep(await handle(options, client, db, entry));
@@ -21877,6 +22077,9 @@ async function handle(options, client, db, entry) {
     switch (entry.action.kind) {
       case "surface":
         return { row: null, detail: "report-only" };
+      case "wait":
+      case "claimed":
+        return { row: null, detail: entry.action.kind === "wait" ? "waiting" : "claimed" };
       case "skip":
         return {
           row: {
@@ -22696,10 +22899,16 @@ var COMMAND_HELP = {
       "  --max-pulls <n>           Pull requests inspected per repository (default 60)",
       "  --include-conversation    Also read pull-request conversation comments",
       "  --dry-run                 Report the import without storing it",
+      "  --team                    Instead, pool the team's reviews (docs/adr/0048): each login in",
+      "                            identity.team_reviewers is recovered as outcomes --recover recovers",
+      "                            the Action's, its posted reviews recorded here as runs, then every",
+      "                            run's outcome is checked, so precedent and evaluate's precision count",
+      "                            the team's reviews. --since (default 30d) bounds the pull requests read",
       "Reads: nothing on stdin (reads GitHub, read-only).",
       "Writes: events and watermarks to the local store (not with --dry-run); JSON summary on stdout.",
+      "  With --team, recovered runs and outcomes to the local store; JSON {team, since, recovered, outcomes}.",
       "Exit codes: 0 ok, 2 no allowlist (owner/* patterns are skipped, not expanded),",
-      "  no owner reviewer, bad --since, or credential problem."
+      "  no owner reviewer, bad --since, --team with no identity.team_reviewers, or credential problem."
     )
   },
   discover: {
@@ -23232,7 +23441,7 @@ var COMMAND_HELP = {
       "Reads: the validated review on stdin.",
       "  The settings come from an absolute REVIEW_VOICE_CONFIG, else this checkout. /review-voice:draft-review",
       "  sets it from `config resolve`, so a pull request's head cannot choose its own verdict.",
-      "Writes: JSON on stdout. With --confirm, WRITES the review to GitHub (see reply for the other write). With",
+      "Writes: JSON on stdout. With --confirm, WRITES the review to GitHub (see reply and claim for others). With",
       "  writes.labels_enabled also true, a sent review is followed by the labels review.label_rules suggested for",
       "  the run (POST issues/<n>/labels, adding only), reported in `labels` and audited (docs/adr/0046). With",
       "  writes.request_reviewers_enabled also true, a sent review with an `escalation` is followed by a request",
@@ -23242,6 +23451,27 @@ var COMMAND_HELP = {
       "  3 the head moved, 4 CI still running on an approval, 5 CI red, 6 CI needs a rerun,",
       '  8 the thread re-check found a finding someone else raised ({refused: "thread-changed",',
       "  findings: [{path, line, raisedBy, commentUrl}]}); nothing is sent."
+    )
+  },
+  claim: {
+    summary: "Claim a head with the review-voice check run (review --pr --post runs it)",
+    body: lines(
+      "review-voice claim --repository <owner/repo> --pr <number> (--head <sha> | --end <id> --login <login> --conclusion neutral|cancelled)",
+      "  The check run that tells teammates' queues a head is being reviewed (docs/adr/0048). `review --pr",
+      "  --post` runs it when it starts and again when it ends; it is not needed by hand.",
+      "",
+      "Flags:",
+      "  --head <sha>           Create a review-voice check run in progress at this head, titled",
+      '                         "claimed by <login>" with the authenticated login',
+      "  --end <id>             Complete that check run instead, keeping the login in its title",
+      "  --login <login>        The login the run was created for (with --end)",
+      "  --conclusion <c>       neutral once a review was recorded, cancelled when it stopped before",
+      "                         one; a cancelled claim claims nothing",
+      "Reads: nothing on stdin; the authenticated login (GET /user) and writes.github_posting_enabled.",
+      "Writes: JSON on stdout ({status: claimed|skipped|completed}). WRITES the check run to GitHub; with",
+      "  posting off, or no readable login, it writes nothing and says skipped. A check run needs a token",
+      "  GitHub lets create one: a GitHub App's, with checks: write.",
+      "Exit codes: 0 claimed, completed or skipped, 1 GitHub refused the write, 2 bad invocation."
     )
   },
   queue: {
@@ -23261,12 +23491,25 @@ var COMMAND_HELP = {
       "  --settled              List the heads watch left for a person instead (held, skipped, or",
       "                         failed, failed-open or failed-closed watch.max_attempts_per_head",
       "                         times), with their detail; reads only the local store",
+      "  --report               Add the ownership spread: per repository, how many team-requested",
+      "                         entries have an owned share (queue.relevance) below 0.50; with",
+      "                         --json it is the ownership key",
+      "  --include-claimed      List a pull request another login claimed as REVIEW, noted",
+      "                         claimed-by <login>, instead of CLAIMED",
       "Reads: nothing on stdin; GitHub search and pull requests (read-only), the local store and config.",
+      "  With queue.wait_for_reviews_from, an entry no listed login has reviewed at its head is",
+      "  WAITING for them until max_wait_minutes (default 90) after the head commit, then REVIEW",
+      "  (waited-out). queue.skip.reviewed_at_head_by skips an entry a listed login or team member",
+      "  reviewed at its head in one of its states; approved_at_head_by is it with states [APPROVED].",
       "  With queue.relevance set, a team-only entry the relevance check (see `relevance`) finds no",
       "  signal for is SKIP relevance with its reasons; with queue.relevance.discover, a recently",
       "  updated unrequested pull request that concerns the team is listed as SURFACE, report-only.",
-      "Writes: one line per entry on stdout (REVIEW, VERDICT-ONLY, RECHECK-CI, SURFACE with its",
-      "  signals, or SKIP with its rule), then a totals line; or JSON with --json. Nothing is",
+      "  An entry it would review reads the review-voice check runs at its head (docs/adr/0048): one",
+      "  another login started there inside queue.claim_ttl_minutes (default 60), or completed other",
+      "  than cancelled, makes it CLAIMED with claimed-by <login>. One by you is no claim. A failed",
+      "  read is no claim either; the entry is REVIEW noted claims not read.",
+      "Writes: one line per entry on stdout (REVIEW, VERDICT-ONLY, RECHECK-CI, WAITING with its",
+      "  logins, CLAIMED with its login, SURFACE with its signals, or SKIP with its rule), then a totals line; or JSON with --json. Nothing is",
       "  written to the store, and a SURFACE entry is never reviewed.",
       "Exit codes: 0 ok, 1 a GitHub read failed, 2 bad invocation, empty allowlist or credential problem."
     )
@@ -23298,7 +23541,9 @@ var COMMAND_HELP = {
       "  Each pass builds the queue, then handles every entry in turn: review runs `review` in a",
       "  workspace clone, verdict-only and recheck-ci compute the verdict on the recorded run and",
       "  post it with --post, and skip is recorded. A surface entry (queue.relevance.discover) is",
-      "  only printed, with its signals: never reviewed, posted or recorded. One row per head remembers what was done, so a",
+      "  only printed, with its signals: never reviewed, posted or recorded. A waiting entry",
+      "  (queue.wait_for_reviews_from) is printed and not recorded, so the next pass checks it again.",
+      "  One row per head remembers what was done, so a",
       "  head that was posted, carried, skipped or held is never handled again, and a failed head",
       "  is retried up to watch.max_attempts_per_head. Then outcomes are followed for at most 20",
       "  pull requests with a review sent in the last 7 days. One watcher runs per data directory:",
@@ -23714,7 +23959,10 @@ var COMMAND_HELP = {
       "  --pr <n>               the pull request number (required)",
       "  --repository <o/r>     default: the origin remote",
       "  --mode <mode>          fast, standard, thorough or auto; beats review.mode",
-      "  --post                 post the verdict through `post --confirm` once it is ready",
+      "  --post                 post the verdict through `post --confirm` once it is ready; with",
+      "                         posting on, also claim the head first with a review-voice check run",
+      "                         (`claim`, docs/adr/0048), completed when the review ends. A claim",
+      "                         GitHub refuses is a note, and the review goes on",
       "  --no-recheck-thread    with --post, skip re-reading the thread before posting; by",
       "                         default `post --recheck-thread` holds a point someone else raised",
       "  --expect-head <sha>    exit 3 unless the head is this commit, at the start and before record",
@@ -27655,6 +27903,7 @@ async function runReview(options, deps) {
     run.dir = resolve6(options.out === null ? runDirectory(options, run.head) : options.out);
     mkdirSync6(run.dir, { recursive: true });
     await resolveConfig(run);
+    if (options.post && options.pullNumber !== null) await startClaim(run);
     for (const stage of STAGES) {
       if (run.done) break;
       run.stage = stage.name;
@@ -27675,6 +27924,7 @@ async function runReview(options, deps) {
       auditFailure(run, failure);
     }
   } finally {
+    await endClaim(run);
     cleanUp();
     process.off("SIGINT", onSignal2);
     process.off("SIGTERM", onSignal2);
@@ -27707,6 +27957,27 @@ async function runReview(options, deps) {
     ...error === void 0 ? {} : { error }
   });
   return { ...report, runDir };
+}
+async function startClaim(run) {
+  const result = await cli(run, ["claim", "--repository", run.options.repository, "--pr", String(run.options.pullNumber), "--head", run.head]);
+  const output = parsed(result.stdout);
+  if (output["status"] === "claimed" && typeof output["id"] === "number" && typeof output["login"] === "string") {
+    run.claim = { id: output["id"], login: output["login"] };
+  } else if (result.code !== 0) {
+    run.notes.push(`claim not recorded: ${firstLines(result.stderr)}`);
+  }
+}
+async function endClaim(run) {
+  if (run.claim === void 0) return;
+  const { id, login } = run.claim;
+  const conclusion = run.runId === null ? "cancelled" : "neutral";
+  try {
+    const argv = ["claim", "--repository", run.options.repository, "--pr", String(run.options.pullNumber), "--end", String(id), "--login", login, "--conclusion", conclusion];
+    const result = await cli(run, argv);
+    if (result.code !== 0) run.notes.push(`claim not completed: ${firstLines(result.stderr)}`);
+  } catch (error) {
+    run.notes.push(`claim not completed: ${firstLines(error instanceof Error ? error.message : String(error))}`);
+  }
 }
 function failureLines(report, failure) {
   const lines2 = [
@@ -35312,6 +35583,49 @@ async function postCommand(argv) {
   }
 }
 
+// plugins/review-voice/src/cli/claim.ts
+var SHA3 = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+async function claimCommand(argv) {
+  const repository = flag2(argv, "--repository");
+  const pullNumber = Number(flag2(argv, "--pr"));
+  const end = flag2(argv, "--end");
+  const head = flag2(argv, "--head");
+  const conclusion = flag2(argv, "--conclusion");
+  const login = flag2(argv, "--login");
+  if (repository === null || !/^[^/\s]+\/[^/\s]+$/.test(repository) || !Number.isInteger(pullNumber) || pullNumber < 1) {
+    console.error("claim needs --repository <owner/repo> and --pr <number>.");
+    return 2;
+  }
+  if (end === null ? head === null || !SHA3.test(head) : !/^[1-9][0-9]*$/.test(end) || login === null || conclusion !== "neutral" && conclusion !== "cancelled") {
+    console.error("claim needs --head <sha> to start, or --end <id> --login <login> --conclusion neutral|cancelled to complete.");
+    return 2;
+  }
+  const writer = new ReviewWriter({ allowlist: [repository], ...inProcessState()?.fetchImpl === void 0 ? {} : { fetchImpl: inProcessState().fetchImpl } });
+  try {
+    if (end !== null) {
+      const summary2 = conclusion === "neutral" ? `Review Voice reviewed #${pullNumber} at this head.` : `The review of #${pullNumber} stopped before it was recorded.`;
+      await writer.endClaim(repository, Number(end), login, conclusion, summary2);
+      console.log(JSON.stringify({ status: "completed", id: Number(end), conclusion }));
+      return 0;
+    }
+    if (!(repositoryConfig()?.postingEnabled ?? false)) {
+      console.log(JSON.stringify({ status: "skipped", reason: POSTING_OFF }));
+      return 0;
+    }
+    const viewer = await githubClient([repository]).get("/user").then(({ data }) => data.login, () => void 0);
+    if (typeof viewer !== "string" || viewer === "") {
+      console.log(JSON.stringify({ status: "skipped", reason: "the authenticated GitHub login could not be read" }));
+      return 0;
+    }
+    const id = await writer.startClaim(repository, head, viewer, `Review Voice is reviewing #${pullNumber} at this head for ${viewer}.`);
+    console.log(JSON.stringify({ status: "claimed", id, login: viewer }));
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
 // plugins/review-voice/src/corpus/eligibility.ts
 var APPROVAL_PHRASES = /\b(lgtm|looks good(?: to me)?|ship it|approv(?:ed|ing|al)|sgtm|ack(?:nowledged)?|thanks|thank you|ty|nice work|nice one|great|\+1|done|no comments?|nothing from me|all good|fine by me)\b/gi;
 var DECORATION = /[\s.!?,;:\u2013\u2014-]|👍|🚀|✅|🎉|💯|🙏|😄/gu;
@@ -35801,6 +36115,101 @@ function saveWatermarks(db, marks) {
   }
 }
 
+// plugins/review-voice/src/store/recover.ts
+var DEFAULT_RECOVER_FROM = ["github-actions[bot]"];
+var RECOVER_MAX_PULLS = 100;
+var READ_LIMIT3 = 1e3;
+var FINDING_COMMENT = new RegExp(`^\\*\\*(${SEVERITIES.join("|")})\\*\\* - ([\\s\\S]+)$`);
+function knownReviewIds(db) {
+  const known = /* @__PURE__ */ new Set();
+  for (const row2 of db.prepare(`SELECT metadata_json FROM audit_events WHERE action = 'review_post_sent'`).all()) {
+    try {
+      const id = Number(JSON.parse(row2.metadata_json).reviewId);
+      if (Number.isInteger(id) && id > 0) known.add(id);
+    } catch {
+    }
+  }
+  return known;
+}
+function postedFindings(comments) {
+  const lines2 = [];
+  for (const comment of comments) {
+    if (comment.in_reply_to_id !== void 0 && comment.in_reply_to_id !== null) continue;
+    const line3 = comment.line ?? comment.original_line;
+    if (typeof comment.path !== "string" || typeof line3 !== "number" || !Number.isInteger(line3) || line3 < 1) continue;
+    const match = FINDING_COMMENT.exec(postedProse(comment.body ?? "").trim());
+    if (match === null) continue;
+    const prose = match[2].replace(/\s*\n\s*/g, " ").trim();
+    if (prose === "") continue;
+    lines2.push(`[${match[1]}] \`${comment.path}:${line3}\` - ${prose}`);
+  }
+  return lines2;
+}
+async function recoverPostedReviews(options) {
+  const result = { recovered: [], warnings: [] };
+  const logins = new Set((options.logins ?? DEFAULT_RECOVER_FROM).map((login) => login.toLowerCase()));
+  const repositories = options.repository === void 0 ? options.allowlist : [options.repository];
+  const known = knownReviewIds(options.db);
+  const limit = options.maxPulls ?? RECOVER_MAX_PULLS;
+  for (const repository of repositories) {
+    let pulls;
+    try {
+      pulls = await options.client.paginate(`/repos/${repository}/pulls?state=all&sort=updated&direction=desc&per_page=100`, limit);
+    } catch (error) {
+      result.warnings.push(`${repository}: pull requests not read (${error instanceof Error ? error.message.slice(0, 160) : String(error)})`);
+      continue;
+    }
+    for (const pull of pulls) {
+      if (typeof pull.updated_at === "string" && pull.updated_at < options.since) break;
+      if (typeof pull.number !== "number") continue;
+      try {
+        const reviews = await options.client.paginate(`/repos/${repository}/pulls/${pull.number}/reviews?per_page=100`, READ_LIMIT3);
+        const wanted = reviews.filter((review2) => {
+          const author = review2.user?.login?.toLowerCase();
+          return author !== void 0 && logins.has(author) && typeof review2.id === "number" && !known.has(review2.id);
+        });
+        if (wanted.length === 0) continue;
+        const all = await options.client.paginate(`/repos/${repository}/pulls/${pull.number}/comments?per_page=100`, READ_LIMIT3);
+        for (const review2 of wanted) {
+          if (review2.state === "PENDING" || typeof review2.commit_id !== "string" || review2.commit_id === "") continue;
+          const comments = all.filter((comment) => comment.pull_request_review_id === review2.id);
+          const findings = postedFindings(comments);
+          if (findings.length === 0) continue;
+          result.recovered.push(recordReview(options.db, repository, pull.number, review2.id, review2.commit_id, findings));
+          known.add(review2.id);
+        }
+      } catch (error) {
+        result.warnings.push(`${repository}#${pull.number}: not recovered (${error instanceof Error ? error.message.slice(0, 160) : String(error)})`);
+      }
+    }
+  }
+  return result;
+}
+function recordReview(db, repository, pullNumber, reviewId, head, findings) {
+  db.exec("SAVEPOINT recover_review");
+  try {
+    const run = recordRun(db, {
+      repository,
+      baseRef: null,
+      headRef: head,
+      pullNumber,
+      // No diff was read: the hash only has to be stable per review.
+      diff: `recovered from review ${reviewId} on ${repository}#${pullNumber}`,
+      output: findings.join("\n")
+    });
+    const subject = { type: "pull_request", id: `${repository.toLowerCase()}#${pullNumber}` };
+    const key2 = `recovered:${repository.toLowerCase()}#${pullNumber}:${reviewId}`;
+    const attempt = recordAudit(db, "review_post_attempted", subject, { key: key2, run: run.reviewRunId, recovered: true });
+    recordAudit(db, "review_post_sent", subject, { key: key2, attempt, head, reviewId, inline: [], recovered: true });
+    db.exec("RELEASE recover_review");
+    return { repository, pullNumber, reviewId, runId: run.reviewRunId, findings: run.findings.length };
+  } catch (error) {
+    db.exec("ROLLBACK TO recover_review");
+    db.exec("RELEASE recover_review");
+    throw error;
+  }
+}
+
 // plugins/review-voice/src/cli/sync.ts
 function namedRepositories(entries, command) {
   return entries.filter((entry) => {
@@ -35849,6 +36258,7 @@ async function syncCommand(argv) {
   }
   const repositories = namedRepositories(config2.allowlist, "sync");
   if (repositories.length === 0) return 2;
+  if (argv.includes("--team")) return teamSync(argv, config2, repositories);
   if (config2.ownerReviewer === null) {
     console.error("No owner reviewer configured. Run /review-voice:init first.");
     return 2;
@@ -35948,99 +36358,27 @@ async function syncCommand(argv) {
     db.close();
   }
 }
-
-// plugins/review-voice/src/store/recover.ts
-var DEFAULT_RECOVER_FROM = ["github-actions[bot]"];
-var RECOVER_MAX_PULLS = 100;
-var READ_LIMIT3 = 1e3;
-var FINDING_COMMENT = new RegExp(`^\\*\\*(${SEVERITIES.join("|")})\\*\\* - ([\\s\\S]+)$`);
-function knownReviewIds(db) {
-  const known = /* @__PURE__ */ new Set();
-  for (const row2 of db.prepare(`SELECT metadata_json FROM audit_events WHERE action = 'review_post_sent'`).all()) {
-    try {
-      const id = Number(JSON.parse(row2.metadata_json).reviewId);
-      if (Number.isInteger(id) && id > 0) known.add(id);
-    } catch {
-    }
+async function teamSync(argv, config2, repositories) {
+  if (config2.teamReviewers.length === 0) {
+    console.error("sync --team needs identity.team_reviewers: the logins whose reviews to pool.");
+    return 2;
   }
-  return known;
-}
-function postedFindings(comments) {
-  const lines2 = [];
-  for (const comment of comments) {
-    if (comment.in_reply_to_id !== void 0 && comment.in_reply_to_id !== null) continue;
-    const line3 = comment.line ?? comment.original_line;
-    if (typeof comment.path !== "string" || typeof line3 !== "number" || !Number.isInteger(line3) || line3 < 1) continue;
-    const match = FINDING_COMMENT.exec(postedProse(comment.body ?? "").trim());
-    if (match === null) continue;
-    const prose = match[2].replace(/\s*\n\s*/g, " ").trim();
-    if (prose === "") continue;
-    lines2.push(`[${match[1]}] \`${comment.path}:${line3}\` - ${prose}`);
+  const window = resolveSyncWindow({ quick: false, target: null, since: flag2(argv, "--since") ?? "30d" });
+  if ("error" in window) {
+    console.error(window.error);
+    return 2;
   }
-  return lines2;
-}
-async function recoverPostedReviews(options) {
-  const result = { recovered: [], warnings: [] };
-  const logins = new Set((options.logins ?? DEFAULT_RECOVER_FROM).map((login) => login.toLowerCase()));
-  const repositories = options.repository === void 0 ? options.allowlist : [options.repository];
-  const known = knownReviewIds(options.db);
-  const limit = options.maxPulls ?? RECOVER_MAX_PULLS;
-  for (const repository of repositories) {
-    let pulls;
-    try {
-      pulls = await options.client.paginate(`/repos/${repository}/pulls?state=all&sort=updated&direction=desc&per_page=100`, limit);
-    } catch (error) {
-      result.warnings.push(`${repository}: pull requests not read (${error instanceof Error ? error.message.slice(0, 160) : String(error)})`);
-      continue;
-    }
-    for (const pull of pulls) {
-      if (typeof pull.updated_at === "string" && pull.updated_at < options.since) break;
-      if (typeof pull.number !== "number") continue;
-      try {
-        const reviews = await options.client.paginate(`/repos/${repository}/pulls/${pull.number}/reviews?per_page=100`, READ_LIMIT3);
-        const wanted = reviews.filter((review2) => {
-          const author = review2.user?.login?.toLowerCase();
-          return author !== void 0 && logins.has(author) && typeof review2.id === "number" && !known.has(review2.id);
-        });
-        if (wanted.length === 0) continue;
-        const all = await options.client.paginate(`/repos/${repository}/pulls/${pull.number}/comments?per_page=100`, READ_LIMIT3);
-        for (const review2 of wanted) {
-          if (review2.state === "PENDING" || typeof review2.commit_id !== "string" || review2.commit_id === "") continue;
-          const comments = all.filter((comment) => comment.pull_request_review_id === review2.id);
-          const findings = postedFindings(comments);
-          if (findings.length === 0) continue;
-          result.recovered.push(recordReview(options.db, repository, pull.number, review2.id, review2.commit_id, findings));
-          known.add(review2.id);
-        }
-      } catch (error) {
-        result.warnings.push(`${repository}#${pull.number}: not recovered (${error instanceof Error ? error.message.slice(0, 160) : String(error)})`);
-      }
-    }
-  }
-  return result;
-}
-function recordReview(db, repository, pullNumber, reviewId, head, findings) {
-  db.exec("SAVEPOINT recover_review");
+  const since = window.updatedSince;
+  const client = githubClient(repositories);
+  const db = openDatabase();
   try {
-    const run = recordRun(db, {
-      repository,
-      baseRef: null,
-      headRef: head,
-      pullNumber,
-      // No diff was read: the hash only has to be stable per review.
-      diff: `recovered from review ${reviewId} on ${repository}#${pullNumber}`,
-      output: findings.join("\n")
-    });
-    const subject = { type: "pull_request", id: `${repository.toLowerCase()}#${pullNumber}` };
-    const key2 = `recovered:${repository.toLowerCase()}#${pullNumber}:${reviewId}`;
-    const attempt = recordAudit(db, "review_post_attempted", subject, { key: key2, run: run.reviewRunId, recovered: true });
-    recordAudit(db, "review_post_sent", subject, { key: key2, attempt, head, reviewId, inline: [], recovered: true });
-    db.exec("RELEASE recover_review");
-    return { repository, pullNumber, reviewId, runId: run.reviewRunId, findings: run.findings.length };
-  } catch (error) {
-    db.exec("ROLLBACK TO recover_review");
-    db.exec("RELEASE recover_review");
-    throw error;
+    const recovered = await recoverPostedReviews({ db, client, allowlist: repositories, since, logins: config2.teamReviewers });
+    const outcomes = await checkOutcomes({ db, client, allowlist: repositories, since, ownerReviewer: config2.ownerReviewer, reviewers: config2.reviewers });
+    for (const warning of [...recovered.warnings, ...outcomes.warnings]) console.error(warning);
+    console.log(JSON.stringify({ team: config2.teamReviewers, since, recovered: recovered.recovered, outcomes: outcomes.outcomes.length }, null, 2));
+    return 0;
+  } finally {
+    db.close();
   }
 }
 
@@ -36238,15 +36576,15 @@ async function postReplies(options) {
       refuse(["no --confirm: nothing is posted without one, per reply"], rendered.body, "previewed");
       continue;
     }
-    const claimed = claimKey(
+    const claimed2 = claimKey(
       options.db,
       key2,
       subject,
       { run: run.reviewRunId, finding: finding.findingId, rootCommentId: question.rootCommentId, askedBy: question.askedBy, stance: question.stance },
       "review_reply_attempted"
     );
-    if (typeof claimed !== "string") {
-      refuse([claimed.blocked], rendered.body);
+    if (typeof claimed2 !== "string") {
+      refuse([claimed2.blocked], rendered.body);
       continue;
     }
     const { body } = rendered;
@@ -36254,7 +36592,7 @@ async function postReplies(options) {
       const reply = await options.writerFor([run.repository]).replyToComment(options.repository, options.pullNumber, question.rootCommentId, body);
       recordAudit(options.db, "review_reply_sent", subject, {
         key: key2,
-        attempt: claimed,
+        attempt: claimed2,
         run: run.reviewRunId,
         finding: finding.findingId,
         rootCommentId: question.rootCommentId,
@@ -36270,7 +36608,7 @@ async function postReplies(options) {
       const message = error instanceof Error ? error.message : String(error);
       recordAudit(options.db, "review_reply_failed", subject, {
         key: key2,
-        attempt: claimed,
+        attempt: claimed2,
         status,
         message: message.slice(0, 300),
         // Refused in code before any request, or GitHub answered with a 4xx:
@@ -39771,6 +40109,8 @@ ${topLevelHelp()}`);
       return await verdictCommand(argv.slice(1));
     case "post":
       return await postCommand(argv.slice(1));
+    case "claim":
+      return await claimCommand(argv.slice(1));
     case "record-post":
       return recordPostCommand(argv.slice(1));
     case "post-check":
