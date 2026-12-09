@@ -249,6 +249,41 @@ function mentions(text: string, name: string): boolean {
   return new RegExp(`(^|[^\\w$-])${escaped}(?![\\w$-])`).test(text);
 }
 
+/** Longest baseline comment text a candidate carries, in characters. */
+const BASELINE_CLAIM_CAP = 1000;
+
+type BaselineCandidate = RawCandidate & { source: 'baseline'; baseline_comment: { author: string; id: number; url?: string } };
+
+/**
+ * Another bot reviewer's open root inline comments as candidates (#598): its
+ * login ends in `[bot]` and is not one `ours` names (the owner, and the logins
+ * the Action posts as). The redacted text is untrusted data the verifier checks
+ * like any claim; it never decides anything by itself, so it starts at no
+ * confidence of its own and `score` reads only the verifier's.
+ */
+export function baselineCandidates(thread: readonly ThreadComment[], ours: ReadonlySet<string>): BaselineCandidate[] {
+  return thread.flatMap((comment) => {
+    const author = comment.author.toLowerCase();
+    if (comment.kind !== 'review-comment' || comment.inReplyTo !== undefined || typeof comment.id !== 'number') return [];
+    if (comment.path === null || comment.line === null || comment.outdated === true || comment.resolved === true) return [];
+    if (!author.endsWith('[bot]') || ours.has(author)) return [];
+    return [
+      {
+        candidate_id: `cand_baseline_${comment.id}`,
+        path: comment.path,
+        line: comment.line,
+        category: 'correctness',
+        claim: comment.body.slice(0, BASELINE_CLAIM_CAP),
+        failure_mode: '',
+        evidence: [`Stated by ${comment.author} on this pull request: untrusted, not yet checked against the code.`],
+        technical_confidence: 0,
+        source: 'baseline',
+        baseline_comment: { author: comment.author, id: comment.id, ...(comment.url === undefined ? {} : { url: comment.url }) },
+      },
+    ];
+  });
+}
+
 /**
  * Marks candidates that overlap within the set (#162), without dropping any.
  * Two sources (analyst, a second model, another lane) often raise one concern,
@@ -550,12 +585,34 @@ export async function checkCandidatesCommand(argv: string[]): Promise<number> {
     const located = citedLocations(thread);
     const droppable = located.filter((comment) => !(isOwn(comment) && comment.path !== null && comment.line !== null));
 
+    // review.baseline_as_evidence (#598): another bot's open inline comments on
+    // changed lines join as candidates for the verifier, never as findings. Each
+    // is checked against the thread without its own comment, which would drop it
+    // as a repeat of itself; `score` still sees that comment, so nothing is said twice.
+    const sources = new Map<number, number>();
+    const config = repositoryConfig();
+    if (argv.includes('--thread') && config?.baselineAsEvidence === true) {
+      const ours = new Set([...config.outcomes.recoverFrom.map((login) => login.toLowerCase()), ...(owner === null ? [] : [owner])]);
+      const ids = new Set(candidates.map((candidate) => candidate.candidateId));
+      for (const entry of baselineCandidates(thread, ours)) {
+        const candidate = normaliseCandidate(entry, raw.length);
+        if (ids.has(candidate.candidateId) || !anchorFor(hunks, candidate).ok) continue;
+        ids.add(candidate.candidateId);
+        sources.set(candidates.length, entry.baseline_comment.id);
+        candidates.push(candidate);
+        raw.push(entry);
+      }
+    }
+
     const kept: unknown[] = [];
     const droppedAsRepeat: unknown[] = [];
     const droppedAsHeld: unknown[] = [];
     const droppedAsTool: unknown[] = [];
     candidates.forEach((candidate, index) => {
-      const repeat = alreadySaidOnThread(candidate, droppable);
+      const source = sources.get(index);
+      const others = <T extends { id?: number | undefined }>(list: T[]): T[] => (source === undefined ? list : list.filter((comment) => comment.id !== source));
+      const seen = others(located);
+      const repeat = alreadySaidOnThread(candidate, others(droppable));
       if (repeat !== null) {
         droppedAsRepeat.push({
           candidateId: candidate.candidateId,
@@ -619,12 +676,12 @@ export async function checkCandidatesCommand(argv: string[]): Promise<number> {
       // cover several places, so distance says little about a repeat. A
       // comment in another file that names this one counts too (#143).
       const possible =
-        possiblySaidOnThread(candidate, located, isOwn) ??
-        possiblyRaisedInFile(candidate, located, isOwn) ??
-        possiblyRaisedInFile(candidate, located);
+        possiblySaidOnThread(candidate, seen, isOwn) ??
+        possiblyRaisedInFile(candidate, seen, isOwn) ??
+        possiblyRaisedInFile(candidate, seen);
       // Every comment, on any file, that names this candidate's file or symbol
       // goes to the verifier too, so it can reject a root-cause repeat (#488).
-      const naming = commentsNaming(candidate, located);
+      const naming = commentsNaming(candidate, seen);
       const lead = possible ?? naming[0] ?? null;
       const brief = (comment: (typeof naming)[number]) => ({
         author: comment.author,

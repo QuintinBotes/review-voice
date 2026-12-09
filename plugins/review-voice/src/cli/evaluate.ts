@@ -15,7 +15,10 @@ import {
   formatMetricValue,
   metricMark,
   metricTarget,
+  windowStart,
 } from '../evaluate/metrics.ts';
+import { compareBaseline, formatBaselineText, lensReader } from '../evaluate/baseline.ts';
+import { checkOutcomes } from '../store/outcomes.ts';
 import { htmlDocument, renderEvaluationHtml } from '../evaluate/report.ts';
 import { readRecallResults, recallMetrics, type RecallResults } from '../evaluate/recall-results.ts';
 import {
@@ -35,7 +38,7 @@ import { readAgentTools, runAgent } from '../agents/runner.ts';
 import { SCHEMAS, verifierPrompt } from '../review/prompts.ts';
 import { DEFAULT_THRESHOLDS, type Thresholds } from '../scoring/score.ts';
 import { DEFAULT_STABILITY_MAX_CALLS } from '../policy/load.ts';
-import { flag, repositoryConfig, resolveOutPath } from './shared.ts';
+import { flag, githubClient, repositoryConfig, resolveOutPath } from './shared.ts';
 import { terminalSafe, terminalSafeDeep } from '../terminal.ts';
 import { GIT_CHECK_TIMEOUT_MS, boundedGit } from '../git-exec.ts';
 
@@ -382,6 +385,37 @@ function gateCommand(argv: string[]): number {
   return verdict.pass ? 0 : 1;
 }
 
+/**
+ * `evaluate --baseline <login> [--since <Nd>] [--json]` (#598): the posted
+ * reviews of the window against another bot's inline comments at the same
+ * heads, read from GitHub as `outcomes` reads them and never stored or posted.
+ */
+async function baselineCommand(login: string, windowDays: number, json: boolean): Promise<number> {
+  const config = repositoryConfig();
+  const allowlist = config?.allowlist ?? [];
+  const db = openDatabase();
+  try {
+    const result = await checkOutcomes({
+      db,
+      client: githubClient(allowlist),
+      allowlist,
+      since: windowStart(windowDays),
+      ownerReviewer: config?.ownerReviewer ?? null,
+      reviewers: config?.reviewers ?? [],
+      baseline: login,
+      store: false,
+    });
+    for (const warning of result.warnings) console.error(warning);
+    for (const skipped of result.skipped) console.error(`${skipped.repository}#${skipped.pullNumber}: skipped, ${skipped.reason}`);
+    const comparison = compareBaseline({ ...result, baseline: login, windowDays, lensOf: lensReader(db) });
+    if (json) console.log(JSON.stringify(comparison, null, 2));
+    else for (const line of formatBaselineText(comparison)) console.log(line);
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 export function evaluateCommand(argv: string[]): number | Promise<number> {
   if (argv[0] === 'calibration') return calibrationCommand(argv.slice(1));
   if (argv[0] === 'label-sample') return labelSampleCommand(argv.slice(1));
@@ -447,6 +481,18 @@ export function evaluateCommand(argv: string[]): number | Promise<number> {
   if (argv.includes('--out') && out === null) {
     console.error('--out needs a path.');
     return 2;
+  }
+  if (argv.includes('--baseline')) {
+    const login = flag(argv, '--baseline');
+    if (login === null || !/^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(login)) {
+      console.error('--baseline needs the other reviewer\'s GitHub login, such as coderabbitai[bot].');
+      return 2;
+    }
+    if (html || recall !== null) {
+      console.error('--baseline prints its own table, as text or with --json; it takes neither --html nor --recall.');
+      return 2;
+    }
+    return baselineCommand(login, windowDays, json);
   }
   // With no model or effort floor configured the report is what it always was (docs/adr/0043).
   const floor = repositoryConfig()?.floor;

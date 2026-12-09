@@ -43,6 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previous release's record, inert below 50 labels, and the release workflow
   runs it on the records committed under `docs/evaluation/`. Amends ADRs 0029
   and 0040.
+- `evaluate --baseline <login>` compares Review Voice with another bot
+  reviewer, pull request by pull request: each posted finding and each of the
+  bot's inline comments at the reviewed head, paired by path and line within 3,
+  is only Review Voice, only baseline or both, and a reviewer's strong fix
+  neither raised is neither but fixed (#550). Each pair carries its strong
+  outcome, the table breaks down by a finding's lens when one is recorded, and
+  `--json` gives the same figures. GitHub is read as `outcomes` reads it;
+  nothing is stored or posted. `review.baseline_as_evidence: true` (off by
+  default) passes the bot's open comments on changed lines to the verifier as
+  untrusted candidates, never as findings (#598).
 - The Action runs a review on credentials other than an Anthropic API key: a
   Claude Code OAuth token (`claude-code-oauth-token`), or Amazon Bedrock,
   Google Cloud's Agent Platform or Microsoft Foundry through the new `provider`
