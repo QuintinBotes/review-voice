@@ -76,6 +76,8 @@ export interface ReviewOptions {
   origin?: 'driver' | 'watch' | 'action' | undefined;
   /** `--fresh`: review again even when a recorded run had the same inputs (docs/adr/0047). `evaluate` always sets it. */
   fresh?: boolean | undefined;
+  /** Beats review.samples, as `mode` beats review.mode; `recall --samples` sets it to measure sampling. */
+  samples?: number | undefined;
 }
 
 export interface ReviewDeps {
@@ -568,7 +570,14 @@ async function prep(run: Run): Promise<void> {
   writeJson(at(run, 'authorship.json'), authorshipOf(run));
   const input = ['--files', at(run, 'files.json'), '--diff-file', at(run, 'diff.patch')];
   const plan = (
-    await must(run, ['plan', ...input, '--authorship', at(run, 'authorship.json'), ...(run.options.mode === undefined ? [] : ['--mode', run.options.mode])])
+    await must(run, [
+      'plan',
+      ...input,
+      '--authorship',
+      at(run, 'authorship.json'),
+      ...(run.options.mode === undefined ? [] : ['--mode', run.options.mode]),
+      ...(run.options.samples === undefined ? [] : ['--samples', String(run.options.samples)]),
+    ])
   ).stdout;
   writeFileSync(at(run, 'plan.json'), plan);
   run.plan = parsed(plan) as unknown as StagePlan;

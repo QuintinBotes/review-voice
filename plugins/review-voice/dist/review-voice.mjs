@@ -22638,6 +22638,9 @@ var COMMAND_HELP = {
       "                         number up to 1000, default 1). One run cannot tell a regression from chance, so",
       "                         a figure is stated with its number of runs and its range",
       "  --keep                 Keep the temporary store of every run, and the repositories, and print where they are",
+      "  --samples <k>          Diff lane samples in thorough mode, 1 to 5, beating each fixture's review.samples",
+      "                         (docs/adr/0047); recorded as samples in the results. The weekly workflow runs a",
+      "                         second pass with --samples 2 to report recall with and without sampling",
       "Reads: the fixtures; with the claude runner, the model through the agent runner.",
       "Writes: the results file and one line per fixture on stdout; a temporary directory, removed unless --keep.",
       "  Every completed fixture records event, the verdict its run reached. Every completed positive records",
@@ -23134,7 +23137,7 @@ var COMMAND_HELP = {
   plan: {
     summary: "Print the stage plan a cost mode resolves to",
     body: lines(
-      "review-voice plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--authorship <file>]",
+      "review-voice plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--samples <k>] [--authorship <file>]",
       "  Print which review stages run and on which model, as JSON (docs/adr/0025).",
       "  `auto` picks fast when no production source changed, thorough when",
       "  complexity is high or over 150 production lines changed, else standard.",
@@ -23145,6 +23148,7 @@ var COMMAND_HELP = {
       "  --files <path>         files.json from `diff --out` (required)",
       "  --diff-file <path>     diff.patch from `diff --out` (required)",
       "  --mode <mode>          fast, standard, thorough or auto; beats review.mode",
+      "  --samples <k>          diff lane samples in thorough mode, 1 to 5; beats review.samples (docs/adr/0047)",
       "  --authorship <file>    authorship.json the review driver writes, naming who wrote the change from a",
       "                         Bot author and Co-authored-by trailers. A lead for the challenge family only",
       "Reads: --files, --diff-file, --authorship, and review.mode, review.models, verification.enabled and",
@@ -26437,7 +26441,14 @@ async function prep(run) {
   run.followUps = list2(parsed(followUps)["followUps"]).length > 0;
   writeJson(at(run, "authorship.json"), authorshipOf(run));
   const input = ["--files", at(run, "files.json"), "--diff-file", at(run, "diff.patch")];
-  const plan = (await must(run, ["plan", ...input, "--authorship", at(run, "authorship.json"), ...run.options.mode === void 0 ? [] : ["--mode", run.options.mode]])).stdout;
+  const plan = (await must(run, [
+    "plan",
+    ...input,
+    "--authorship",
+    at(run, "authorship.json"),
+    ...run.options.mode === void 0 ? [] : ["--mode", run.options.mode],
+    ...run.options.samples === void 0 ? [] : ["--samples", String(run.options.samples)]
+  ])).stdout;
   writeFileSync8(at(run, "plan.json"), plan);
   run.plan = parsed(plan);
   writeFileSync8(at(run, "lanes.json"), (await must(run, ["lanes", ...input])).stdout);
@@ -32469,7 +32480,7 @@ async function runFixture(fixture, index, context2) {
   process.chdir(repoDir);
   try {
     report = await runReview(
-      { repository: REPOSITORY, pullNumber: PULL_NUMBER, mode: context2.options.mode, post: false, out: null, since: null, full: false, recheckThread: false, fresh: true },
+      { repository: REPOSITORY, pullNumber: PULL_NUMBER, mode: context2.options.mode, post: false, out: null, since: null, full: false, recheckThread: false, fresh: true, ...context2.options.samples === void 0 ? {} : { samples: context2.options.samples } },
       {
         command: context2.deps.commandWith(shim),
         client: new GitHubClient({ allowlist: [REPOSITORY], token: PLACEHOLDER_TOKEN, fetchImpl: shim, sleep: async () => {
@@ -32548,6 +32559,7 @@ async function runRecall(options, deps) {
     results: {
       pluginVersion: pluginVersion(),
       mode: options.mode ?? "auto",
+      ...options.samples === void 0 ? {} : { samples: options.samples },
       runner: options.runner,
       fixtures: fixtureResults,
       summary: summariseResults(fixtureResults, runs)
@@ -32574,8 +32586,8 @@ function describe(result) {
   return `miss (${where}), lost at ${result.lostAt}`;
 }
 async function recallCommand(argv, runInProcess2) {
-  const known = /* @__PURE__ */ new Set(["--fixtures", "--class", "--runner", "--mode", "--out", "--only", "--keep", "--runs"]);
-  const valued = /* @__PURE__ */ new Set(["--fixtures", "--class", "--runner", "--mode", "--out", "--only", "--runs"]);
+  const known = /* @__PURE__ */ new Set(["--fixtures", "--class", "--runner", "--mode", "--out", "--only", "--keep", "--runs", "--samples"]);
+  const valued = /* @__PURE__ */ new Set(["--fixtures", "--class", "--runner", "--mode", "--out", "--only", "--runs", "--samples"]);
   for (const [index, arg] of argv.entries()) {
     if (arg.startsWith("--") ? !known.has(arg) : !valued.has(argv[index - 1] ?? "")) {
       console.error(`Unexpected argument ${arg}.`);
@@ -32619,6 +32631,11 @@ async function recallCommand(argv, runInProcess2) {
     console.error(`--runs takes a positive whole number up to ${MAX_RUNS}; ${runsText} is not one.`);
     return 2;
   }
+  const samplesText = flag2(argv, "--samples");
+  if (samplesText !== null && !/^[1-5]$/.test(samplesText)) {
+    console.error(`--samples takes a whole number from 1 to 5; ${samplesText} is not one.`);
+    return 2;
+  }
   const out = resolve12(flag2(argv, "--out") ?? "results.json");
   let linked = false;
   try {
@@ -32643,7 +32660,7 @@ async function recallCommand(argv, runInProcess2) {
   try {
     mkdirSync12(dirname18(out), { recursive: true });
     run = await runRecall(
-      { fixtures, classes, runner, mode, only: flag2(argv, "--only"), keep: argv.includes("--keep"), runs: Number(runsText) },
+      { fixtures, classes, runner, mode, only: flag2(argv, "--only"), keep: argv.includes("--keep"), runs: Number(runsText), ...samplesText === null ? {} : { samples: Number(samplesText) } },
       {
         commandWith: (fetchImpl) => (args, stdin) => runInProcess2(args, { stdin, fetchImpl }),
         onResult: (result) => console.log(`${result.name.padEnd(48)} ${describe(result)}`)
@@ -34988,8 +35005,10 @@ async function planCommand(argv) {
   const modeFlag = flag2(argv, "--mode");
   const requested = MODES.find((mode) => mode === modeFlag);
   const authorshipPath = flag2(argv, "--authorship");
-  if (filesPath === null || diffPath === null || argv.includes("--mode") && requested === void 0 || argv.includes("--authorship") && authorshipPath === null) {
-    console.error("Usage: plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--authorship <authorship.json>]");
+  const samplesFlag = flag2(argv, "--samples");
+  const samplesBad = argv.includes("--samples") && !/^[1-5]$/.test(samplesFlag ?? "");
+  if (filesPath === null || diffPath === null || argv.includes("--mode") && requested === void 0 || argv.includes("--authorship") && authorshipPath === null || samplesBad) {
+    console.error("Usage: plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--samples 1-5] [--authorship <authorship.json>]");
     return 2;
   }
   let authorship;
@@ -35020,7 +35039,7 @@ async function planCommand(argv) {
     reproductionConfigured: config2 !== null && config2.reproduction.enabled && config2.reproduction.runners.length > 0,
     runners: config2?.runners,
     authorship,
-    samples: config2?.samples
+    samples: samplesFlag === null ? config2?.samples : Number(samplesFlag)
   });
   console.log(JSON.stringify(plan, null, 2));
   return 0;

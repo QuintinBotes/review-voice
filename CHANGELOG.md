@@ -22,7 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is verified; agreement is evidence for the verifier, never a score. A lens
   precheck with `promote: true` turns each hit into a `source: precheck`
   candidate that still goes through verification, the challenge and the
-  confidence floor. `EVALUATION.md` explains the benchmark's `posted-elsewhere`
+  confidence floor. `recall --samples <k>` (and `plan --samples`) set the
+  sample count, and the weekly `Recall` workflow runs a second pass with
+  `--samples 2`, reporting recall with and without sampling side by side in the
+  job summary and the artifact. `EVALUATION.md` explains the benchmark's `posted-elsewhere`
   misses: mostly findings on another listed issue of the same pull request, so
   the matching is unchanged (#597, ADR 0047).
 - Team lenses: versioned checklists under `.review-voice/lenses/` with trigger

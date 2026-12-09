@@ -720,6 +720,18 @@ never runs on a pull request, since it spends API credit. This repository sets
 no such secret on purpose, so here the workflow always skips; it is for a fork
 or a deployment that supplies its own key.
 
+In `auto` or `thorough` mode the workflow then runs the suite a second time
+with `recall --samples 2` (docs/adr/0047), writes `recall-sampled.json` beside
+`recall.json` in the same artifact, and adds a "Recall with and without
+sampling" table to the job summary from `scripts/recall-sampling-report.mjs`:
+key-bug recall, causal-line hit and clean silence for both passes, and the
+positives each pass alone hit. Only reviews that run thorough sample, so in
+`auto` the fixtures auto reviews in another mode are the same review twice,
+and the two passes also differ by run-to-run variance. In `fast` or
+`standard` mode the second pass is skipped with a summary line. The second
+pass doubles the job's model calls, which is why it lives in this job and
+nowhere else.
+
 One pass per fixture is a noisy sample. Candidate-set agreement between two
 runs over the same diff has measured 0.25 to 0.60, so a single figure moves
 between runs with no change to the plugin, and a difference of one fixture is
@@ -731,9 +743,10 @@ keeps (docs/adr/0047), so each fixture is its own review even when two share a
 diff, and `evaluate calibration --stability` re-verifies stored candidates
 without running the driver. With `review.samples` above 1 (the default is 1),
 a thorough run samples the diff lane that many times and verifies the union,
-each candidate with `sample_agreement`. The sampled and unsampled recall have
-not been measured against each other yet; that needs two paid recall runs, one
-with `review.samples: 2`, and so does choosing k from measured gains.
+each candidate with `sample_agreement`. The weekly workflow reports recall with
+and without sampling (see the `Recall` workflow above), but no figures are published yet: this repository
+runs no paid recall. Choosing k, or turning sampling on by default, waits for
+those figures and is the owner's decision.
 
 The frozen fixture set must not be tuned against. Editing a prompt until these
 fixtures pass measures the prompt's fit to the fixtures, not the reviewer; a

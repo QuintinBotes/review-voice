@@ -11,8 +11,10 @@ export async function planCommand(argv: string[]): Promise<number> {
   const modeFlag = flag(argv, '--mode');
   const requested = MODES.find((mode) => mode === modeFlag);
   const authorshipPath = flag(argv, '--authorship');
-  if (filesPath === null || diffPath === null || (argv.includes('--mode') && requested === undefined) || (argv.includes('--authorship') && authorshipPath === null)) {
-    console.error('Usage: plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--authorship <authorship.json>]');
+  const samplesFlag = flag(argv, '--samples');
+  const samplesBad = argv.includes('--samples') && !/^[1-5]$/.test(samplesFlag ?? '');
+  if (filesPath === null || diffPath === null || (argv.includes('--mode') && requested === undefined) || (argv.includes('--authorship') && authorshipPath === null) || samplesBad) {
+    console.error('Usage: plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--samples 1-5] [--authorship <authorship.json>]');
     return 2;
   }
   // Only compared, never trusted. resolvePlan reads `agent === true` and a
@@ -47,7 +49,7 @@ export async function planCommand(argv: string[]): Promise<number> {
     reproductionConfigured: config !== null && config.reproduction.enabled && config.reproduction.runners.length > 0,
     runners: config?.runners,
     authorship,
-    samples: config?.samples,
+    samples: samplesFlag === null ? config?.samples : Number(samplesFlag),
   });
   console.log(JSON.stringify(plan, null, 2));
   return 0;

@@ -65,8 +65,10 @@ passes the same verification, challenge and confidence floor.**
   passes a threshold, waits for that score (#593). Today only `thorough`
   samples, and `auto` reaches thorough on high complexity, a removed control or
   a large change.
-- The weekly recall workflow reporting key-bug recall with and without
-  sampling needs paid runs, and so does choosing k from measured gains.
+- The weekly recall workflow runs a second pass with `recall --samples 2` and
+  reports key-bug recall with and without sampling side by side. No figures
+  exist yet, since they need paid runs, and choosing k or a default from them is
+  the owner's decision.
 - The pull request description and thread are not in the key. A pull request
   review reuses only a run of the same head, and an unchanged head is carried
   before the cache is read, so the key matters there for `--full`.

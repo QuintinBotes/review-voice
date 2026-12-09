@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -401,3 +401,60 @@ for (const promote of [true, false]) {
     assert.deepEqual(report.findings, [], 'the verifier rejected it, so nothing posts');
   });
 }
+
+// ---- the weekly recall workflow: with and without sampling ----------------------
+
+const reportScript = join(root, 'scripts/recall-sampling-report.mjs');
+
+test('recall --samples reaches the plan of every fixture and is recorded in the results', async (t) => {
+  const canned = join(root, 'test/fixtures-recall');
+  const fixtures = scratch(t, 'rv-597-recall-');
+  cpSync(join(canned, 'positive/hit'), join(fixtures, 'positive/hit'), { recursive: true });
+  const run = await runRecall(
+    { fixtures, classes: ['positive'], runner: 'fake', only: null, keep: true, mode: 'thorough', samples: 2 },
+    { commandWith: (fetchImpl) => (args, stdin) => runInProcess(args, { stdin, fetchImpl }) },
+  );
+  t.after(() => rmSync(dirname(run.dataDir), { recursive: true, force: true }));
+  assert.equal(run.results.samples, 2);
+  assert.deepEqual(run.results.fixtures.map((fixture) => fixture.exitCode), [0]);
+  const db = openDatabase(join(run.dataDir, 'review-voice.db'));
+  try {
+    const stages = JSON.parse(db.prepare('SELECT stages_json FROM review_runs').get().stages_json);
+    assert.ok(stages.find((stage) => stage.name === 'analyst').models.length >= 2, 'the diff lane ran more than once');
+  } finally {
+    db.close();
+  }
+  assert.equal((await runInProcess(['recall', '--fixtures', fixtures, '--samples', '9'])).code, 2);
+});
+
+test('the sampling report puts both passes side by side and names the positives each alone hit', (t) => {
+  const dir = scratch(t, 'rv-597-report-');
+  const results = (samples, hitNames, keyBugRecall) => ({
+    pluginVersion: '1.0.0',
+    mode: 'auto',
+    ...(samples === undefined ? {} : { samples }),
+    runner: 'claude',
+    fixtures: ['positive/a', 'positive/b', 'positive/c'].map((name) => ({ name, class: 'positive', hit: hitNames.includes(name) })),
+    summary: { keyBugRecall, causalLineHit: 0.5, cleanSilence: null, completedPositives: 3, failedRuns: 0 },
+  });
+  writeFileSync(join(dir, 'without.json'), JSON.stringify(results(undefined, ['positive/a', 'positive/b'], 2 / 3)));
+  writeFileSync(join(dir, 'with.json'), JSON.stringify(results(2, ['positive/b', 'positive/c'], 2 / 3)));
+  const out = execFileSync(process.execPath, [reportScript, join(dir, 'without.json'), join(dir, 'with.json')], { encoding: 'utf8' });
+  assert.match(out, /\| Figure \| Without sampling \| With sampling \(samples 2\) \|/);
+  assert.match(out, /\| Key-bug recall \| 0\.67 \| 0\.67 \|/);
+  assert.match(out, /\| Clean silence \| no data \| no data \|/);
+  assert.match(out, /Hit only with sampling: positive\/c/);
+  assert.match(out, /Hit only without sampling: positive\/a/);
+
+  const missing = spawnSync(process.execPath, [reportScript, join(dir, 'without.json'), join(dir, 'absent.json')], { encoding: 'utf8' });
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /absent\.json: no such file/);
+});
+
+test('the weekly workflow runs the sampled pass in its own scheduled or dispatched job, never on a pull request, and keeps both results', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/recall.yml'), 'utf8');
+  assert.doesNotMatch(workflow, /pull_request/);
+  assert.match(workflow, /recall --fixtures fixtures --runner claude --mode "\$MODE" --samples 2 --out recall-sampled\.json/);
+  assert.match(workflow, /node scripts\/recall-sampling-report\.mjs recall\.json recall-sampled\.json/);
+  assert.match(workflow, /^ {12}recall-sampled\.json$/m);
+});

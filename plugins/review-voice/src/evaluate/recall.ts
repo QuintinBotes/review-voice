@@ -58,6 +58,8 @@ export interface RecallOptions {
   keep: boolean;
   /** How many times every fixture is run, from 1 to `MAX_RUNS`; 1 when absent. */
   runs?: number | undefined;
+  /** `--samples`: diff lane samples in thorough mode (docs/adr/0047), beating each fixture's review.samples; recorded in the results. */
+  samples?: number | undefined;
 }
 
 export interface RecallDeps {
@@ -389,7 +391,7 @@ async function runFixture(fixture: Fixture, index: number, context: Context): Pr
   process.chdir(repoDir);
   try {
     report = await runReview(
-      { repository: REPOSITORY, pullNumber: PULL_NUMBER, mode: context.options.mode, post: false, out: null, since: null, full: false, recheckThread: false, fresh: true },
+      { repository: REPOSITORY, pullNumber: PULL_NUMBER, mode: context.options.mode, post: false, out: null, since: null, full: false, recheckThread: false, fresh: true, ...(context.options.samples === undefined ? {} : { samples: context.options.samples }) },
       {
         command: context.deps.commandWith(shim),
         client: new GitHubClient({ allowlist: [REPOSITORY], token: PLACEHOLDER_TOKEN, fetchImpl: shim, sleep: async () => {} }),
@@ -489,6 +491,7 @@ export async function runRecall(options: RecallOptions, deps: RecallDeps): Promi
     results: {
       pluginVersion: pluginVersion(),
       mode: options.mode ?? 'auto',
+      ...(options.samples === undefined ? {} : { samples: options.samples }),
       runner: options.runner,
       fixtures: fixtureResults,
       summary: summariseResults(fixtureResults, runs),

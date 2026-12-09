@@ -713,6 +713,9 @@ export const COMMAND_HELP: Record<string, CommandHelp> = {
       '                         number up to 1000, default 1). One run cannot tell a regression from chance, so',
       '                         a figure is stated with its number of runs and its range',
       '  --keep                 Keep the temporary store of every run, and the repositories, and print where they are',
+      '  --samples <k>          Diff lane samples in thorough mode, 1 to 5, beating each fixture\'s review.samples',
+      '                         (docs/adr/0047); recorded as samples in the results. The weekly workflow runs a',
+      '                         second pass with --samples 2 to report recall with and without sampling',
       'Reads: the fixtures; with the claude runner, the model through the agent runner.',
       'Writes: the results file and one line per fixture on stdout; a temporary directory, removed unless --keep.',
       '  Every completed fixture records event, the verdict its run reached. Every completed positive records',
@@ -1209,7 +1212,7 @@ export const COMMAND_HELP: Record<string, CommandHelp> = {
   plan: {
     summary: 'Print the stage plan a cost mode resolves to',
     body: lines(
-      'review-voice plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--authorship <file>]',
+      'review-voice plan --files <files.json> --diff-file <diff.patch> [--mode fast|standard|thorough|auto] [--samples <k>] [--authorship <file>]',
       '  Print which review stages run and on which model, as JSON (docs/adr/0025).',
       '  `auto` picks fast when no production source changed, thorough when',
       '  complexity is high or over 150 production lines changed, else standard.',
@@ -1220,6 +1223,7 @@ export const COMMAND_HELP: Record<string, CommandHelp> = {
       '  --files <path>         files.json from `diff --out` (required)',
       '  --diff-file <path>     diff.patch from `diff --out` (required)',
       '  --mode <mode>          fast, standard, thorough or auto; beats review.mode',
+      '  --samples <k>          diff lane samples in thorough mode, 1 to 5; beats review.samples (docs/adr/0047)',
       '  --authorship <file>    authorship.json the review driver writes, naming who wrote the change from a',
       '                         Bot author and Co-authored-by trailers. A lead for the challenge family only',
       'Reads: --files, --diff-file, --authorship, and review.mode, review.models, verification.enabled and',
