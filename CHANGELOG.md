@@ -5,26 +5,7 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Fixed
-
-- `validate-output` checks the content of a finding whose format fails but whose
-  severity and `path:line` can be read, so the editor's one retry sees every
-  violation. A line it cannot read says its content was not checked (#624).
-- `conventions` reads a `CONTRIBUTING.md` in any directory the change touches,
-  as the review command says, and not only at the root or in `.github/` (#623).
-- When `origin` is on another host than the configured API, `config`, `diff`,
-  `thread`, `follow-ups`, `review`, `reply` and `relevance` name that host and
-  the `GITHUB_API_URL` to set instead of asking for `--repository`, and a 401
-  from api.github.com names the setting too (#620).
-- `challenge` reads the whole verdicts in a reply whose outer JSON is broken,
-  names a field put in an object of its own, and lets a relaunched
-  challenger's verdict replace the refused one before it, with a note. Two
-  sound verdicts for one finding are still refused (#621).
-- `evaluate --baseline --unposted` marks a never-posted run with no findings as
-  local, so the baseline's comments at its head no longer read as compared with
-  a posted review.
+## [1.31.0] - 2026-12-22
 
 ### Changed
 
@@ -288,6 +269,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `validate-output` checks the content of a finding whose format fails but whose
+  severity and `path:line` can be read, so the editor's one retry sees every
+  violation. A line it cannot read says its content was not checked (#624).
+- `conventions` reads a `CONTRIBUTING.md` in any directory the change touches,
+  as the review command says, and not only at the root or in `.github/` (#623).
+- When `origin` is on another host than the configured API, `config`, `diff`,
+  `thread`, `follow-ups`, `review`, `reply` and `relevance` name that host and
+  the `GITHUB_API_URL` to set instead of asking for `--repository`, and a 401
+  from api.github.com names the setting too (#620).
+- `challenge` reads the whole verdicts in a reply whose outer JSON is broken,
+  names a field put in an object of its own, and lets a relaunched
+  challenger's verdict replace the refused one before it, with a note. Two
+  sound verdicts for one finding are still refused (#621).
+- `evaluate --baseline --unposted` marks a never-posted run with no findings as
+  local, so the baseline's comments at its head no longer read as compared with
+  a posted review.
 - Files with a `.gen.<ext>` suffix, such as a router's `routeTree.gen.ts`, are
   classed as generated instead of source, so a missing patch for one no longer
   raises complexity or asks for a human reviewer (#585).
