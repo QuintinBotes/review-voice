@@ -1170,6 +1170,20 @@ var DEFAULT_LIMITS = {
 var SEVERITY_ALTERNATION = SEVERITIES.join("|");
 var OPENS_FINDING = new RegExp(`^\\[(?:${SEVERITY_ALTERNATION}|[a-z_]+)\\]`, "i");
 var FINDING = new RegExp(`^\\[([a-z_]+)\\]\\s+\`([^\`]+):(\\d+)\`\\s+-\\s*([\\s\\S]*)$`, "i");
+var READABLE = new RegExp(
+  `^\\s*(?:[-*]\\s+|\\d+[.)]\\s+)?\\**\\[?(${SEVERITY_ALTERNATION})\\]?\\**:?\\s+(?:\`([^\`]+?):(\\d+)(?:-\\d+)?\`|([^\\s\`]+?):(\\d+)(?:-\\d+)?(?=[\\s:\\u2013\\u2014]|$))\\s*(?:[-:\\u2013\\u2014]\\s*)?(.*)$`,
+  "i"
+);
+function readableOutput(output) {
+  const rewritten = [];
+  const text5 = output.split("\n").map((line3, index) => {
+    const match = /^\[[a-z_]+\]\s+`[^`]+:\d+`(?:\s+-|\s*$)/i.test(line3) ? null : READABLE.exec(line3);
+    if (match === null) return line3;
+    rewritten.push(index + 1);
+    return `[${match[1].toLowerCase()}] \`${match[2] ?? match[4]}:${match[3] ?? match[5]}\` - ${match[6]}`;
+  }).join("\n");
+  return { text: text5, rewritten };
+}
 function splitFindings(output) {
   return scanFindings(output).blocks;
 }
@@ -15260,15 +15274,16 @@ function findForbiddenPhrases(prose, phrases) {
     (phrase) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp2(phrase)}(?![\\p{L}\\p{N}])`, "iu").test(prose)
   );
 }
+var FORMAT = "Does not match: [severity] `path:line` - Problem. Consequence. Optional fix. (severity is blocking, important, minor, nit or question; the separator is a plain hyphen)";
 function validateFinding(finding, limits, violations) {
   const at2 = finding.startLine;
   if (finding.severity === null || finding.path === null) {
     violations.push({
       code: "format",
       line: at2,
-      message: "Does not match: [severity] `path:line` - Problem. Consequence. Optional fix. (severity is blocking, important, minor, nit or question; the separator is a plain hyphen)"
+      message: finding.path === null ? `${FORMAT}. Its content was not checked, so it may hold another violation.` : FORMAT
     });
-    return 0;
+    if (finding.path === null) return 0;
   }
   if (finding.prose.length === 0) {
     violations.push({ code: "empty", line: at2, message: "Finding has no text after the separator." });
@@ -15280,7 +15295,7 @@ function validateFinding(finding, limits, violations) {
     violations.push({
       code: "finding_too_long",
       line: at2,
-      message: `finding at \`${finding.path}:${finding.line}\` [${finding.severity}]: ${words} words of prose, ${over} over the limit of ${limits.maxWordsPerFinding}. The tag and \`path:line\` are not counted. Cut at least ${over} words or drop the finding.`
+      message: `finding at \`${finding.path}:${finding.line}\` [${finding.severity ?? "unknown severity"}]: ${words} words of prose, ${over} over the limit of ${limits.maxWordsPerFinding}. The tag and \`path:line\` are not counted. Cut at least ${over} words or drop the finding.`
     });
   }
   if (/[\u2013\u2014]/u.test(finding.prose)) {
@@ -15309,7 +15324,17 @@ function validateFinding(finding, limits, violations) {
   }
   return words;
 }
+var MISSHAPEN = /* @__PURE__ */ new Set(["format", "no_findings_response", "stray_text"]);
 function validateOutput(output, limits = DEFAULT_LIMITS) {
+  const strict = validateShaped(output, limits);
+  if (!strict.violations.some((violation) => MISSHAPEN.has(violation.code))) return strict;
+  const { text: text5, rewritten } = readableOutput(output);
+  if (rewritten.length === 0) return strict;
+  const checked = validateShaped(text5, limits);
+  const format2 = rewritten.map((line3) => ({ code: "format", line: line3, message: FORMAT }));
+  return { ...checked, valid: false, violations: [...format2, ...checked.violations] };
+}
+function validateShaped(output, limits) {
   const violations = [];
   const trimmed = output.trim();
   if (splitFindings(output).length === 0) {
@@ -30878,8 +30903,9 @@ function validateOutputCommand(argv) {
       console.error(`Cannot read ${scoresFlag}: ${error instanceof Error ? error.message : String(error)}`);
       return 2;
     }
-    result.violations.push(...checkSeverityAgainstScores(output, entries));
-    result.violations.push(...checkUnbackedAbsolutes(output, entries));
+    const content = result.violations.some((violation) => violation.code === "format") ? readableOutput(output).text : output;
+    result.violations.push(...checkSeverityAgainstScores(content, entries));
+    result.violations.push(...checkUnbackedAbsolutes(content, entries));
     result.valid = result.violations.length === 0;
   }
   if (argv.includes("--json")) {

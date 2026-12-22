@@ -1,6 +1,6 @@
 import { DEFAULT_LIMITS, SEVERITY_ORDER, type ContractLimits, type Severity } from './limits.ts';
 import { countWords } from './words.ts';
-import { parseFinding, splitFindings, strayLines, type ParsedFinding } from './parse.ts';
+import { parseFinding, readableOutput, splitFindings, strayLines, type ParsedFinding } from './parse.ts';
 
 export interface Violation {
   /** Stable machine-readable code, so a retry prompt can be built from it. */
@@ -53,6 +53,10 @@ export function findForbiddenPhrases(prose: string, phrases: readonly string[]):
   );
 }
 
+const FORMAT =
+  'Does not match: [severity] `path:line` - Problem. Consequence. Optional fix. ' +
+  '(severity is blocking, important, minor, nit or question; the separator is a plain hyphen)';
+
 function validateFinding(
   finding: ParsedFinding,
   limits: ContractLimits,
@@ -64,12 +68,10 @@ function validateFinding(
     violations.push({
       code: 'format',
       line: at,
-      message:
-        'Does not match: [severity] `path:line` - Problem. Consequence. Optional fix. ' +
-        '(severity is blocking, important, minor, nit or question; the separator is a plain hyphen)',
+      message: finding.path === null ? `${FORMAT}. Its content was not checked, so it may hold another violation.` : FORMAT,
     });
     // Without a parse there is nothing further to check on this finding.
-    return 0;
+    if (finding.path === null) return 0;
   }
 
   if (finding.prose.length === 0) {
@@ -87,7 +89,7 @@ function validateFinding(
       code: 'finding_too_long',
       line: at,
       message:
-        `finding at \`${finding.path}:${finding.line}\` [${finding.severity}]: ` +
+        `finding at \`${finding.path}:${finding.line}\` [${finding.severity ?? 'unknown severity'}]: ` +
         `${words} words of prose, ${over} over the limit of ${limits.maxWordsPerFinding}. ` +
         `The tag and \`path:line\` are not counted. Cut at least ${over} words or drop the finding.`,
     });
@@ -127,10 +129,25 @@ function validateFinding(
   return words;
 }
 
-export function validateOutput(
-  output: string,
-  limits: ContractLimits = DEFAULT_LIMITS,
-): ValidationResult {
+/** Codes a finding line in the wrong shape gives: it is unparsed, no finding at all, or loose text. */
+const MISSHAPEN = new Set(['format', 'no_findings_response', 'stray_text']);
+
+/**
+ * Every violation in one pass. A line whose format fails but whose severity
+ * and path:line can be read has its content checked too, since the editor gets
+ * one retry (#624).
+ */
+export function validateOutput(output: string, limits: ContractLimits = DEFAULT_LIMITS): ValidationResult {
+  const strict = validateShaped(output, limits);
+  if (!strict.violations.some((violation) => MISSHAPEN.has(violation.code))) return strict;
+  const { text, rewritten } = readableOutput(output);
+  if (rewritten.length === 0) return strict;
+  const checked = validateShaped(text, limits);
+  const format = rewritten.map((line) => ({ code: 'format', line, message: FORMAT }));
+  return { ...checked, valid: false, violations: [...format, ...checked.violations] };
+}
+
+function validateShaped(output: string, limits: ContractLimits): ValidationResult {
   const violations: Violation[] = [];
   const trimmed = output.trim();
 

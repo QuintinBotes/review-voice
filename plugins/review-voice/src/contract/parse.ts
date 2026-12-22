@@ -26,6 +26,31 @@ const OPENS_FINDING = new RegExp(`^\\[(?:${SEVERITY_ALTERNATION}|[a-z_]+)\\]`, '
  */
 const FINDING = new RegExp(`^\\[([a-z_]+)\\]\\s+\`([^\`]+):(\\d+)\`\\s+-\\s*([\\s\\S]*)$`, 'i');
 
+/** An opening line whose severity and path:line can be read though its shape is wrong. */
+const READABLE = new RegExp(
+  `^\\s*(?:[-*]\\s+|\\d+[.)]\\s+)?\\**\\[?(${SEVERITY_ALTERNATION})\\]?\\**:?\\s+(?:\`([^\`]+?):(\\d+)(?:-\\d+)?\`|([^\\s\`]+?):(\\d+)(?:-\\d+)?(?=[\\s:\\u2013\\u2014]|$))\\s*(?:[-:\\u2013\\u2014]\\s*)?(.*)$`,
+  'i',
+);
+
+/**
+ * The output with each such line rewritten to the contract's shape, and which
+ * lines those were. Only for checking content beside a format violation, so
+ * one retry can fix both (#624); posting reads the strict shape alone.
+ */
+export function readableOutput(output: string): { text: string; rewritten: number[] } {
+  const rewritten: number[] = [];
+  const text = output
+    .split('\n')
+    .map((line, index) => {
+      const match = /^\[[a-z_]+\]\s+`[^`]+:\d+`(?:\s+-|\s*$)/i.test(line) ? null : READABLE.exec(line);
+      if (match === null) return line;
+      rewritten.push(index + 1);
+      return `[${match[1]!.toLowerCase()}] \`${match[2] ?? match[4]}:${match[3] ?? match[5]}\` - ${match[6]}`;
+    })
+    .join('\n');
+  return { text, rewritten };
+}
+
 /**
  * Findings wrap across lines, so a finding runs from its opening line until
  * the next opening line, a blank line, or the end of the output. The blank

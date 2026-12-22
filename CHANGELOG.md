@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `validate-output` checks the content of a finding whose format fails but whose
+  severity and `path:line` can be read, so the editor's one retry sees every
+  violation. A line it cannot read says its content was not checked (#624).
 - `conventions` reads a `CONTRIBUTING.md` in any directory the change touches,
   as the review command says, and not only at the root or in `.github/` (#623).
 - When `origin` is on another host than the configured API, `config`, `diff`,
