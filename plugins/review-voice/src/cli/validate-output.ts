@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { validateOutput } from '../contract/validate.ts';
+import { readableOutput } from '../contract/parse.ts';
 import { checkSeverityAgainstScores, scoredEntries } from '../contract/severity-check.ts';
 import { checkUnbackedAbsolutes } from '../contract/backing-check.ts';
 import { DEFAULT_LIMITS, totalWordBudget, type ContractLimits } from '../contract/limits.ts';
@@ -51,10 +52,12 @@ export function validateOutputCommand(argv: string[]): number {
       console.error(`Cannot read ${scoresFlag}: ${error instanceof Error ? error.message : String(error)}`);
       return 2;
     }
-    result.violations.push(...checkSeverityAgainstScores(output, entries));
+    // Beside a format violation, the content that can still be read is checked too (#624).
+    const content = result.violations.some((violation) => violation.code === 'format') ? readableOutput(output).text : output;
+    result.violations.push(...checkSeverityAgainstScores(content, entries));
     // An impact the finding does not state - "on every load" - passes every
     // other check (#79), so it is caught here while the editor can retry.
-    result.violations.push(...checkUnbackedAbsolutes(output, entries));
+    result.violations.push(...checkUnbackedAbsolutes(content, entries));
     result.valid = result.violations.length === 0;
   }
 
