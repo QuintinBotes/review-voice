@@ -7,7 +7,7 @@ import { loadConfig } from '../policy/load.ts';
 import { repositoryRoot } from '../diff/acquire.ts';
 import { GIT_CHECK_TIMEOUT_MS, gitTimeoutMs, runGit } from '../git-exec.ts';
 import { GitHubClient } from '../github/client.ts';
-import { remoteRepository } from '../github/host.ts';
+import { otherHostProblem, remoteRepository } from '../github/host.ts';
 import {
   partlyAddressedProblem,
   EVIDENCE_QUALITIES,
@@ -111,19 +111,33 @@ export function numericFlag(argv: string[], name: string, fallback: number): num
   return Number.isInteger(value) && value >= 0 ? value : null;
 }
 
+function originUrl(cwd: string): string {
+  return execFileSync('git', ['remote', 'get-url', 'origin'], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: gitTimeoutMs(GIT_CHECK_TIMEOUT_MS), killSignal: 'SIGKILL',
+  }).trim();
+}
+
 /** Reads owner/repo from the origin remote, so --pr usually needs no --repository. */
 export function inferRepository(cwd: string): string | null {
   try {
-    const url = execFileSync('git', ['remote', 'get-url', 'origin'], {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: gitTimeoutMs(GIT_CHECK_TIMEOUT_MS), killSignal: 'SIGKILL',
-    }).trim();
-    return remoteRepository(url);
+    return remoteRepository(originUrl(cwd));
   } catch {
     return null;
   }
+}
+
+/** What to print when `inferRepository` found none: the host when that is why (#620). */
+export function unknownRepository(cwd: string): string {
+  let problem: string | null = null;
+  try {
+    problem = otherHostProblem(originUrl(cwd));
+  } catch {
+    // No origin to name: the general message below.
+  }
+  return problem ?? 'Cannot tell which repository. Pass --repository <owner/repo>.';
 }
 
 /** owner/repo of every GitHub remote of the clone at `cwd`, origin first. */

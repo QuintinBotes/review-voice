@@ -35,8 +35,8 @@ export function webHost(baseUrl: string = apiBaseUrl()): string {
   return url.host;
 }
 
-/** owner/repo of a git remote URL on that web host, or null. */
-export function remoteRepository(url: string, host: string = webHost()): string | null {
+/** The host and owner/repo of a git remote URL, or null when it names neither. */
+function parseRemote(url: string): { host: string; repository: string } | null {
   let authority: string;
   let path: string;
   if (url.includes('://')) {
@@ -50,6 +50,29 @@ export function remoteRepository(url: string, host: string = webHost()): string 
     authority = scp[1]!;
     path = scp[2]!;
   }
-  if (authority.toLowerCase() !== host.toLowerCase()) return null;
-  return /^([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(path)?.[1] ?? null;
+  const repository = /^([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(path)?.[1];
+  return repository === undefined ? null : { host: authority.toLowerCase(), repository };
+}
+
+/** owner/repo of a git remote URL on that web host, or null. */
+export function remoteRepository(url: string, host: string = webHost()): string | null {
+  const remote = parseRemote(url);
+  return remote?.host === host.toLowerCase() ? remote.repository : null;
+}
+
+/**
+ * Why a remote on another host than the configured API's names no repository,
+ * and the setting that would, or null when the remote is not on another host
+ * (#620). `--repository` alone would send the token for this host to a
+ * repository that lives on the other one.
+ */
+export function otherHostProblem(url: string, baseUrl: string = apiBaseUrl()): string | null {
+  const remote = parseRemote(url);
+  if (remote === null || remote.host === webHost(baseUrl).toLowerCase()) return null;
+  // An ssh port is not the web host's.
+  const host = url.startsWith('ssh://') ? remote.host.replace(/:\d+$/, '') : remote.host;
+  const start = `origin is on ${host}, but GitHub requests go to ${baseUrl}.`;
+  if (host === 'github.com') return `${start} Unset GITHUB_API_URL to review pull requests there.`;
+  const api = /^[^.]+\.ghe\.com$/.test(host) ? `https://api.${host}` : `https://${host}/api/v3`;
+  return `${start} If that is a GitHub Enterprise host, set GITHUB_API_URL=${api} to review pull requests there. Otherwise pass --repository <owner/repo>.`;
 }

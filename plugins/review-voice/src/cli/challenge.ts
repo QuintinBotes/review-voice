@@ -121,6 +121,7 @@ export function challengeCommand(argv: string[]): number {
     for (const problem of result.problems) console.error(`  ${problem}`);
     return 2;
   }
+  for (const id of result.summary.replaced ?? []) console.error(`${id}: a refused verdict was replaced by the later one.`);
   const body = `${JSON.stringify(result.document, null, 2)}\n`;
   if (outFile === null) {
     // The next stage's input, so the data stays: what JSON leaves raw is written as an escape.

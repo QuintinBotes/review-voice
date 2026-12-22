@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { readThread } from '../diff/thread.ts';
-import { githubClient, inferRepository, flag, repositoryConfig, resolveOutPath } from './shared.ts';
+import { githubClient, inferRepository, unknownRepository, flag, repositoryConfig, resolveOutPath } from './shared.ts';
 
 export async function threadCommand(argv: string[]): Promise<number> {
   const pullNumber = Number(flag(argv, '--pr'));
@@ -11,7 +11,7 @@ export async function threadCommand(argv: string[]): Promise<number> {
 
   const repository = flag(argv, '--repository') ?? inferRepository(process.cwd());
   if (repository === null) {
-    console.error('Cannot tell which repository. Pass --repository <owner/repo>.');
+    console.error(unknownRepository(process.cwd()));
     return 2;
   }
 

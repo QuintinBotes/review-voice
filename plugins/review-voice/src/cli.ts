@@ -35,6 +35,7 @@ import {
   setInProcess,
   githubClient,
   inferRepository,
+  unknownRepository,
   flag,
   githubOnlyConfig,
 } from './cli/shared.ts';
@@ -511,7 +512,7 @@ async function reviewCommand(argv: string[]): Promise<number> {
   }
   const repository = flag(argv, '--repository') ?? inferRepository(process.cwd());
   if (repository === null) {
-    console.error('Cannot tell which repository. Pass --repository <owner/repo>.');
+    console.error(unknownRepository(process.cwd()));
     return 2;
   }
   const report = await runReview(

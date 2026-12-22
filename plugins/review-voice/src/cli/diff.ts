@@ -38,7 +38,7 @@ import {
   type PriorResolution,
   type RecordedRun,
 } from '../diff/prior.ts';
-import { githubClient, inferRepository, flag, repositoryConfig } from './shared.ts';
+import { githubClient, inferRepository, unknownRepository, flag, repositoryConfig } from './shared.ts';
 
 export async function pullRequestDiffCommand(argv: string[]): Promise<number> {
   const pullNumber = Number(flag(argv, '--pr'));
@@ -49,7 +49,7 @@ export async function pullRequestDiffCommand(argv: string[]): Promise<number> {
 
   const repository = flag(argv, '--repository') ?? inferRepository(process.cwd());
   if (repository === null) {
-    console.error('Cannot tell which repository. Pass --repository <owner/repo>.');
+    console.error(unknownRepository(process.cwd()));
     return 2;
   }
 

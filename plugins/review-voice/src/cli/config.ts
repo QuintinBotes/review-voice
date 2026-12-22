@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, s
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { CONFIG_SOURCES } from '../policy/load.ts';
 import { resolveTrustedConfig } from '../review/config.ts';
-import { flag, githubClient, inferRepository } from './shared.ts';
+import { flag, githubClient, inferRepository, unknownRepository } from './shared.ts';
 
 /**
  * The configuration a pull request review reads, chosen as the driver chooses
@@ -38,7 +38,7 @@ export async function configCommand(argv: string[]): Promise<number> {
   }
   const repository = flag(argv, '--repository') ?? inferRepository(process.cwd());
   if (repository === null) {
-    console.error('Cannot tell which repository. Pass --repository <owner/repo>.');
+    console.error(unknownRepository(process.cwd()));
     return 2;
   }
 

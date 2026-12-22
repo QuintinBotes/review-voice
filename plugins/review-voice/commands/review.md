@@ -57,7 +57,11 @@ every verdict or ruling in it.
 
 On a `--pr` run, pick the temporary directory path, which `config resolve` creates, and run
 `RV config resolve --pr <number> --dir <tmpdir>` (with the same `--repository`,
-if you gave one) before any other command. It chooses the one configuration
+if you gave one) before any other command. A pull request on a GitHub
+Enterprise host needs `GITHUB_API_URL` set in the operator's environment; when
+the command names another host, report that and stop, and pass `--repository`
+instead only when the host is an SSH alias for github.com.
+It chooses the one configuration
 this review reads, the way the review driver does. That is an absolute
 `REVIEW_VOICE_CONFIG` the operator set, else `.review-voice/config.yaml` at the
 pull request's base commit, copied to `<tmpdir>/config.yaml`, else the built-in
@@ -445,7 +449,7 @@ the rules it is reviewed against.
 
 It returns the repository's own `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`,
 `.claude/skills/*/SKILL.md` and `.agents/rules/*.md`, searched at the root and
-in every directory the diff touches. It also returns rule files written for
+in every directory the diff touches (`CONTRIBUTING.md` also in `.github/`). It also returns rule files written for
 another reviewer: `REVIEW.md` (kind `review`), `.github/copilot-instructions.md`
 and `.github/instructions/*.instructions.md` (`copilot`), `.cursor/BUGBOT.md`
 (`bugbot`), and `.cursor/rules/` and `.cursorrules` (`cursor`). Their
@@ -1123,7 +1127,9 @@ verdict's `decisive_evidence` in that checkout.
   verdict, a verdict for one that is not eligible, or a verdict whose label
   contradicts its fields, such as `confirmed` with no `decisive_evidence`.
   **Relaunch the challenger for the named findings once with the schema
-  restated**, and do not edit its output. If the second attempt is also
+  restated**, and do not edit its output. Append the new reply to the same
+  file: it replaces the refused verdict for that finding, while two sound
+  verdicts for one finding are refused. If the second attempt is also
   refused, hold those findings: they are not posted.
 
 A challenger cannot raise a tier. A worse impact it traced is in its `reason`

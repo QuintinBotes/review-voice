@@ -1,6 +1,7 @@
 import { GitHubError, type GitHubClient } from '../github/client.ts';
 import { defaultRelevanceConfig, type QueueConfig } from './config.ts';
 import { checkRelevance } from './relevance.ts';
+import { unknownRepository } from '../cli/shared.ts';
 
 export interface RelevanceCommandDeps {
   /** The loaded repository config, or null outside a repository. */
@@ -47,7 +48,7 @@ export async function relevanceCommand(argv: string[], deps: RelevanceCommandDep
   }
   const repository = flag(argv, '--repository') ?? deps.inferRepository();
   if (repository === null) {
-    deps.err('Cannot tell which repository. Pass --repository <owner/repo>.');
+    deps.err(unknownRepository(process.cwd()));
     return 2;
   }
   const config = deps.config;

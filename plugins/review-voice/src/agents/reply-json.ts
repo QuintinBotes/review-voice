@@ -44,12 +44,18 @@ export function gatherReplies(text: string, key: string): { value: unknown; wrap
   } catch {
     // Not one document: read each reply's objects below.
   }
-  const objects = jsonCandidates(text).flatMap((candidate) => {
+  const parsed = (candidate: string): unknown[] => {
     try {
       return [JSON.parse(candidate) as unknown];
     } catch {
       return [];
     }
+  };
+  // An envelope that does not parse (a stray bracket, a key inside the list)
+  // still holds whole entries, and each is checked as any other is (#621).
+  const objects = jsonCandidates(text).flatMap((candidate) => {
+    const whole = parsed(candidate);
+    return whole.length > 0 ? whole : jsonCandidates(candidate.slice(1)).flatMap(parsed);
   });
   if (objects.length === 0) return undefined;
   const list = objects.flatMap((object) => {

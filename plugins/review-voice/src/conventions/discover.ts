@@ -82,6 +82,7 @@ const REPOSITORY_FILES: { path: string; kind: ConventionKind }[] = [
 const NESTED_FILES: { name: string; kind: ConventionKind }[] = [
   { name: 'CLAUDE.md', kind: 'claude' },
   { name: 'AGENTS.md', kind: 'agents' },
+  { name: 'CONTRIBUTING.md', kind: 'contributing' },
   { name: 'REVIEW.md', kind: 'review' },
   { name: join('.cursor', 'BUGBOT.md'), kind: 'bugbot' },
 ];
@@ -475,6 +476,8 @@ export async function discoverConventions(
     for (const directory of ancestors(changed)) {
       for (const { name, kind } of NESTED_FILES) {
         const candidate = join(directory, name);
+        // `.github/CONTRIBUTING.md` governs the whole repository, not only `.github/`.
+        if (REPOSITORY_FILES.some((file) => file.path === candidate)) continue;
         const existing = governed.get(candidate);
         if (existing === undefined) governed.set(candidate, { kind, appliesTo: [changed] });
         else existing.appliesTo.push(changed);

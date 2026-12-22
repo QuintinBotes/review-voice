@@ -398,7 +398,11 @@ export class GitHubClient {
 
       if (!response.ok) {
         throw new GitHubError(
-          `GitHub returned ${response.status} for ${path}: ${(await response.text()).slice(0, 200)}`,
+          `GitHub returned ${response.status} for ${path}: ${(await response.text()).slice(0, 200)}` +
+            // A repository on an Enterprise host reads as a bad token here (#620).
+            (response.status === 401 && this.baseUrl === 'https://api.github.com'
+              ? ' This went to https://api.github.com; for a repository on a GitHub Enterprise host, set GITHUB_API_URL to its API root.'
+              : ''),
           response.status,
         );
       }

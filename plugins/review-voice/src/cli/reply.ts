@@ -2,7 +2,7 @@ import { openDatabase } from '../store/db.ts';
 import { checkOutcomes } from '../store/outcomes.ts';
 import { postReplies } from '../publish/reply.ts';
 import { ReviewWriter } from '../github/writer.ts';
-import { flag, githubClient, inferRepository, inProcessState, repositoryConfig } from './shared.ts';
+import { flag, githubClient, inferRepository, unknownRepository, inProcessState, repositoryConfig } from './shared.ts';
 
 /**
  * One bounded reply per own finding on one pull request (docs/adr/0035). The
@@ -22,7 +22,7 @@ export async function replyCommand(argv: string[]): Promise<number> {
   }
   const repository = named ?? inferRepository(process.cwd());
   if (repository === null) {
-    console.error('Cannot tell which repository. Pass --repository <owner/repo>.');
+    console.error(unknownRepository(process.cwd()));
     return 2;
   }
   const sinceFlag = flag(argv, '--since');
