@@ -220,26 +220,36 @@ const DECISIVE = /^\S(?:.*\S)?:\d+(?:-\d+)?$/u;
 /**
  * Reads the challenger's verdicts, refusing any whose label contradicts its
  * fields, as 0019 refuses a second-pass verdict. Every problem is named, so
- * one relaunch can fix them all.
+ * one relaunch can fix them all. A refused verdict followed by a sound one for
+ * the same candidate is a relaunch, so the later one replaces it (#621); two
+ * sound verdicts are left for `applyChallenge` to refuse, so asking again
+ * never overturns an answer.
  */
-export function parseChallengeVerdicts(raw: unknown): { ok: true; verdicts: ChallengeVerdict[] } | { ok: false; problems: string[] } {
+export function parseChallengeVerdicts(raw: unknown): { ok: true; verdicts: ChallengeVerdict[]; replaced: string[] } | { ok: false; problems: string[] } {
   const list = Array.isArray(raw) ? raw : isRecord(raw) && Array.isArray(raw['verdicts']) ? raw['verdicts'] : null;
   if (list === null) return { ok: false, problems: ['expected {"verdicts": [...]}'] };
-  const problems: string[] = [];
+  const refused: { id: string | null; at: number; problems: string[] }[] = [];
+  const soundAt = new Map<string, number>();
   const verdicts: ChallengeVerdict[] = [];
+  let lastId: string | null = null;
   // Keys beside "verdicts" that belong inside each verdict: a challenger wrote
   // `"_note": "reason follows", "reason": "..."` after the list (#421).
   const VERDICT_FIELDS = ['candidate_id', 'verdict', 'line_ok', 'corrected_line', 'decisive_evidence', 'decisive_quotes', 'answered', 'narrowed_claim', 'narrowed_failure_mode', 'reason'];
   const stray = isRecord(raw) ? Object.keys(raw).filter((key) => key !== 'verdicts') : [];
   const misplaced = stray.filter((key) => VERDICT_FIELDS.includes(key));
-  list.forEach((entry, index) => {
+  const check = (entry: unknown, index: number, problems: string[]): void => {
     if (!isRecord(entry)) {
       problems.push(`verdict ${index} is not an object`);
       return;
     }
+    const keys = Object.keys(entry);
+    if (entry['candidate_id'] === undefined && entry['verdict'] === undefined && keys.length > 0 && keys.every((key) => VERDICT_FIELDS.includes(key))) {
+      problems.push(`${lastId ?? `verdict ${index}`}: ${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'} in an object of ${keys.length === 1 ? 'its' : 'their'} own, outside the verdict object; every field goes inside it`);
+      return;
+    }
     const id = typeof entry['candidate_id'] === 'string' && entry['candidate_id'].length > 0 ? entry['candidate_id'] : null;
+    lastId = id;
     const name = id ?? `verdict ${index}`;
-    const before = problems.length;
     if (id === null) problems.push(`verdict ${index} has no candidate_id`);
     const label = entry['verdict'];
     if (!CHALLENGE_VERDICTS.includes(label as ChallengeLabel)) {
@@ -263,7 +273,7 @@ export function parseChallengeVerdicts(raw: unknown): { ok: true; verdicts: Chal
       problems.push(`${name}: decisive_quotes must be a list of strings, one per decisive_evidence entry`);
     }
     if (entry['answered'] !== undefined && typeof entry['answered'] !== 'boolean') problems.push(`${name}: answered must be true or false`);
-    if (problems.length > before) return;
+    if (problems.length > 0) return;
 
     const lineOk = entry['line_ok'] as boolean;
     const reason = (entry['reason'] as string).trim();
@@ -286,6 +296,8 @@ export function parseChallengeVerdicts(raw: unknown): { ok: true; verdicts: Chal
     }
     if (narrowing && label === 'partly' && evidence.length === 0) problems.push(`${name}: a narrowed claim names no decisive_evidence`);
     if (answered && reason.length === 0) problems.push(`${name}: answered gives no reason, which is the answer`);
+    if (problems.length > 0) return;
+    soundAt.set(id as string, index);
     verdicts.push({
       candidate_id: id as string,
       verdict: label as ChallengeLabel,
@@ -297,7 +309,15 @@ export function parseChallengeVerdicts(raw: unknown): { ok: true; verdicts: Chal
       ...(label === 'partly' && fit(narrowedClaim) && fit(narrowedFailure) ? { narrowed_claim: narrowedClaim.trim(), narrowed_failure_mode: narrowedFailure.trim() } : {}),
       reason,
     });
+  };
+  list.forEach((entry, index) => {
+    const found: string[] = [];
+    check(entry, index, found);
+    if (found.length > 0) refused.push({ id: lastId, at: index, problems: found });
   });
+  const isReplaced = (r: (typeof refused)[number]): boolean => r.id !== null && (soundAt.get(r.id) ?? -1) > r.at;
+  const replaced = [...new Set(refused.filter(isReplaced).map((r) => r.id as string))];
+  const problems = refused.filter((r) => !isReplaced(r)).flatMap((r) => r.problems);
   if (problems.length > 0 && stray.length > 0) {
     problems.push(
       (misplaced.length > 0 ? `${misplaced.join(', ')} ${misplaced.length === 1 ? 'is' : 'are'} outside the verdict object, beside "verdicts"; ` : '') +
@@ -305,7 +325,7 @@ export function parseChallengeVerdicts(raw: unknown): { ok: true; verdicts: Chal
         'Every field goes inside each verdict: {"verdicts": [{"candidate_id", "verdict", "line_ok", "decisive_evidence", "decisive_quotes", "reason"}]}',
     );
   }
-  return problems.length > 0 ? { ok: false, problems } : { ok: true, verdicts };
+  return problems.length > 0 ? { ok: false, problems } : { ok: true, verdicts, replaced };
 }
 
 /**
@@ -392,6 +412,8 @@ export interface ChallengeSummary {
   answered: string[];
   /** Partly verdicts the owner chose to post as the challenger narrowed them (#418). */
   narrowed: string[];
+  /** Candidates whose refused verdict a later, sound one replaced (#621). */
+  replaced?: string[];
 }
 
 const TIER_ORDER = ['blocking', 'important', 'minor', 'nit', 'question'];
@@ -473,7 +495,7 @@ export function applyChallenge(
   }
   if (problems.length > 0) return { ok: false, problems };
 
-  const summary: ChallengeSummary = { confirmed: [], held: [], moved: [], answered: [], narrowed: [] };
+  const summary: ChallengeSummary = { confirmed: [], held: [], moved: [], answered: [], narrowed: [], ...(parsed.replaced.length === 0 ? {} : { replaced: parsed.replaced }) };
   // Posted on the owner's word, so they go through every check a confirmation does.
   const posting = (verdict: ChallengeVerdict): boolean => verdict.verdict === 'confirmed' || (verdict.verdict === 'partly' && postNarrowed.has(verdict.candidate_id));
   const held: HeldFinding[] = [];

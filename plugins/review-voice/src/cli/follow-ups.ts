@@ -1,6 +1,6 @@
 import { openFollowUps } from '../store/follow-ups.ts';
 import { openDatabase } from '../store/db.ts';
-import { inferRepository, flag } from './shared.ts';
+import { inferRepository, unknownRepository, flag } from './shared.ts';
 
 /**
  * The partly-addressed follow-ups of a pull request that no recorded run has
@@ -15,7 +15,7 @@ export function followUpsCommand(argv: string[]): number {
   }
   const repository = flag(argv, '--repository') ?? inferRepository(process.cwd());
   if (repository === null) {
-    console.error('Cannot tell which repository. Pass --repository <owner/repo>.');
+    console.error(unknownRepository(process.cwd()));
     return 2;
   }
   const db = openDatabase();

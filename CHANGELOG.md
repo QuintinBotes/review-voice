@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `conventions` reads a `CONTRIBUTING.md` in any directory the change touches,
+  as the review command says, and not only at the root or in `.github/` (#623).
+- When `origin` is on another host than the configured API, `config`, `diff`,
+  `thread`, `follow-ups`, `review`, `reply` and `relevance` name that host and
+  the `GITHUB_API_URL` to set instead of asking for `--repository`, and a 401
+  from api.github.com names the setting too (#620).
+- `challenge` reads the whole verdicts in a reply whose outer JSON is broken,
+  names a field put in an object of its own, and lets a relaunched
+  challenger's verdict replace the refused one before it, with a note. Two
+  sound verdicts for one finding are still refused (#621).
 - `evaluate --baseline --unposted` marks a never-posted run with no findings as
   local, so the baseline's comments at its head no longer read as compared with
   a posted review.
