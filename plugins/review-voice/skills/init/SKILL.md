@@ -1,6 +1,8 @@
 ---
+name: init
 description: Set up Review Voice - identity, repository allowlist, and consent
 allowed-tools: Bash(node:*), Bash(gh:*), Read, Write
+disable-model-invocation: true
 ---
 
 # Initialise Review Voice

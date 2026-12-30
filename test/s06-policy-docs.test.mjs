@@ -15,7 +15,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const plugin = join(root, 'plugins/review-voice');
 
 test('the review command names suppressed and policy-suppressed', () => {
-  const review = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const review = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   assert.match(review, /suppressed/);
   assert.match(review, /policy-suppressed/);
   // The step that reads score output describes the list, and the promote

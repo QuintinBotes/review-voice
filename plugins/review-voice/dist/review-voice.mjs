@@ -23218,7 +23218,7 @@ function isHeldQueueEntry(value) {
   const optional = (key2) => entry[key2] === null || typeof entry[key2] === "string";
   return typeof entry["path"] === "string" && Number.isInteger(entry["line"]) && typeof entry["verdict"] === "string" && typeof entry["reason"] === "string" && optional("severity") && optional("candidateId") && optional("promote");
 }
-var PROMOTE_NOTE = "A promoted finding still has to pass the challenge. Continue from step 4b of commands/review.md, with scores.promoted.json in place of scores.json.";
+var PROMOTE_NOTE = "A promoted finding still has to pass the challenge. Continue from step 4b of skills/review/SKILL.md, with scores.promoted.json in place of scores.json.";
 var code2 = (text5, max) => `\`${safeCheckName(text5, max) || "none"}\``;
 function heldQueueLines(entries, runId) {
   if (entries.length === 0) return [];

@@ -253,7 +253,7 @@ test('documentation: help, example config, commands, watcher doc and ADR 0028 na
   const adr = readFileSync(join(root, 'docs/adr/0028-verdict-policies-are-configurable.md'), 'utf8');
   assert.match(adr, /## Amendment - 2026/);
   assert.ok(adr.includes('never_approve'));
-  assert.ok(readFileSync(join(root, 'plugins/review-voice/commands/draft-review.md'), 'utf8').includes('never_approve'));
+  assert.ok(readFileSync(join(root, 'plugins/review-voice/skills/draft-review/SKILL.md'), 'utf8').includes('never_approve'));
   assert.ok(readFileSync(join(root, 'docs/WATCHER.md'), 'utf8').includes('never_approve'));
   assert.ok(readFileSync(join(root, 'docs/adr/README.md'), 'utf8').includes('never_approve'));
 });

@@ -102,7 +102,7 @@ export function isHeldQueueEntry(value: unknown): value is HeldQueueEntry {
 }
 
 export const PROMOTE_NOTE =
-  'A promoted finding still has to pass the challenge. Continue from step 4b of commands/review.md, with scores.promoted.json in place of scores.json.';
+  'A promoted finding still has to pass the challenge. Continue from step 4b of skills/review/SKILL.md, with scores.promoted.json in place of scores.json.';
 
 /** Inline code on one line, so no markdown, HTML or mention in the text can render. */
 const code = (text: string, max?: number): string => `\`${safeCheckName(text, max) || 'none'}\``;

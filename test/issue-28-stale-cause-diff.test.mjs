@@ -149,7 +149,7 @@ test('the analyst and the review command say which diff the cause is judged agai
   const analyst = readFileSync(join(plugin, 'agents/diff-analyst.md'), 'utf8');
   assert.match(analyst, /judged against the diff you were given/);
   assert.match(analyst, /interdiff/);
-  const review = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const review = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const stepTwo = review.slice(review.indexOf('## Step 2'), review.indexOf('## Step 3 - Verify'));
   assert.match(stepTwo, /`--diff-file` here and in step 4 is the `diff\.patch` the analyst read/);
 });

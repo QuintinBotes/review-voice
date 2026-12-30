@@ -204,12 +204,12 @@ test('verify resolves its refs where it was invoked, so HEAD names the commit of
 });
 
 test('step 1d skips conventions on a pull-request review whose base is not readable', () => {
-  const text = readFileSync(join(root, 'plugins/review-voice/commands/review.md'), 'utf8');
+  const text = readFileSync(join(root, 'plugins/review-voice/skills/review/SKILL.md'), 'utf8');
   assert.match(text, /On a pull-request review whose base is not readable \(`refs\.base\.available` is\nfalse in step 1\), do not run this step\./);
 });
 
 test('step 3b tells the second pass which change it is judging', () => {
-  const text = readFileSync(join(root, 'plugins/review-voice/commands/review.md'), 'utf8');
+  const text = readFileSync(join(root, 'plugins/review-voice/skills/review/SKILL.md'), 'utf8');
   assert.match(text, /Run `RV verify --repository <owner\/repo> --diff-file <tmpdir>\/diff\.patch` with the/);
   assert.match(text, /adding `--base <ref>`\nand `--head <head sha>` on a pull-request or `--base` review/);
 });

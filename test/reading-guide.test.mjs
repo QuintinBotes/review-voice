@@ -369,7 +369,7 @@ test('AC-8: the ADR amendment, its README row and the posting documents name bot
   const posting = architecture.split('### Posting\n')[1].split('\n### ')[0];
   const structural = architecture.split('### Structural evidence\n')[1].split('\n### ')[0];
   assert.match(structural, /per-file counts[\s\S]*reading_guide/);
-  for (const text of [posting, read('plugins/review-voice/commands/draft-review.md'), read('plugins/review-voice/src/help.ts')]) {
+  for (const text of [posting, read('plugins/review-voice/skills/draft-review/SKILL.md'), read('plugins/review-voice/src/help.ts')]) {
     assert.ok(text.includes('min_posted_tier'));
     assert.ok(text.includes('reading_guide'));
     assert.ok(text.includes('belowTier'));

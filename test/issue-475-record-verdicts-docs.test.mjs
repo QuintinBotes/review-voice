@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const review = readFileSync(new URL('../plugins/review-voice/commands/review.md', import.meta.url), 'utf8');
+const review = readFileSync(new URL('../plugins/review-voice/skills/review/SKILL.md', import.meta.url), 'utf8');
 
 test('#475: step 6 passes --verdicts only for a step 3b second pass', () => {
   assert.doesNotMatch(review, /if verification ran/);

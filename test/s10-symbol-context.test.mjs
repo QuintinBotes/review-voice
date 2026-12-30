@@ -453,7 +453,7 @@ test('the driver omits --head when the head is not in the clone', async (t) => {
 // The documents that tell the analyst and the user about the new fields.
 
 test('step 1e of review.md passes --head for a local head commit', () => {
-  const text = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const text = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const start = text.indexOf('## Step 1e');
   const end = text.indexOf('## Step 1f');
   assert.ok(start !== -1 && end > start);

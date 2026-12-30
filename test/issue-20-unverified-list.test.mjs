@@ -137,7 +137,7 @@ test('record accepts unverified held entries and explain lists them', () =>
   }));
 
 test('the review command prints the unverified list, records it as held, and never posts it', () => {
-  const review = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const review = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const stepFour = review.slice(review.indexOf('## Step 4'), review.indexOf('## Step 5'));
   assert.match(stepFour, /`unverified` lists the candidates/);
   assert.match(stepFour, /never\s+posted/);

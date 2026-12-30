@@ -85,7 +85,7 @@ test('premises_verified must be a boolean', () =>
 test('the rule is documented for the verifier, the review, the architecture notes and the schema', () => {
   const read = (path) => readFileSync(join(root, path), 'utf8');
   assert.match(read('plugins/review-voice/agents/evidence-verifier.md'), /`premises_verified`/);
-  assert.match(read('plugins/review-voice/commands/review.md'), /A `question` is eligible when its premises are verified, even if its answer\s+is not/);
+  assert.match(read('plugins/review-voice/skills/review/SKILL.md'), /A `question` is eligible when its premises are verified, even if its answer\s+is not/);
   assert.match(read('docs/ARCHITECTURE.md'), /eligible when its premises are verified, even if its answer is\s+not/);
   const schema = JSON.parse(read('plugins/review-voice/schemas/verification.schema.json'));
   assert.equal(schema.properties.premises_verified.type, 'boolean');

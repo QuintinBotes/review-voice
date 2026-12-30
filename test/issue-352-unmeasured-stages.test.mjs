@@ -321,7 +321,7 @@ test('the help and the slash command say a figure nobody measured is left out, n
   assert.match(recordHelp, /only "name" is required/);
   assert.match(recordHelp, /not measured/);
   assert.match(commandHelp('evaluate'), /unmeasured/);
-  const command = readFileSync(join(root, 'plugins/review-voice/commands/review.md'), 'utf8').replace(/\s+/g, ' ');
+  const command = readFileSync(join(root, 'plugins/review-voice/skills/review/SKILL.md'), 'utf8').replace(/\s+/g, ' ');
   assert.match(command, /Give a number only when it was measured/);
   assert.match(command, /never estimate one/);
   for (const said of [

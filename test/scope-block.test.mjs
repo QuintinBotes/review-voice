@@ -348,12 +348,12 @@ test('AC-8: the ADR amendment, record command and posting documents describe the
   for (const key of ['verdict.scope_block', 'verdict.scope_block_models']) assert.ok(amendment.includes(key));
   assert.match(amendment, /0016[\s\S]*lists stay local; only their counts post/);
   assert.match(read('docs/adr/README.md'), /\| \[0028\][^\n]*amended 2026-11-08 \(scope block\)/);
-  assert.match(read('plugins/review-voice/commands/review.md'), /`RV record --repository <owner\/repo> --base[\s\S]*?--evidence <tmpdir>\/evidence\.json --symbols <tmpdir>\/symbols\.json[\s\S]*?`/);
+  assert.match(read('plugins/review-voice/skills/review/SKILL.md'), /`RV record --repository <owner\/repo> --base[\s\S]*?--evidence <tmpdir>\/evidence\.json --symbols <tmpdir>\/symbols\.json[\s\S]*?`/);
   const template = read('plugins/review-voice/templates/config.example.yaml').split('\nverdict:\n')[1].split('\nstatic_evidence:')[0];
   assert.match(template, /  scope_block: false/);
   assert.match(template, /  scope_block_models: false/);
   const posting = read('docs/ARCHITECTURE.md').split('### Posting\n')[1].split('\n### ')[0];
-  for (const text of [posting, read('plugins/review-voice/commands/draft-review.md'), read('plugins/review-voice/src/help.ts')]) {
+  for (const text of [posting, read('plugins/review-voice/skills/draft-review/SKILL.md'), read('plugins/review-voice/src/help.ts')]) {
     assert.ok(text.includes('scope_block'));
     assert.ok(text.includes('scope_block_models'));
     assert.match(text, /JSON/);

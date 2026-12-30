@@ -371,7 +371,7 @@ test('the tie-breaker agent exists with read-only tools and is skeptical by defa
 });
 
 test('the review command runs reconcile between the second pass and scoring', () => {
-  const review = readFileSync(join(root, 'plugins/review-voice/commands/review.md'), 'utf8');
+  const review = readFileSync(join(root, 'plugins/review-voice/skills/review/SKILL.md'), 'utf8');
   const step = review.slice(review.indexOf('## Step 3c'), review.indexOf('## Step 4'));
   assert.ok(review.indexOf('## Step 3b') < review.indexOf('## Step 3c'));
   assert.match(step, /RV reconcile --verification/);

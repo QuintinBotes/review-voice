@@ -2,7 +2,7 @@
  * The review driver (docs/adr/0022): the whole pipeline in one call, run
  * in-process against a temporary repository, a stubbed GitHub and the fake
  * agent backend, plus the CLI surface and the stage table's agreement with
- * commands/review.md.
+ * skills/review/SKILL.md.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -617,8 +617,8 @@ test('review --help and bad invocations', () => {
   }
 });
 
-test('every agent commands/review.md launches has a stage, and every stage agent is in review.md', () => {
-  const text = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+test('every agent skills/review/SKILL.md launches has a stage, and every stage agent is in review.md', () => {
+  const text = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const launched = new Set([...text.matchAll(/[Ll]aunch (?:the |a fresh )?`([a-z-]+)`/g)].map((match) => match[1]));
   const staged = new Set(STAGES.flatMap((stage) => stage.agents));
   assert.ok(launched.size >= 5, [...launched].join(', '));

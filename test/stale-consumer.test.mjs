@@ -264,7 +264,7 @@ const read = (path) => readFileSync(join(plugin, path), 'utf8');
 test('the analyst, verifier and review command describe the stale-consumer anchor', () => {
   const analyst = read('agents/diff-analyst.md');
   const verifier = read('agents/evidence-verifier.md');
-  const review = read('commands/review.md');
+  const review = read('skills/review/SKILL.md');
   const schema = JSON.parse(read('schemas/candidate.schema.json')).properties.candidates.items.properties;
 
   assert.doesNotMatch(analyst, /no off-diff exception/);

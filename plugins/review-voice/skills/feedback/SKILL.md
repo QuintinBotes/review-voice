@@ -1,12 +1,14 @@
 ---
+name: feedback
 description: Record feedback on a finding - keep, dismiss, rewrite, or never flag
 argument-hint: "--quick | <rv_NN> <keep|dismiss|rewrite|raise-severity|lower-severity|repo-specific|never-flag> [--reason <text>] [--replacement <text>]"
 allowed-tools: Bash(node:*)
+disable-model-invocation: true
 ---
 
 # Record feedback
 
-Run `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" feedback $ARGUMENTS`.
+Run `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" feedback <the arguments the person gave>`.
 
 This is the highest-weight signal the system has. Explicit owner feedback
 outranks anything inferred from history.

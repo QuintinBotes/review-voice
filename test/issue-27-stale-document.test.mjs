@@ -128,5 +128,5 @@ test('the verifier, analyst and review command state the documentation exception
   const read = (path) => readFileSync(join(plugin, path), 'utf8');
   assert.match(read('agents/evidence-verifier.md'), /reported at `nit`, and only at `nit`/);
   assert.match(read('agents/diff-analyst.md'), /`maintainability` at `nit`/);
-  assert.match(read('commands/review.md'), /documentation consumer[\s\S]{0,80}eligible untraced when it is reported at `nit`/);
+  assert.match(read('skills/review/SKILL.md'), /documentation consumer[\s\S]{0,80}eligible untraced when it is reported at `nit`/);
 });

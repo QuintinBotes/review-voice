@@ -29,7 +29,7 @@ const read = (path) => readFileSync(join(plugin, path), 'utf8');
 const ANALYST = read('agents/diff-analyst.md');
 const VERIFIER = read('agents/evidence-verifier.md');
 const EDITOR = read('agents/concise-editor.md');
-const REVIEW = read('commands/review.md');
+const REVIEW = read('skills/review/SKILL.md');
 
 /** Runs with stdin and an isolated data directory, never the user's corpus. */
 function runWithInput(args, input, dataDir) {

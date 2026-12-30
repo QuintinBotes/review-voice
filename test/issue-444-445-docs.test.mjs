@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 const read = (path) => readFileSync(new URL(`../plugins/review-voice/${path}`, import.meta.url), 'utf8');
 
 test('#444: a carried run finishes on the full diff, without check-candidates on the merged set', () => {
-  const review = read('commands/review.md');
+  const review = read('skills/review/SKILL.md');
   const section = review.slice(review.indexOf('## When the head moves before posting'));
   assert.match(section, /its diff is the full one from point\s+1, never the interdiff/);
   assert.match(section, /Do not run `check-candidates` on the\s+merged set/);

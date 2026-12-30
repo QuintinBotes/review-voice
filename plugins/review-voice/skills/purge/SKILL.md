@@ -1,7 +1,9 @@
 ---
+name: purge
 description: Delete stored review data by repository, age, or entirely
 argument-hint: "<--repo <owner/repo> | --before <date> | --all>"
 allowed-tools: Bash(node:*)
+disable-model-invocation: true
 ---
 
 # Purge stored data
@@ -10,7 +12,7 @@ Let `RV` be `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs"`.
 
 ## Always preview first
 
-Run `RV purge $ARGUMENTS` **without** `--confirm`. It prints exactly what would
+Run `RV purge <the arguments the person gave>` **without** `--confirm`. It prints exactly what would
 be removed and deletes nothing.
 
 Show those counts. Then ask.

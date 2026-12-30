@@ -24,7 +24,7 @@ test('AC-6: the example, help and review instructions describe the S08 interface
   assert.match(COMMAND_HELP.record.body, /verdict one of .*restates-tool/);
   assert.match(COMMAND_HELP.evidence.body, /static_evidence\.commands/);
   assert.match(COMMAND_HELP.evidence.body, /version.*first stdout line/);
-  const review = read('plugins/review-voice/commands/review.md');
+  const review = read('plugins/review-voice/skills/review/SKILL.md');
   const step2 = review.slice(review.indexOf('## Step 2'), review.indexOf('## Step 3'));
   assert.match(step2, /--evidence <tmpdir>\/evidence\.json/);
   assert.match(step2, /droppedAsTool/);

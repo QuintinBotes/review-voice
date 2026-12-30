@@ -39,7 +39,7 @@ test('the verifier traces effective access and every payload field before accept
 });
 
 test('the verifier receives the pull-request description it must compare', () => {
-  const review = read('plugins/review-voice/commands/review.md');
+  const review = read('plugins/review-voice/skills/review/SKILL.md');
   const step = review.slice(review.indexOf('## Step 3 - Verify'), review.indexOf('## Step 3b'));
   assert.match(step, /same `thread\.json`/);
   assert.match(step, /claims in the description/);
