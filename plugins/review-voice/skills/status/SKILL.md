@@ -1,6 +1,8 @@
 ---
+name: status
 description: Show corpus coverage, policy versions, retention, and pending proposals
 allowed-tools: Bash(node:*), Read
+disable-model-invocation: true
 ---
 
 # Review Voice status

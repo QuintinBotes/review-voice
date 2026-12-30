@@ -379,7 +379,7 @@ test('with the printed variables set, verdict and post read the base settings, s
     return { code: result.code, ...JSON.parse(result.stdout) };
   };
 
-  // As commands/draft-review.md runs them, after its step 0.
+  // As skills/draft-review/SKILL.md runs them, after its step 0.
   const verdict = await run('verdict', variablesOf(resolved.json));
   assert.equal(verdict.event, 'COMMENT', 'the base leaves approval to a person');
   assert.ok(verdict.reasons.includes('approval is left to a person by policy'), verdict.reasons.join('; '));
@@ -393,7 +393,7 @@ test('with the printed variables set, verdict and post read the base settings, s
 });
 
 test('the draft-review command resolves the configuration before the verdict and passes --trusted-config to verdict and post', () => {
-  const text = readFileSync(join(plugin, 'commands/draft-review.md'), 'utf8');
+  const text = readFileSync(join(plugin, 'skills/draft-review/SKILL.md'), 'utf8');
   const start = text.indexOf('## 0 ');
   assert.ok(start >= 0, 'a step 0');
   const first = text.indexOf('## 1 ');
@@ -411,11 +411,11 @@ test('the draft-review command resolves the configuration before the verdict and
 });
 
 test('every command document that takes a pull request resolves the configuration before its stage commands', () => {
-  const commands = join(plugin, 'commands');
-  const taking = readdirSync(commands).filter((name) => name.endsWith('.md') && /--pr\b/.test(readFileSync(join(commands, name), 'utf8')));
-  assert.deepEqual(taking.sort(), ['draft-review.md', 'review.md'], 'a new one needs a step 0 too, then a place in this list');
+  const skills = join(plugin, 'skills');
+  const taking = readdirSync(skills).filter((name) => name !== 'review-voice-policy' && /--pr\b/.test(readFileSync(join(skills, name, 'SKILL.md'), 'utf8')));
+  assert.deepEqual(taking.sort(), ['draft-review', 'review'], 'a new one needs a step 0 too, then a place in this list');
   for (const name of taking) {
-    const text = readFileSync(join(commands, name), 'utf8');
+    const text = readFileSync(join(skills, name, 'SKILL.md'), 'utf8');
     const resolve = text.indexOf('`RV config resolve --pr <number>');
     assert.ok(resolve >= 0, `${name} never resolves the configuration`);
     // The first stage command written out with its flags, fenced or inline, comes after it.
@@ -429,7 +429,7 @@ test('every command document that takes a pull request resolves the configuratio
 });
 
 test('the slash command resolves the configuration first on a pull request review and passes --trusted-config to its stage commands', () => {
-  const text = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const text = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const start = text.indexOf('## Step 0');
   assert.ok(start >= 0, 'a step 0');
   const first = text.indexOf('## Step 1 ');

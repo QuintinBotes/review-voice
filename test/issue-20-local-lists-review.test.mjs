@@ -197,7 +197,7 @@ test('an untraced stale consumer stopped by the cap or the floor is on neither l
   }));
 
 test('the review sets context-blocked rejections aside for step 4, and the verifier lists the context when it rejects', () => {
-  const review = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const review = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const stepThree = review.slice(review.indexOf('## Step 3 - Verify'), review.indexOf('## Step 3b'));
   assert.match(stepThree, /\*\*Set it aside\*\*/);
   assert.match(stepThree, /never eligible and never\s+posted/);

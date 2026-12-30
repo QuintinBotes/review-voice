@@ -167,12 +167,12 @@ test('the severity list the editor states matches the contract exactly', () => {
 // Seam four: the shipped command text against the CLI's own flags
 //
 // The three seams above are agent boundaries. The defect that got through was
-// at a different one: `commands/review.md` tells the operator to run `record`
+// at a different one: `skills/review/SKILL.md` tells the operator to run `record`
 // without `--diff-file`, so every run recorded the hash of the empty string
 // and `candidate_set_agreement` compared unrelated pull requests. Nothing
 // watched the boundary between the prose and the binary.
 
-const REVIEW = read('commands/review.md');
+const REVIEW = read('skills/review/SKILL.md');
 
 const cli = (args) => {
   try {
@@ -197,7 +197,7 @@ test('every flag the review command instructs is one the CLI defines', () => {
     for (const flag of flags) {
       assert.ok(
         usage.includes(flag),
-        `commands/review.md tells the operator to run \`RV ${command} ${flag}\`, and --help never mentions ${flag}`,
+        `skills/review/SKILL.md tells the operator to run \`RV ${command} ${flag}\`, and --help never mentions ${flag}`,
       );
     }
   }

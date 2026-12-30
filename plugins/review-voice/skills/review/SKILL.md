@@ -1,4 +1,5 @@
 ---
+name: review
 description: Review the current diff and report only concrete, evidence-backed problems
 argument-hint: "[--base <ref>] [--staged] [--pr <number>] [--full] [--include-generated] [--simplify]"
 allowed-tools: Bash(node:*), Bash(git:*), Read, Grep, Glob, Task
@@ -6,7 +7,7 @@ allowed-tools: Bash(node:*), Bash(git:*), Read, Grep, Glob, Task
 
 # Review Voice
 
-Review the change described by `$ARGUMENTS`. Report **only** problems worth an
+Review the change described by the arguments the person gave. Report **only** problems worth an
 interruption. Follow these steps exactly; do not improvise a different pipeline.
 
 Every command below written as `RV ...` means
@@ -96,7 +97,7 @@ working tree reads this checkout's configuration, which is the person's own.
 
 ## Step 1 - Acquire the diff
 
-Run `RV diff $ARGUMENTS --out <tmpdir>` with a temporary directory. `--simplify`
+Run `RV diff <the arguments the person gave> --out <tmpdir>` with a temporary directory. `--simplify`
 is a review-command switch, not a diff switch: remove that one argument before
 you invoke `RV diff`, while preserving every actual diff argument.
 
@@ -346,7 +347,7 @@ Skip it when not reviewing a pull request; there is no thread to read.
 Run `RV context`.
 
 Set `simplificationEnabled` only when `context.structure.simplify` is `true`
-or `$ARGUMENTS` contains `--simplify`. It is false by default. When it is
+or the arguments the person gave contain `--simplify`. It is false by default. When it is
 false, do not launch a simplification analyst or verifier, do not create or
 pass a body-findings file, and do not add any text or stage entry: the review
 and its stored/postable output must be identical to a review that predates this

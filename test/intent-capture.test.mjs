@@ -300,7 +300,7 @@ test('a malformed intent_ref is rejected', () => {
 });
 
 test('the review, analyst and verifier carry stated intent through', () => {
-  const review = read('commands/review.md');
+  const review = read('skills/review/SKILL.md');
   const analyst = read('agents/diff-analyst.md');
   const verifier = read('agents/evidence-verifier.md');
   assert.match(review, /## Step 1f - Extract stated intent/);

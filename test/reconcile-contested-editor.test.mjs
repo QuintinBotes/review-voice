@@ -57,7 +57,7 @@ test('the editor contract and the review command say to leave a contested impact
   const editor = readFileSync(join(plugin, 'agents/concise-editor.md'), 'utf8');
   assert.match(editor, /`impactDisputed: true`/);
   assert.match(editor, /leave out\s+any claim that it reaches other callers, consumers or data/);
-  const review = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const review = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const stepFive = review.slice(review.indexOf('## Step 5'), review.indexOf('## Step 6'));
   assert.match(stepFive, /`impactDisputed`/);
 });

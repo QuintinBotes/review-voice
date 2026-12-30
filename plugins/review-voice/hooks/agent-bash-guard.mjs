@@ -8,9 +8,10 @@
  * the declaration. It reads the hook input on stdin and, for a Bash call made
  * by one of this plugin's agents, denies anything but a read-only git command.
  * Every other caller, the main conversation included, is left alone. It
- * imports nothing, so it starts fast on every Bash call.
+ * imports nothing but Node's own modules, so it starts fast on every Bash call.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export const AGENTS = new Set([
   'challenger', 'concise-editor', 'concurrency-analyst', 'diff-analyst', 'evidence-verifier',
@@ -72,7 +73,8 @@ export function decide(input) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compared as real paths: a URL writes a space as %20, and a symlinked folder has two names. A miss here lets every call through.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let input;
   try {
     input = JSON.parse(readFileSync(0, 'utf8'));

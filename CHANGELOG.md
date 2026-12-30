@@ -5,6 +5,21 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Each command is now a skill (`skills/<name>/SKILL.md`, and `commands/` is
+  gone), the one form Claude Code, Codex and Muse all read. On Claude Code they
+  are still called `/review-voice:<name>`. Claude no longer starts one of them by
+  itself, except `review` and `draft-review`, which a workflow that includes a
+  review runs; `draft-review` still posts only after the confirmation.
+
+### Fixed
+
+- The hook that holds Review Voice's agents to read-only git did nothing when
+  the plugin folder had a space, or a symbolic link, in its path.
+
 ## [1.31.0] - 2026-12-22
 
 ### Changed

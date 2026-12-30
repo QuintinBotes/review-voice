@@ -84,7 +84,7 @@ test('an unknown command with --help is an error, exit 2', () => {
 });
 
 test('every flag review.md passes a command is in that command\'s own --help', () => {
-  const markdown = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const markdown = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const invocations = [...markdown.matchAll(/\bRV\s+([a-z-]+)((?:\s+--?[\w-]+(?:\s+[^\s`]+)?)*)/g)].map((m) => ({
     command: m[1],
     flags: [...(m[2] ?? '').matchAll(/--[\w-]+/g)].map((f) => f[0]),

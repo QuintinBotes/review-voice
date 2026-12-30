@@ -99,9 +99,8 @@ jobs:
       - name: Validate marketplace manifest
         run: claude plugin validate . --strict
 
-      - name: Validate commands, agents and skills
+      - name: Validate agents and skills
         run: |
-          claude plugin validate plugins/review-voice/commands --strict
           claude plugin validate plugins/review-voice/agents --strict
           claude plugin validate plugins/review-voice/skills --strict
 

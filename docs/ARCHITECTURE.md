@@ -39,7 +39,7 @@ existing Claude Code session.
 ## Components
 
 ```
-Claude Code command  (commands/review.md - orchestration)
+Claude Code command  (skills/review/SKILL.md - orchestration)
   ├── CLI    (dist/review-voice.mjs - deterministic stages, storage, audit)
   └── Agents (agents/*.md - candidate generation, verification, editing)
 ```
@@ -47,7 +47,7 @@ Claude Code command  (commands/review.md - orchestration)
 ### The CLI
 
 TypeScript in `plugins/review-voice/src/`, bundled by esbuild into a single
-committed `dist/review-voice.mjs`. The slash commands are `commands/*.md`; the
+committed `dist/review-voice.mjs`. The slash commands are `skills/<name>/SKILL.md`; the
 CLI handlers are `src/cli/*.ts`, one module per command or paired family, and
 `src/cli.ts` keeps only the dispatch switch, `main`, `runInProcess` and the
 review command.
@@ -172,7 +172,7 @@ so it counts a run that recorded the stage without `seconds` under the stage's
 nothing for a missing `toolCalls`, `filesRead` or `tokens`. The shallow-read
 check, having no file count to judge when `filesRead` is missing, says so on
 stderr at `record` instead of passing in silence. `src/review/prompts.ts` holds each agent's
-prompt and output envelope; a test holds `commands/review.md` to the agents in
+prompt and output envelope; a test holds `skills/review/SKILL.md` to the agents in
 the stage table.
 
 In prep, after `thread` and before `plan`, the driver writes `authorship.json`
@@ -1561,7 +1561,7 @@ commit's config (or `--config`, or an absolute `REVIEW_VOICE_CONFIG`), never
 the head's, so a pull request cannot loosen its own review. The slash command
 is under the same rule on a `--pr` review. It runs the stage commands itself
 and each reads `REVIEW_VOICE_CONFIG`, else the checkout, so
-`commands/review.md` first runs `review-voice config resolve`, which calls the
+`skills/review/SKILL.md` first runs `review-voice config resolve`, which calls the
 driver's own resolver (`resolveTrustedConfig` in `src/review/config.ts`),
 prints the file and its source and writes both, with the file's SHA-256
 (`null` for the built-in defaults), to `trusted-config.json` in the review's
@@ -1578,7 +1578,7 @@ that file, so it never confers an operator source by itself. `flag` and
 `checkout` are always refused, since the slash commands never pass
 `--config`, and `env` is accepted only when the process already holds an
 absolute `REVIEW_VOICE_CONFIG` equal to the path and no other source. An option and not a variable prefix, so the command documents'
-`Bash(node:*)` rule matches each stage command. `commands/draft-review.md`
+`Bash(node:*)` rule matches each stage command. `skills/draft-review/SKILL.md`
 does the same before `verdict` and `post`, which read the approval cap, the
 `verdict:` settings and the posting switch. The source travels with the path,
 so a `runners:` block in a base commit's file stays ignored. A review of the

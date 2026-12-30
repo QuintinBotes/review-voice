@@ -62,7 +62,7 @@ test('check-verification refuses what score refuses, and an empty or unreadable 
 test('the verifier states the evidence_quality enum and the review checks the shape after it', () => {
   const verifier = readFileSync(join(plugin, 'agents/evidence-verifier.md'), 'utf8');
   assert.match(verifier, /`evidence_quality` is exactly one of `high`, `medium` or `low`/);
-  const review = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const review = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const stepThree = review.slice(review.indexOf('## Step 3 - Verify'), review.indexOf('## Step 3b'));
   assert.match(stepThree, /RV check-verification/);
   assert.match(stepThree, /relaunch the verifier once/);

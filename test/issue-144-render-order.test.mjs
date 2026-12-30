@@ -75,7 +75,7 @@ test('the editor prompt and review command state the order validate-output enfor
   const order = [...SEVERITIES].sort((a, b) => SEVERITY_ORDER[a] - SEVERITY_ORDER[b]);
   const listed = order.map((s) => `\`${s}\``);
   const phrase = `${listed.slice(0, -1).join(', ')}, then ${listed.at(-1)}`;
-  for (const file of ['agents/concise-editor.md', 'commands/review.md']) {
+  for (const file of ['agents/concise-editor.md', 'skills/review/SKILL.md']) {
     const text = readFileSync(join(plugin, file), 'utf8').replace(/\s+/g, ' ');
     assert.ok(text.includes(phrase), `${file} does not state the order ${phrase}`);
   }

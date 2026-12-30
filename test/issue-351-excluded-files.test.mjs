@@ -741,7 +741,7 @@ test('a carry that falls back to a full read reports the excluded files of the p
 });
 
 test('the review command passes the exclusion line on, and records a change whose every file is left out', (t) => {
-  const prompt = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const prompt = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   assert.match(prompt, /\*\*If `exclusions` is not null, print its `note` on its own line after the\nfindings/);
   assert.match(prompt, /^Excluded 10 of 12 changed files: 10 vendored dependency\.$/m);
   assert.match(prompt, /including after `No actionable findings\.`/);

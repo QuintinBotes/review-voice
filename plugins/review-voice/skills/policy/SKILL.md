@@ -1,12 +1,14 @@
 ---
+name: policy
 description: Show, approve, or roll back review policies
 argument-hint: "<show|approve <policy-id>|rollback <version>|fetch|export <policy-id>>"
 allowed-tools: Bash(node:*), Read
+disable-model-invocation: true
 ---
 
 # Policy management
 
-Run `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" policy $ARGUMENTS`.
+Run `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" policy <the arguments the person gave>`.
 
 - `show` - every version, which is active, and the provenance of each rule.
 - `approve <policy-id>` - activate a proposal. Refuses any rule that has not

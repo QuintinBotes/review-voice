@@ -2,7 +2,7 @@
  * The review driver's stage graph (docs/adr/0022), in the order driver.ts walks
  * it. Each row names the existing commands it runs, its check included, and
  * the agents it launches; docs/WATCHER.md lists the same stages, and a test
- * holds commands/review.md to the agent names here.
+ * holds skills/review/SKILL.md to the agent names here.
  */
 export type StageId =
   | 'prep'

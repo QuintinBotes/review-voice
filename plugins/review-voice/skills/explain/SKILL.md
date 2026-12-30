@@ -1,12 +1,14 @@
 ---
+name: explain
 description: Explain why the last review emitted or suppressed each finding
 argument-hint: "[rv_NN] [--run <review-run-id>]"
 allowed-tools: Bash(node:*), Read
+disable-model-invocation: true
 ---
 
 # Explain a review
 
-Run `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" explain $ARGUMENTS`.
+Run `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" explain <the arguments the person gave>`.
 
 Shows, per finding: its category, technical confidence, final score, and the
 precedent ids that informed it.

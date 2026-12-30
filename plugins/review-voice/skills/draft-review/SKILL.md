@@ -1,4 +1,5 @@
 ---
+name: draft-review
 description: Compute the verdict for the last review, and post it to the pull request after one explicit confirmation
 argument-hint: "--repository <owner/repo> --pr <number> --head <sha>"
 allowed-tools: Bash(node:*), Read

@@ -115,7 +115,7 @@ test('the anchors command puts a deleted-file finding in the body, with or witho
 });
 
 test('the slash command reviews a deletion-only change that removed a control, and gives both checks the two commits', () => {
-  const text = read('plugins/review-voice/commands/review.md');
+  const text = read('plugins/review-voice/skills/review/SKILL.md');
   assert.match(text, /If `reviewedFileCount` is `0` and `structure\.removedControls` is empty, output\nexactly this and stop:/);
   assert.match(text, /every one is from a file the change deleted \(`deletedFile: true`\)\. Do not\nstop/);
   assert.match(text, /RV check-candidates --diff-file <tmpdir>\/diff\.patch`, adding\n`--base <ref> --head <head sha>`/);

@@ -2,7 +2,7 @@ import { join } from 'node:path';
 
 /**
  * The review driver's prompts and output envelopes (docs/adr/0022), one per
- * agent, derived from what commands/review.md gives each one. The agent files
+ * agent, derived from what skills/review/SKILL.md gives each one. The agent files
  * hold the instructions; a prompt only names the run's files by absolute path
  * and states the envelope to return. Agents have no shell, so the history git
  * used to answer is on disk under base/ and history/.

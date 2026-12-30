@@ -94,7 +94,7 @@ test('context exposes the resolved simplify setting to the review command', () =
 });
 
 test('the optional review protocol has an explicit no-call, identical-output off path', () => {
-  const command = fixture('plugins/review-voice/commands/review.md');
+  const command = fixture('plugins/review-voice/skills/review/SKILL.md');
   assert.match(command, /argument-hint:.*\[--simplify\]/);
   assert.match(command, /context\.structure\.simplify/);
   assert.match(

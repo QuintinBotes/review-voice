@@ -127,7 +127,7 @@ test('worktree refuses a bad invocation with exit 2 and checks nothing out', (t)
 });
 
 test('the slash command checks the head out for evidence and the second pass, and removes it on every way out', () => {
-  const text = readFileSync(join(root, 'plugins/review-voice/commands/review.md'), 'utf8');
+  const text = readFileSync(join(root, 'plugins/review-voice/skills/review/SKILL.md'), 'utf8');
   const section = (name) => {
     const start = text.indexOf(`## ${name}`);
     assert.ok(start >= 0, name);

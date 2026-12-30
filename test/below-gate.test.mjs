@@ -281,7 +281,7 @@ test('a below-gate held finding marks but does not drop the same candidate at th
   }));
 
 test('the review command prints the below-gate list and records it as held', () => {
-  const review = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+  const review = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const stepSix = review.slice(review.indexOf('## Step 6'), review.indexOf('## What not to do'));
   assert.match(stepSix, /`Below the gate \(not posted\)`/);
   assert.match(stepSix, /never posted/);

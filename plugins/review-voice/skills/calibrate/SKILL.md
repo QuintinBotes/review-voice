@@ -1,6 +1,8 @@
 ---
+name: calibrate
 description: Review proposed policy changes and approve or reject them
 allowed-tools: Bash(node:*), Read
+disable-model-invocation: true
 ---
 
 # Calibrate policy

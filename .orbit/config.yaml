@@ -49,7 +49,6 @@ scope:
     - "plugins/review-voice/src/**"
     - "plugins/review-voice/dist/**"
     - "plugins/review-voice/agents/**"
-    - "plugins/review-voice/commands/**"
     - "plugins/review-voice/schemas/**"
     - "plugins/review-voice/templates/**"
     - "plugins/review-voice/policies/**"

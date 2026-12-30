@@ -33,7 +33,7 @@ test('the analyst and verifier check and consolidate factual claims at the final
 });
 
 test('the review flow gives the verifier the description it must check', () => {
-  const review = read('plugins/review-voice/commands/review.md');
+  const review = read('plugins/review-voice/skills/review/SKILL.md');
   assert.match(review, /On a `--pr` run, give it the same `thread\.json` too\./);
   assert.match(review, /factual claims in the description against the final head/);
 });

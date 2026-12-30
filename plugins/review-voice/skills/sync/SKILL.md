@@ -1,12 +1,14 @@
 ---
+name: sync
 description: Incrementally sync new review history from allowlisted repositories
 argument-hint: "[--repo <owner/repo>] [--full]"
 allowed-tools: Bash(node:*), Bash(gh:*), Read
+disable-model-invocation: true
 ---
 
 # Sync review history
 
-Run `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" sync $ARGUMENTS`.
+Run `node "${CLAUDE_PLUGIN_ROOT}/dist/review-voice.mjs" sync <the arguments the person gave>`.
 
 Read-only. Allowlisted repositories only. Deduplicated on content and location,
 so a rebase does not create a second copy.

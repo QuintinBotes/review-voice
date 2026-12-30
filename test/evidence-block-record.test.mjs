@@ -364,8 +364,8 @@ test('the driver passes --conventions to record on the full path and on the carr
   assert.equal(conventionsArg(carried.recorded[0]), join(carried.report.runDir, 'conventions.json'));
 });
 
-test('commands/review.md saves the conventions in step 1d and passes them to record in step 6', () => {
-  const markdown = readFileSync(join(plugin, 'commands/review.md'), 'utf8');
+test('skills/review/SKILL.md saves the conventions in step 1d and passes them to record in step 6', () => {
+  const markdown = readFileSync(join(plugin, 'skills/review/SKILL.md'), 'utf8');
   const step1d = markdown.split('## Step 1d')[1].split('\n## ')[0];
   assert.match(step1d, /RV conventions --files <tmpdir>\/files\.json --ref <ref> > <tmpdir>\/conventions\.json/);
   const step6 = markdown.split('## Step 6')[1].split('\n## ')[0];

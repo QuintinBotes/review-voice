@@ -503,7 +503,7 @@ test('documentation: help, the example config, draft-review.md, WATCHER.md, ADR 
   const adr = readFileSync(join(root, 'docs/adr/0028-verdict-policies-are-configurable.md'), 'utf8');
   assert.match(adr, /## Amendment - 2026/);
   assert.ok(adr.includes('never_approve_paths'));
-  for (const doc of ['docs/adr/README.md', 'plugins/review-voice/commands/draft-review.md', 'docs/WATCHER.md']) {
+  for (const doc of ['docs/adr/README.md', 'plugins/review-voice/skills/draft-review/SKILL.md', 'docs/WATCHER.md']) {
     const text = readFileSync(join(root, doc), 'utf8');
     assert.ok(text.includes('never_approve_paths'), doc);
     assert.ok(text.includes('only_approve_paths'), doc);
